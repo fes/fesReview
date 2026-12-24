@@ -11,6 +11,7 @@ struct DeskItem: Codable, Identifiable, Equatable {
   let blocks: [Block]
   let questions: [Block]?
   let media: [Media]
+  var readingCopy: String { blocks.map(\.text).joined(separator: "\n\n") }
   var path: String { [show, season, episode].filter { !$0.isEmpty }.joined(separator: "  /  ") }
   var icon: String {
     switch kind {

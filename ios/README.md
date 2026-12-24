@@ -10,6 +10,20 @@
 
 The app uses SwiftUI and Apple frameworks. Xcode resolves [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) 0.9.21 for ZIP import on the first build. Building it requires no Rust toolchain, API key or server. A development install is local to your device. The source ZIP contains the project and shared Swift file. It contains no movies or reviews.
 
+## Compare written characters
+
+Open a character casting ZIP directly or through **Productions → Open casting**. A text-only round needs no artwork or voice samples. Tap the character name to switch candidates. **Compare** lines up two descriptions by trait. Missing traits appear as **Unspecified**. Choose **Annotate** under a trait to leave a note. Clear its text and save to remove it.
+
+Use **Decide** for the written character, the look and the voice separately. Use the pencil to explain a choice. **Try together** previews the current character with the selected image and recording. Switching the preview never casts a vote. Share **Export Feedback ZIP** to return the ballot, reasons and field notes. In a connected production, closing the project also queues a feedback snapshot. Only the producer can promote a selection to a shared default.
+
+Character rounds use version 2 of the casting header and ballot. Use fesReview 0.6.1 or later. Older rounds without descriptions continue to use version 1.
+
+## Read a script aloud
+
+From a story or direction review in **Productions**, open **Reading copy**. This view contains only the current passages in order. Select text, choose **Select All** for the entire draft and tap **Speak** in the system menu if Speak Selection is enabled in Accessibility. The operating system controls playback. The copy excludes earlier drafts, notes and review questions.
+
+For an independent spoken reading, read every line aloud yourself before listening to other interpretations. Use **Hide for retelling** to give your own account. Opening the copy or using accessibility playback does not answer any review question.
+
 ## Review a casting round
 
 Open a casting ZIP from Files or the project library. Casting opens automatically for tagged projects and supported early blind auditions. Untagged rounds use full reads and whole images. Supply cue times and pose labels in the project to enable those controls. A casting project keeps its slate fixed and opens directly into the ballot. Ordinary timelines retain Review, Compare and Edit.

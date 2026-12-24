@@ -50,6 +50,17 @@ extension TimelinePlayer {
             }
             guard try CastingBallot.read(project) == original else { throw ReviewError("Preview changed ballot.") }
             var revised = original
+                if let first = round.characters.first,
+                    let field = CharacterProfile.keys.first(where: { first.fields[$0] != nil })
+                {
+                    for candidate in round.characters { revised.update(candidate.id, vote: .select) }
+                    revised.update(first.id, vote: .select, reason: "Character round trip")
+                    revised.annotate(first.id, field: field, text: "Keep the opening contrast.")
+                    guard
+                        revised.choices.filter({ $0.shot_id == round.characterShotID && $0.status == .select }).count
+                            == 1
+                    else { throw ReviewError("Duplicate character") }
+                }
             for (j, group) in project.shots.enumerated() {
                 for (i, take) in group.takes.enumerated() {
                     revised.update(take.id, vote: [.select, .select, .shortlist, .pass, .retake, .unrated][min(i,5)])
@@ -86,7 +97,8 @@ extension TimelinePlayer {
             let snapshot = project
             _ = try await Task.detached { try snapshot.exportFeedback() }.value
             guard try Data(contentsOf: url) == before else { throw ReviewError("Timeline changed.") }
-            let report = "PASS casting voices=\(count) looks=\(round.looks.map { project.shots[$0].takes.count } ?? 0) timed=\(round.timed) choices=\(revised.choices.count)"
+                let report =
+                    "PASS casting voices=\(count) looks=\(round.looks.map { project.shots[$0].takes.count } ?? 0) timed=\(round.timed) characters=\(round.characters.count) choices=\(revised.choices.count)"
             try report.write(to: docs.appendingPathComponent("passed.txt"), atomically: true, encoding: .utf8)
         } catch {
             try? error.localizedDescription.write(to: docs.appendingPathComponent("failed.txt"), atomically: true, encoding: .utf8)

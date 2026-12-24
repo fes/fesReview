@@ -155,7 +155,8 @@ struct EditTimeline {
         guard bytes.count < 32_000_000, let root = try JSONSerialization.jsonObject(with: bytes) as? OTObject,
             root.schema == "Timeline.1", let stack = root["tracks"] as? OTObject,
             let tracks = stack["children"] as? [OTObject], tracks.count == 1, let track = tracks.first,
-            track["kind"] as? String == "Video", let clips = track["children"] as? [OTObject], !clips.isEmpty,
+            track["kind"] as? String == "Video", let clips = track["children"] as? [OTObject],
+            !clips.isEmpty || root.info["casting"] != nil,
             track["source_range"] as? OTObject == nil, stack["source_range"] as? OTObject == nil
         else {
             throw ReviewError("Choose a linear OTIO timeline with one video track, or open a rendered movie.")

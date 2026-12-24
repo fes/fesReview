@@ -16,6 +16,7 @@ struct DeskReview: View {
   @State private var parent: String?
   @State private var compose = false
   @State private var hidden = false
+  @State private var reading = false
   @State private var changes = false
   @State private var selected = 0
   @State private var compare = false
@@ -126,6 +127,21 @@ struct DeskReview: View {
             .regularMaterial, in: RoundedRectangle(cornerRadius: 14))
         }
       }
+      .sheet(isPresented: $reading) {
+        NavigationStack {
+          VStack(spacing: 0) {
+            Text(
+              "Select text and choose Speak if Speak Selection is enabled. Listening does not confirm a personal read-aloud."
+            )
+            .font(.footnote).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
+            ReadingCopy(text: item.readingCopy)
+          }
+          .navigationTitle("Reading copy · R" + String(item.revision))
+          .navigationBarTitleDisplayMode(.inline)
+          .toolbar { Button("Done") { reading = false } }
+        }
+      }
       .sheet(isPresented: $compose, onDismiss: cleanVoice) { composer }
       .fullScreenCover(item: $editing, onDismiss: { if attachment != nil { compose = true } }) {
         frame in
@@ -167,6 +183,13 @@ struct DeskReview: View {
 
   private var script: some View {
     VStack(alignment: .leading, spacing: 12) {
+      if !hidden && (item.kind == "story" || item.kind == "direction") {
+        Button("Reading copy", systemImage: "text.book.closed") {
+          stage.pause()
+          playback?.stop()
+          reading = true
+        }.font(.subheadline.bold())
+      }
       if item.kind == "story" {
         Button(
           hidden ? "Show text" : "Hide for retelling", systemImage: hidden ? "eye" : "eye.slash"
@@ -574,5 +597,27 @@ struct DeskReview: View {
           attachments: [name])
       } catch { self.error = error.localizedDescription }
     }
+  }
+}
+
+// Keep editorial controls, earlier revisions and decision forms out of the reading copy.
+// Selection and accessibility commands stay entirely under the reader's control.
+private struct ReadingCopy: UIViewRepresentable {
+  let text: String
+  func makeUIView(context: Context) -> UITextView {
+    let view = UITextView()
+    view.backgroundColor = .clear
+    view.textColor = .label
+    view.isEditable = false
+    view.isSelectable = true
+    view.adjustsFontForContentSizeCategory = true
+    view.font = .preferredFont(forTextStyle: .title3)
+    view.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+    view.text = text
+    return view
+  }
+
+  func updateUIView(_ view: UITextView, context: Context) {
+    if view.text != text { view.text = text }
   }
 }

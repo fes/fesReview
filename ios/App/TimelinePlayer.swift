@@ -125,7 +125,7 @@ final class TimelinePlayer: ObservableObject {
         project = timeline
         for player in [a, b] { player.automaticallyWaitsToMinimizeStalling = false }
         b.isMuted = true
-        resetPair()
+        if !timeline.shots.isEmpty { resetPair() }
     }
     func resetPair() {
         left = shot.selected

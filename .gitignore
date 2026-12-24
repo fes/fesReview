@@ -4,3 +4,21 @@
 .DS_Store
 
 __pycache__/
+xcuserdata/
+*.xcuserstate
+
+# Local evidence, never release inputs
+*.log
+.env*
+*.p8
+*.p12
+*.mobileprovision
+*.fesrev
+*.ipa
+*.pem
+*.key
+*.pfx
+*client_secret*.json
+authorization.json
+binding.json
+*.xcconfig.local

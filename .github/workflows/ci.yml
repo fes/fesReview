@@ -10,13 +10,17 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - run: python3 -B scripts/check-boundary.py
+      - run: python3 -B -m unittest discover -s studio
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - run: xcrun swiftc -swift-version 5 -typecheck native/main.swift
+      - run: xcrun swiftc -swift-version 5 -typecheck native/main.swift native/ReviewMedia.swift
+      - name: Build iPhone and iPad app
+        run: xcodebuild -quiet -project ios/fesReview.xcodeproj -scheme fesReview -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
       - run: cargo fmt --check
       - run: cargo test --all-targets
       - run: cargo clippy --all-targets -- -D warnings

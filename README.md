@@ -1,8 +1,22 @@
 # fesReview
 
+[Set up Productions](docs/production/SETUP.md) to review scripts, assets, models, casting, cuts and projection layers by show, season and episode. On iPhone or iPad, choose **Productions → Connect folder** to open a prepared exchange. Standalone reviews still work.
+
 A small video review app: pause, find the frame, speak a note, continue.
 
 Rust + egui, macOS first. Uses fesTerm's dark surfaces and cyan accent, a video-first window, one transport strip, and a collapsible notes panel. MCP and Windows support are later milestones.
+
+## iPhone and iPad
+
+Open [the Xcode project](ios/fesReview.xcodeproj) for iOS 17 or later. [Install and review on mobile](ios/README.md) covers offline video imports, dictation, frame capture and moving reviews between iOS and macOS. The apps share presentation-time indexing, on-device speech adapters and the version 1 review format. On iOS you can [recover and back up local reviews](ios/README.md#resume-or-recover-a-review) and [compare takes or recut a single-track OpenTimelineIO project](ios/README.md#review-an-opentimelineio-project).
+
+## Review packages and Screening
+
+Double-click a `.fesrev` file in Finder or tap it in Files. The package is a ZIP snapshot of the review, including its recordings and stills. Keep the movie separate. Earlier `.fesreview.zip` snapshots also open through **⌘O** on Mac or **Open Review Package** on iOS. The unpacked working directory still uses `.fesreview`.
+
+On Mac, place the original movie alongside the package or locate it when prompted. The app verifies the movie fingerprint. Package edits autosave to a separate working copy in `~/Library/Application Support/fesReview/Packages`. Reopen the same package to resume. Use **⋯ → Export Review Package…** and choose a new filename to send your edits.
+
+On iPhone or iPad, [open a package](ios/README.md#open-a-review-package) to read the notes even without the movie. For clean playback, tap the play-in-a-rectangle button to enter [Screening](ios/README.md#screening). Tap the picture and choose **Done** to return to the same frame.
 
 ## Build on a Mac
 
@@ -24,6 +38,8 @@ The development bundle is ad-hoc signed, not notarized. Open the bundled app rat
 - **R** (or **● Dictate**) pauses and starts dictating a note; press it again to stop. Playback stays paused; press Space to continue. The first recording may show a macOS microphone permission dialog: wait for the red Recording indicator before speaking.
 - **S** (or **Screenshot**) saves the full-resolution current frame. While dictating it attaches to that note; otherwise it attaches to a note already on this frame, or creates a screenshot-only note you can type into.
 - Click a note's timestamp to return to its frame. Edit its transcript directly; **↻** retries failed/interrupted transcription from the retained WAV.
+- On iPhone and iPad, [Open Folder and Save](ios/README.md#open-and-save-beside-a-video) load and update the review beside the original movie. Changes also autosave locally.
+- On iPhone and iPad, use the [frame markup editor](ios/README.md#mark-up-a-frame) for circles, arrows, sketches and text. On the Mac, **View markup** displays the attached image, **Show original** returns to the clean frame, and playback clears the preview. Edit individual marks on iPhone or iPad.
 - The **⋯** menu lists the shortcuts and reveals the review folder.
 
 Notes autosave to `video.ext.fesreview/review.json`, alongside `audio/*.wav` and optional full-resolution `frames/*.png`. Share the complete review folder with the animation workflow. The video itself is not copied. Reopening the same video with its review folder restores the notes; when the folder is elsewhere, choose that same parent again.

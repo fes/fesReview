@@ -1,0 +1,145 @@
+#if REVIEW_SMOKE && targetEnvironment(simulator)
+  import AVFoundation
+  import SwiftUI
+
+  extension ProductionDesk {
+    func checkDesk(_ step: String) async {
+      let docs = URL.documentsDirectory
+      let source = docs.appendingPathComponent("Exchange")
+      do {
+        if step == "samples" {
+          await sync(folder: source)
+          guard let d = doc else { throw ReviewError(error ?? "Missing samples.") }
+          for row in d.items {
+            await sync(request: row.id)
+            guard available(row) else { throw ReviewError(error ?? "Missing asset.") }
+            switch row.kind {
+            case "model":
+              let model = DeskModel()
+              model.load(file(row.media[0].file))
+              guard model.layers.count > 0 else {
+                throw ReviewError(model.message ?? "Missing model.")
+              }
+              model.restore(model.anchor)
+              try String(model.layers.count).write(
+                to: docs.appendingPathComponent(row.id + ".count"), atomically: true,
+                encoding: .utf8)
+            case "projection", "audio":
+              let stage = DeskStage()
+              await stage.install(row.media.map { file($0.file) }, kind: row.kind)
+              guard stage.duration > 0 else { throw ReviewError("Media not playable.") }
+              if row.kind == "projection" {
+                stage.seek(0.5)
+                _ = try await stage.snapshot()
+                stage.play()
+                try await Task.sleep(for: .seconds(1))
+                stage.tick()
+                guard stage.time > 0.5,
+                  abs(stage.a.currentTime().seconds - stage.b.currentTime().seconds) < 0.15
+                else { throw ReviewError("Layers did not play together.") }
+                stage.pause()
+              } else if stage.samples.isEmpty {
+                throw ReviewError("No waveform.")
+              }
+            case "catalog", "asset":
+              for m in row.media where UIImage(contentsOfFile: file(m.file).path) == nil {
+                throw ReviewError("Invalid picture")
+              }
+            case "casting":
+              guard let folder = try ProjectArchive.unpackIfPresent(file(row.media[0].file)),
+                let name = try FileManager.default.contentsOfDirectory(atPath: folder.path).first(
+                  where: { $0.hasSuffix(".otio") })
+              else { throw ReviewError("No timeline.") }
+              let timeline = try await EditTimeline.read(name, in: folder)
+              guard timeline.casting != nil else { throw ReviewError("Missing casting round.") }
+            case "story", "direction":
+              var fields = ["decision": "pass"]
+              for q in row.questions ?? [] {
+                fields["answer." + q.id] = "Synthetic transport check only."
+              }
+              try add(row, action: "decision", text: "Pass", anchor: fields)
+              try await Task.sleep(for: .milliseconds(500))
+            default: break
+            }
+          }
+          if let target = d.items.first(where: { $0.kind == "model" }) ?? d.items.first {
+            await open(target)
+          }
+        } else if step == "connect" {
+          await sync(folder: source)
+          guard let d = doc, d.id == "example", d.latest.count >= 5 else {
+            throw ReviewError(error ?? "No library")
+          }
+          for row in d.items where !row.media.isEmpty {
+            await sync(request: row.id)
+            guard available(row) else { throw ReviewError(error ?? "Missing media") }
+          }
+          guard let shape = d.items.first(where: { $0.kind == "model" }),
+            let image = d.items.first(where: { $0.kind == "asset" }),
+            let words = d.items.first(where: { $0.id == "words-1" }),
+            let png = UIImage(contentsOfFile: file(image.media[0].file).path)
+          else { throw ReviewError("Incomplete fixture.") }
+          let scene = DeskModel()
+          scene.load(file(shape.media[0].file))
+          guard scene.layers.count == 1 else { throw ReviewError(scene.message ?? "Missing mesh.") }
+          scene.restore(scene.anchor)
+          if let layer = d.items.first(where: { $0.kind == "projection" }) {
+            let stage = DeskStage()
+            await stage.install(layer.media.map { file($0.file) }, kind: layer.kind)
+            guard stage.paired, stage.mode == 2, stage.duration > 0 else {
+              throw ReviewError("Projection unavailable.")
+            }
+            stage.seek(0)
+            let frame = try await stage.snapshot()
+            guard frame.size.width > 0 else { throw ReviewError("Missing combined shot.") }
+            stage.mode = 1
+            stage.route()
+            guard stage.a.isMuted && !stage.b.isMuted else { throw ReviewError("Wrong layer.") }
+          }
+          let mark = Mark(
+            kind: .oval, ink: .cyan, size: .medium,
+            points: [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.5, y: 0.5)])
+          let name = try save(MarkGeometry.png(png, marks: [mark]), ext: "png")
+          try add(
+            image, action: "note", text: "Check color", anchor: ["file": image.media[0].file],
+            attachments: [name])
+          try add(
+            words, action: "note", text: "Name the bell",
+            anchor: ["block": "L1", "quote": words.blocks[0].text])
+          for _ in 0..<80 {
+            try await Task.sleep(for: .milliseconds(90))
+            if !busy { break }
+          }
+          await sync()
+          guard pending == 2, (try DeskStore.events(source, d)).count == 2 else {
+            throw ReviewError(error ?? "Expected 2 unacknowledged events.")
+          }
+        } else if step == "offline" {
+          guard let d = doc, d.items.allSatisfy(available), pending == 2 else {
+            throw ReviewError("Offline cache lost.")
+          }
+          try add(d.items[1], action: "note", text: "Offline review", anchor: ["block": "L2"])
+          guard pending == 3 else { throw ReviewError("Lost pending edit") }
+        } else if step == "receipt" {
+          for _ in 0..<80 where busy { try await Task.sleep(for: .milliseconds(90)) }
+          await sync(folder: source)
+          guard pending == 0, notes.contains(where: { $0.action == "ready" }) else {
+            throw ReviewError(error ?? "Receipt not received.")
+          }
+          if let row = doc?.items.first(where: { $0.id == "words-2" }) { await open(row) }
+        } else {
+          for _ in 0..<80 where busy { try await Task.sleep(for: .milliseconds(90)) }
+          await sync(folder: source)
+          guard let doc, (try DeskStore.events(source, doc)).count == 3 else {
+            throw ReviewError(error ?? "Retry lost.")
+          }
+        }
+        try "PASS \(step) · \(notes.count) events · \(pending) pending".write(
+          to: docs.appendingPathComponent(step + ".txt"), atomically: true, encoding: .utf8)
+      } catch {
+        try? error.localizedDescription.write(
+          to: docs.appendingPathComponent("failed.txt"), atomically: true, encoding: .utf8)
+      }
+    }
+  }
+#endif

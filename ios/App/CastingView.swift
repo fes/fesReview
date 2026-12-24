@@ -1,0 +1,402 @@
+import AVFoundation
+import SwiftUI
+
+// Only play the independent voice asset. A look's compatibility movie can
+// contain a completely different voice and must never enter this mix.
+@MainActor
+final class CastingAudio: ObservableObject {
+    @Published var focus = 0
+    @Published var playing = false
+    @Published var loop = false
+    @Published var position = 0.0
+    @Published var error: String?
+    private var player: AVAudioPlayer?
+    private var task: Task<Void, Never>?
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        player?.stop()
+        player = nil
+        playing = false
+    }
+
+    func play(_ order: [Int], in project: EditTimeline, round: CastingRound, cue: Int?) {
+        stop()
+        guard let group = round.voices, let first = order.first else { return }
+        focus = first
+        playing = true
+        task = Task { [weak self] in
+            do {
+                try Task.checkCancellation()
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .spokenAudio)
+                try session.setActive(true)
+                repeat {
+                    for i in order {
+                        try Task.checkCancellation()
+                        let take = project.shots[group].takes[i]
+                        guard let voice = take.voice else { throw ReviewError("Missing audition recording.") }
+                        let range = round.range(i, cue)
+                        let source = try AVAudioPlayer(contentsOf: voice.url)
+                        let offset = take.voiceStart
+                        source.currentTime = offset + range.lowerBound
+                        guard self != nil, source.currentTime < source.duration, source.play() else {
+                            throw ReviewError("Couldn’t play " + take.label)
+                        }
+                        self?.focus = i
+                        self?.position = range.lowerBound
+                        self?.player = source
+                        while source.isPlaying && source.currentTime - offset < range.upperBound {
+                            try await Task.sleep(for: .milliseconds(15))
+                            try Task.checkCancellation()
+                            self?.position = source.currentTime - offset
+                        }
+                        try Task.checkCancellation()
+                        source.stop()
+                        self?.position = range.lowerBound
+                    }
+                } while self?.loop == true
+            } catch is CancellationError { return }
+            catch { if Task.isCancelled { return }; self?.error = error.localizedDescription }
+            self?.stop()
+        }
+    }
+}
+
+private struct CastingArt: View {
+    let take: AuditionTake
+    let pose: Int?
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else if failed {
+                Label("Image unavailable", systemImage: "photo")
+            } else { ProgressView() }
+        }
+        .aspectRatio(pose == nil ? 16.0 / 9 : 8.0 / 9, contentMode: .fit)
+        .task(id: take.id + String(pose ?? -1)) {
+            image = nil
+            failed = false
+            do {
+                image = try await CastingRound.art(take, pose: pose)
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+}
+
+extension CastingRound {
+    static func art(_ take: AuditionTake, pose: Int?) async throws -> UIImage {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: take.media.url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 2560, height: 2560)
+        let frame = try await generator.image(at: CMTime(seconds: take.start, preferredTimescale: 60000)).image
+        try Task.checkCancellation()
+        guard let pose else { return UIImage(cgImage: frame) }
+        let width = frame.width / 2
+        guard let half = frame.cropping(to: CGRect(x: pose * width, y: 0, width: width, height: frame.height))
+        else { throw ReviewError("Couldn’t display this pose.") }
+        return UIImage(cgImage: half)
+    }
+}
+
+struct CastingView: View {
+    @ObservedObject var p: TimelinePlayer
+    let round: CastingRound
+    let close: () -> Void
+    @StateObject private var audio = CastingAudio()
+    @Environment(\.scenePhase) private var phase
+    @State private var ballot: CastingBallot?
+    @State private var look = 0
+    @State private var pose = 0
+    @State private var cue: Int?
+    @State private var note: CastingTarget?
+    @State private var editing: CastingBallot.Choice?
+    @State private var reason = ""
+    @State private var enlarged = false
+    @State private var zoom: CGFloat = 1
+    @GestureState private var pinch: CGFloat = 1
+
+    private var voices: [AuditionTake] { round.voices.map { p.project.shots[$0].takes } ?? [] }
+    private var looks: [AuditionTake] { round.looks.map { p.project.shots[$0].takes } ?? [] }
+    private var shortlist: [Int] {
+        voices.indices.filter { i in
+            let vote = ballot?.choice(voices[i])?.status
+            return vote == .select || vote == .shortlist
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button { audio.stop(); close() } label: {
+                    Image(systemName: "chevron.left").frame(width: 38, height: 44)
+                }.accessibilityLabel("Back to library")
+                VStack(alignment: .leading) {
+                    Text(round.role).font(.headline).lineLimit(1)
+                    Text("Casting · " + p.project.locationLabel).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                FeedbackButton(p: p, beforeOpen: audio.stop)
+            }.padding(.horizontal, 6)
+            ScrollView {
+                VStack(spacing: 14) {
+                    if let group = round.looks { gallery(group) }
+                    if let group = round.voices { listening(group) }
+                    summary
+                }.frame(maxWidth: 840).padding(12).frame(maxWidth: .infinity)
+            }
+        }
+        .background(Color.ink)
+        .task {
+            do {
+                let project = p.project
+                let saved = try await Task.detached { try CastingBallot.read(project) }.value
+                ballot = saved
+                look = looks.firstIndex { saved.choice($0)?.status == .select } ?? 0
+                audio.focus = voices.firstIndex { saved.choice($0)?.status == .select } ?? 0
+            } catch { audio.error = error.localizedDescription }
+        }
+        .onDisappear { audio.stop() }
+        .onChange(of: phase) { _, value in if value != .active { audio.stop() } }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in audio.stop() }
+        .fullScreenCover(item: $note) { target in
+            ProjectNotesView(castingTarget: target, p: p).interactiveDismissDisabled()
+        }
+        .sheet(item: $editing) { row in
+            NavigationStack {
+                TextEditor(text: $reason).padding()
+                    .navigationTitle(row.label + " · Reason").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editing = nil } }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Save") { editing = nil; update(row.id, reason: reason) }
+                                .disabled(reason.unicodeScalars.count > 4096)
+                        }
+                    }
+            }.presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $enlarged, onDismiss: audio.stop) { preview }
+        .alert("Casting", isPresented: .constant(audio.error != nil && !enlarged)) {
+            Button("OK") { audio.error = nil }
+        } message: { Text(audio.error ?? "") }
+    }
+
+    private var summary: some View {
+        VStack(spacing: 6) {
+            if let ballot {
+                let selected = ballot.choices.filter { $0.status == .select }.map(\.label)
+                Text(selected.isEmpty ? "No selections yet" : "Selected · " + selected.joined(separator: " + "))
+                    .font(.subheadline.bold())
+                Text("Decisions autosave. Share the feedback ZIP to return your ballot and notes.")
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            } else { Text("Ballot unavailable").foregroundStyle(.secondary) }
+        }.padding(.bottom)
+    }
+
+    private func update(_ id: String, vote: CastingVote? = nil, reason: String? = nil) {
+        guard let old = ballot else { return }
+        var next = old
+        next.update(id, vote: vote, reason: reason)
+        do {
+            try next.save(p.project, replacing: old)
+            ballot = next
+        } catch { audio.error = error.localizedDescription }
+    }
+
+    private func badge(_ take: AuditionTake) -> some View {
+        Group {
+            if let status = ballot?.choice(take)?.status, status != .unrated {
+                Image(systemName: status.icon).font(.caption).accessibilityLabel(status.title)
+            }
+        }
+    }
+
+    private func decisions(_ group: Int, _ i: Int) -> some View {
+        let take = p.project.shots[group].takes[i]
+        let row = ballot?.choice(take)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 10) {
+                Menu {
+                    ForEach(CastingVote.allCases, id: \.self) { vote in
+                        Button { update(take.id, vote: vote) } label: {
+                            Label(vote.title, systemImage: vote.icon)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        badge(take)
+                        Text(row?.status == .unrated ? "Decide" : row?.status.title ?? "Decide")
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }.frame(minHeight: 40)
+                }.disabled(row == nil)
+                Spacer()
+                Button {
+                    audio.stop()
+                    reason = row?.reason ?? ""
+                    editing = row
+                } label: { Label("Reason", systemImage: "pencil").frame(minHeight: 40) }.disabled(row == nil)
+                Button {
+                    let seconds = group == round.voices ? (audio.playing ? audio.position : round.range(i, cue).lowerBound) : 0
+                    audio.stop()
+                    note = CastingTarget(shot: group, take: i, seconds: seconds)
+                } label: { Label("Notes", systemImage: "text.bubble").frame(minHeight: 40) }
+            }.font(.subheadline.weight(.medium))
+            if let row, !row.reason.isEmpty { Text(row.reason).font(.footnote).foregroundStyle(.secondary) }
+        }
+    }
+
+    @ViewBuilder private var poses: some View {
+        if !round.poses.isEmpty {
+            Picker("Pose", selection: $pose) {
+                ForEach(round.poses.indices, id: \.self) { i in Text(round.poses[i]).tag(i) }
+            }.pickerStyle(.segmented)
+        }
+    }
+
+    private func gallery(_ group: Int) -> some View {
+        VStack(spacing: 9) {
+            HStack {
+                Text("Looks").font(.headline)
+                Spacer()
+                Button {
+                    audio.stop()
+                    zoom = 1
+                    enlarged = true
+                } label: {
+                    Label(voices.isEmpty ? "Enlarge" : "Try together", systemImage: "arrow.up.left.and.arrow.down.right")
+                }.font(.subheadline.bold())
+            }
+            poses
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: min(3, looks.count)), spacing: 10) {
+                ForEach(looks.indices, id: \.self) { i in
+                    Button { look = i } label: {
+                        VStack(spacing: 5) {
+                            CastingArt(take: looks[i], pose: round.poses.isEmpty ? nil : pose)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(i == look ? Color.accent : Color.clear, lineWidth: 3))
+                            HStack(spacing: 3) { Text(looks[i].label); badge(looks[i]) }.font(.caption.bold())
+                        }.foregroundStyle(i == look ? Color.accent : .white)
+                    }.accessibilityAddTraits(i == look ? .isSelected : [])
+                }
+            }
+            decisions(group, look)
+        }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func play(_ indices: [Int]) { audio.play(indices, in: p.project, round: round, cue: cue) }
+
+    private var voiceButtons: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: min(6, voices.count)), spacing: 7) {
+            ForEach(voices.indices, id: \.self) { i in
+                let focused = audio.focus == i
+                Button {
+                    if focused && audio.playing { audio.stop() } else { play([i]) }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(voices[i].label.replacingOccurrences(of: "Voice ", with: "")).font(.headline)
+                        if focused && audio.playing { Image(systemName: "stop.fill").font(.caption2) }
+                        else { badge(voices[i]) }
+                    }.frame(maxWidth: .infinity, minHeight: 46)
+                        .background(focused ? Color.accent : Color.ink, in: RoundedRectangle(cornerRadius: 11))
+                        .foregroundStyle(focused ? Color.ink : Color.accent)
+                }.accessibilityLabel((focused && audio.playing ? "Stop " : "Play ") + voices[i].label)
+                    .accessibilityAddTraits(focused ? .isSelected : [])
+            }
+        }
+    }
+
+    private var cuePicker: some View {
+        Menu {
+            Button("Full read") { audio.stop(); cue = nil }
+            if round.timed {
+                ForEach(round.cues.indices, id: \.self) { i in
+                    Button("\(i + 1) · " + round.cues[i].text) { audio.stop(); cue = i }
+                }
+            }
+        } label: {
+            Label(cue.map { "Line \($0 + 1)" } ?? "Full read", systemImage: "chevron.down")
+                .font(.subheadline.bold()).frame(minHeight: 36)
+        }.disabled(!round.timed)
+    }
+
+    private func listening(_ group: Int) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(voices[audio.focus].label).font(.headline)
+                Spacer()
+                cuePicker
+                Button { audio.loop.toggle() } label: {
+                    Image(systemName: "repeat").frame(width: 42, height: 36)
+                        .background(audio.loop ? Color.accent.opacity(0.2) : .clear, in: Capsule())
+                        .foregroundStyle(audio.loop ? Color.accent : .secondary)
+                }.accessibilityLabel(audio.loop ? "Turn off loop" : "Loop playback")
+            }
+            if let cue { Text(round.cues[cue].text).font(.subheadline) }
+            else if !round.cues.isEmpty {
+                DisclosureGroup(p.project.raw.info["casting"] == nil ? "Lines" : "Script") {
+                    ForEach(round.cues, id: \.id) { line in
+                        Text(line.text).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3)
+                    }
+                }.font(.subheadline)
+            }
+            voiceButtons
+            let range = round.range(audio.focus, cue)
+            ProgressView(value: audio.playing ? min(1, max(0, (audio.position - range.lowerBound) / (range.upperBound - range.lowerBound))) : 0)
+            HStack {
+                Button("Play all", systemImage: "play.fill") { play(Array(voices.indices)) }
+                Spacer()
+                Button("Shortlist", systemImage: "star.fill") { play(shortlist) }.disabled(shortlist.isEmpty)
+                Spacer()
+                Button("Stop", systemImage: "stop.fill") { audio.stop() }.disabled(!audio.playing)
+            }.font(.subheadline.bold()).frame(minHeight: 38)
+            Divider()
+            decisions(group, audio.focus)
+        }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var preview: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text(looks[look].label + (voices.isEmpty ? "" : " + " + voices[audio.focus].label)).font(.headline)
+                Spacer()
+                Button("Done") { enlarged = false }
+            }
+            poses
+            GeometryReader { g in
+                let factor = min(5, max(1, zoom * pinch))
+                ScrollView([.horizontal, .vertical]) {
+                    CastingArt(take: looks[look], pose: round.poses.isEmpty ? nil : pose)
+                        .frame(width: g.size.width * factor, height: g.size.height * factor)
+                }
+                .simultaneousGesture(MagnifyGesture().updating($pinch) { value, state, _ in state = value.magnification }
+                    .onEnded { value in zoom = min(5, max(1, zoom * value.magnification)) })
+                .onTapGesture(count: 2) { zoom = zoom == 1 ? 2 : 1 }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(looks.indices, id: \.self) { i in
+                        Button(looks[i].label) { look = i }.buttonStyle(.bordered)
+                            .tint(look == i ? Color.accent : .secondary)
+                    }
+                }
+            }
+            if !voices.isEmpty {
+                HStack {
+                    cuePicker
+                    Spacer()
+                    Button(audio.playing ? "Stop" : "Play", systemImage: audio.playing ? "stop.fill" : "play.fill") {
+                        if audio.playing { audio.stop() } else { play([audio.focus]) }
+                    }
+                }
+                voiceButtons
+            }
+            if let error = audio.error { Text(error).foregroundStyle(.red) }
+        }.padding().background(Color.ink)
+    }
+}

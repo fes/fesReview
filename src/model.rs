@@ -48,6 +48,11 @@ pub struct Note {
     pub state: NoteState,
     pub audio: String,
     pub screenshot: Option<String>,
+    // Preserve the iPad editor's vector layer across a desktop open/save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markup: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_screenshot: Option<String>,
     pub error: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -117,6 +122,10 @@ impl Session {
         for note in &mut review.notes {
             if (!note.audio.is_empty() && !safe_relative(&note.audio))
                 || note
+                    .original_screenshot
+                    .as_deref()
+                    .is_some_and(|p| !safe_relative(p))
+                || note
                     .screenshot
                     .as_deref()
                     .is_some_and(|p| !safe_relative(p))
@@ -153,6 +162,8 @@ impl Session {
             state: NoteState::Recording,
             audio: format!("audio/{id}.wav"),
             screenshot: None,
+            markup: None,
+            original_screenshot: None,
             error: None,
         });
         if let Err(e) = self.save() {
@@ -176,6 +187,8 @@ impl Session {
             state: NoteState::Ready,
             audio: String::new(),
             screenshot: None,
+            markup: None,
+            original_screenshot: None,
             error: None,
         });
         if let Err(e) = self.save() {

@@ -1,0 +1,270 @@
+import AVFoundation
+import Combine
+import SwiftUI
+
+@MainActor
+final class DeskStage: ObservableObject {
+  let a = AVPlayer(), b = AVPlayer()
+  private func clockTime(_ t: Double) -> CMTime { CMTime(seconds: t, preferredTimescale: 60000) }
+  @Published var time = 0.0
+  @Published var duration = 0.0
+  @Published var playing = false
+  @Published var loop = false
+  @Published var mode = 0
+  @Published var mix = 1.0
+  @Published var dx = 0.0
+  @Published var dy = 0.0
+  @Published var guides = false
+  @Published var issue: String?
+  @Published var samples = [CGFloat]()
+  private var scheduled = 0.0
+  init() {
+    for player in [a, b] { player.automaticallyWaitsToMinimizeStalling = false }
+  }
+  var projection = false
+  var files = [URL]()
+  var paired: Bool { files.count > 1 }
+  var anchor: [String: String] {
+    guard !files.isEmpty else { return [:] }
+    return [
+      "seconds": String(time), "layer": String(mode),
+      "file": files[mode == 1 && paired ? 1 : 0].lastPathComponent,
+      "opacity": String(mix), "x": String(dx), "y": String(dy),
+    ]
+  }
+  func install(_ files: [URL], kind: String) async {
+    guard let first = files.first else { return }
+    self.files = files
+    projection = kind == "projection"
+    mode = projection ? 2 : 0
+    do {
+      let one = AVURLAsset(url: first)
+      let len = try await one.load(.duration).seconds
+      guard len.isFinite, len > 0 else { throw ReviewError("Invalid media length.") }
+      a.replaceCurrentItem(with: AVPlayerItem(asset: one))
+      var end = len
+      if paired {
+        let two = AVURLAsset(url: files[1])
+        let len2 = try await two.load(.duration).seconds
+        guard len2.isFinite, len2 > 0 else { throw ReviewError("Invalid alternate track.") }
+        end = min(len, len2)
+        b.replaceCurrentItem(with: AVPlayerItem(asset: two))
+      }
+      let players = paired ? [a, b] : [a]
+      for _ in 0..<400 where players.contains(where: { $0.currentItem?.status == .unknown }) {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      guard players.allSatisfy({ $0.currentItem?.status == .readyToPlay }) else {
+        throw ReviewError("The player could not prepare these layers.")
+      }
+      duration = end
+      route()
+      if kind == "audio" {
+        samples = await Task.detached {
+          guard let source = try? AVAudioFile(forReading: first), source.length > 0,
+            let buf = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: 1024)
+          else { return [CGFloat]() }
+          var peaks = [CGFloat]()
+          for n in 0..<100 {
+            source.framePosition = source.length * Int64(n) / 100
+            guard (try? source.read(into: buf, frameCount: 1024)) != nil,
+              let values = buf.floatChannelData?[0]
+            else { break }
+            let peak = UnsafeBufferPointer(start: values, count: Int(buf.frameLength)).reduce(
+              Float(0)
+            ) { max($0, abs($1)) }
+            peaks.append(min(1, CGFloat(peak)))
+          }
+          return peaks
+        }.value
+      }
+    } catch { issue = error.localizedDescription }
+  }
+  func restore(_ anchor: [String: String]) {
+    if let t = Double(anchor["seconds"] ?? ""), t.isFinite, t >= 0 { seek(t) }
+    if let m = Int(anchor["layer"] ?? ""), m >= 0, m <= (projection ? 2 : paired ? 1 : 0) {
+      mode = m
+      route()
+    }
+    if let v = Double(anchor["opacity"] ?? ""), (0...1).contains(v) { mix = v }
+    if let v = Double(anchor["x"] ?? ""), (-0.5...0.5).contains(v) { dx = v }
+    if let v = Double(anchor["y"] ?? ""), (-0.5...0.5).contains(v) { dy = v }
+  }
+  func route() {
+    a.isMuted = mode == 1
+    b.isMuted = mode != 1
+  }
+  func pause() {
+    a.pause()
+    b.pause()
+    playing = false
+  }
+  func play() {
+    guard duration > 0, a.currentItem?.status == .readyToPlay,
+      !paired || b.currentItem?.status == .readyToPlay
+    else { return }
+    scheduled = ProcessInfo.processInfo.systemUptime
+    if time >= duration - 0.01 { time = 0 }
+    let start =
+      CMClockGetTime(CMClockGetHostTimeClock()) + CMTime(seconds: 0.15, preferredTimescale: 60000)
+    for p in paired ? [a, b] : [a] { p.setRate(1, time: clockTime(time), atHostTime: start) }
+    playing = true
+  }
+  func seek(_ t: Double) {
+    pause()
+    time = min(duration, max(0, t))
+    for p in paired ? [a, b] : [a] {
+      p.seek(to: clockTime(time), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+  }
+  func tick() {
+    guard playing, ProcessInfo.processInfo.systemUptime - scheduled > 0.16 else { return }
+    let t = a.currentTime().seconds
+    guard t.isFinite else { return }
+    time = min(duration, max(0, t))
+    if a.error != nil || b.error != nil {
+      pause()
+      issue = "Playback interrupted. Reopen the item."
+    }
+    if time >= duration - 0.008 {
+      pause()
+      if loop {
+        seek(0)
+        play()
+      }
+    } else if paired && ProcessInfo.processInfo.systemUptime - scheduled > 0.8
+      && abs(b.currentTime().seconds - time) > 0.12
+    {
+      pause()
+      issue = "Layers drifted. Resume to realign."
+    }
+  }
+  func snapshot() async throws -> UIImage {
+    let pos = time
+    let view = mode
+    func frame(_ file: URL) async throws -> UIImage {
+      let gen = AVAssetImageGenerator(asset: AVURLAsset(url: file))
+      gen.appliesPreferredTrackTransform = true
+      gen.requestedTimeToleranceBefore = .zero
+      gen.requestedTimeToleranceAfter = .zero
+      return UIImage(
+        cgImage: try await gen.image(at: clockTime(min(pos, max(0, duration - 0.001)))).image)
+    }
+    guard let file = files.first else { throw ReviewError("Open a movie first.") }
+    if view == 1 && paired { return try await frame(files[1]) }
+    let first = try await frame(file)
+    guard view == 2, paired else { return first }
+    let second = try await frame(files[1])
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    return UIGraphicsImageRenderer(size: first.size, format: format).image { _ in
+      let rect = CGRect(origin: .zero, size: first.size)
+      first.draw(in: rect)
+      second.draw(
+        in: rect.offsetBy(dx: dx * rect.width, dy: dy * rect.height), blendMode: .screen, alpha: mix
+      )
+    }
+  }
+}
+
+struct DeskStageView: View {
+  @ObservedObject var stage: DeskStage
+  let item: DeskItem
+  let files: [URL]
+  @State private var controls = false
+  private let timer = Timer.publish(every: 0.033, on: .main, in: .common).autoconnect()
+  var body: some View {
+    VStack(spacing: 12) {
+      if item.kind == "audio" {
+        Canvas { ctx, size in
+          for (n, peak) in stage.samples.enumerated() {
+            let h = max(2, peak * size.height)
+            let x = CGFloat(n) * size.width / 100
+            ctx.fill(
+              Path(CGRect(x: x, y: (size.height - h) / 2, width: size.width / 140, height: h)),
+              with: .color(.accent))
+          }
+        }.frame(height: 128).background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
+      } else {
+        GeometryReader { g in
+          ZStack {
+            Color.black
+            MovieView(player: stage.a).opacity(stage.mode == 1 ? 0 : 1)
+            if stage.paired {
+              MovieView(player: stage.b).blendMode(stage.mode == 2 ? .screen : .normal)
+                .opacity(stage.mode == 0 ? 0 : stage.mode == 1 ? 1 : stage.mix)
+                .offset(
+                  x: stage.mode == 2 ? stage.dx * g.size.width : 0,
+                  y: stage.mode == 2 ? stage.dy * g.size.height : 0)
+            }
+            if stage.guides {
+              Rectangle().strokeBorder(.yellow, style: StrokeStyle(lineWidth: 1, dash: [5]))
+                .padding(5)
+              Rectangle().frame(width: 1).foregroundStyle(.yellow.opacity(0.6))
+              Rectangle().frame(height: 1).foregroundStyle(.yellow.opacity(0.6))
+            }
+          }.clipped()
+        }.aspectRatio(16 / 9, contentMode: .fit)
+      }
+      if stage.paired {
+        Picker("Source", selection: $stage.mode) {
+          Text(item.media[0].label).tag(0)
+          Text(item.media[1].label).tag(1)
+          if stage.projection { Text("Combined").tag(2) }
+        }.pickerStyle(.segmented).onChange(of: stage.mode) { _, _ in stage.route() }
+      }
+      HStack {
+        Text(timecode(stage.time)).font(.caption.monospacedDigit())
+        Slider(
+          value: Binding(get: { stage.time }, set: stage.seek), in: 0...max(0.01, stage.duration))
+      }
+      HStack(spacing: 24) {
+        Button {
+          stage.seek(0)
+        } label: {
+          Image(systemName: "backward.end.fill")
+        }
+        Button {
+          stage.playing ? stage.pause() : stage.play()
+        } label: {
+          Image(systemName: stage.playing ? "pause.circle.fill" : "play.circle.fill").font(
+            .largeTitle)
+        }
+        Button {
+          stage.loop.toggle()
+        } label: {
+          Image(systemName: "repeat").foregroundStyle(stage.loop ? Color.accent : .secondary)
+        }
+        Button("Seam") {
+          stage.loop = true
+          stage.seek(max(0, stage.duration - 1))
+          stage.play()
+        }
+      }.disabled(stage.duration <= 0)
+      if stage.projection {
+        DisclosureGroup("Alignment", isExpanded: $controls) {
+          Toggle("Projector guides", isOn: $stage.guides)
+          HStack {
+            Text("Brightness")
+            Slider(value: $stage.mix)
+          }
+          HStack {
+            Text("Horizontal")
+            Slider(value: $stage.dx, in: -0.5...0.5)
+          }
+          HStack {
+            Text("Vertical")
+            Slider(value: $stage.dy, in: -0.5...0.5)
+          }
+          Button("Reset") {
+            stage.mix = 1
+            stage.dx = 0
+            stage.dy = 0
+          }
+        }.font(.subheadline)
+      }
+      if let issue = stage.issue { Text(issue).foregroundStyle(.orange) }
+    }.task { await stage.install(files, kind: item.kind) }.onReceive(timer) { _ in stage.tick() }
+      .onDisappear { stage.pause() }
+  }
+}

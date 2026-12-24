@@ -6,10 +6,49 @@
 <key>CFBundleName</key><string>fesReview</string>
 <key>CFBundleDisplayName</key><string>fesReview</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Record your feedback on the selected video frame.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Transcribe your recorded feedback on this Mac.</string>
-</dict></plist>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.feslabs.fesreview.review-package</string>
+            <key>UTTypeDescription</key>
+            <string>fesReview Package</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+                <string>public.content</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>fesrev</string>
+                </array>
+                <key>public.mime-type</key>
+                <string>application/vnd.feslabs.fesreview</string>
+            </dict>
+        </dict>
+    </array>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>fesReview Package</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.feslabs.fesreview.review-package</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

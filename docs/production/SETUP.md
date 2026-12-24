@@ -1,0 +1,89 @@
+# Operator setup
+
+Begin with the [environment graph and gates](IMPLEMENT.md). Use a separate private directory per studio. Exchange only the items needed by each reviewer. Keep secrets in a dedicated account and store logs privately. A local directory works without any service. Do not share a production root, private mapping file or signing material.
+
+## Run a private trial
+
+Use a clean copy on a Mac with Python 3.11 or later. Run these commands at the source root before building. Use a fresh trial directory outside the source tree. The local tools use the standard library.
+
+```sh
+umask 077
+python3 -B scripts/check-boundary.py
+python3 -B -m unittest discover -s studio
+trial="$HOME/ReviewTrial"
+python3 -B studio/review.py demo "$trial"
+python3 -B studio/review.py check "$trial/Exchange"
+python3 -B studio/review.py receive "$trial/Exchange" "$trial/Inbox" --watch
+```
+
+1. Keep the receiver running. It checks returns, copies attachments, updates the private `Inbox/example/index.html` and `queue.json`, and returns receipts. Stop with Control-C. Omit `--watch` to run once. Nothing installs a service.
+2. [Install the iOS app](../../ios/README.md). Place **only Exchange** in a location writable by the reviewer and receiver. If you move the folder, restart the receiver with its new path. A directory on a Mac is visible on a phone only through a shared provider or an explicit copy. For manual transfers bring the new event and attachment files back before running the receiver and take receipts back to the device. Never replace the working directory with a stale copy.
+3. Choose **Productions → Connect folder** and select the folder containing `production.json`. Find the first reading. Use **Keep offline** for items needed on a trip. Open them, disconnect the network, add a note to L1, quit and reopen. Reconnect and use **Sync**. A pending note stays on the device until the receiver confirms it. Allow the foreground app to sync. Never assume background processing or a Files icon proves delivery.
+4. Inspect the inbox and copy the returned note ID. In a second terminal set `trial` as above and replace EVENT with the ID. Send a correction using the second reading already in the demo.
+
+```sh
+python3 -B studio/review.py respond "$trial/Exchange" EVENT words-2 ready "Check the new wording" editor
+```
+
+5. Sync again. Compare the changed passage with its original. Record verification or explain what still needs work. Check the returned thread. A receipt proves ingestion only. A device author string is a label. Confirm the reviewer and their authority separately before accepting a decision. Keep competing decisions for resolution.
+
+## Prepare your own requests
+
+Use one publisher per exchange. Keep one exchange per authorized audience. A reviewer with folder access can read its entire history. Use separate libraries for blind and directed readers, with neutral titles, prompts and filenames. The combined demo is a software test. Never put answers, internal links, real identities or private context in a blind request.
+
+Make a private UTF-8 specification like `example.json`. This example assumes an approved image under the specification directory.
+
+```json
+{
+  "id": "trial-library",
+  "title": "Studio review",
+  "items": [
+    {"id": "coat-1", "subject": "coat", "revision": 1, "kind": "asset",
+     "title": "Coat silhouette", "show": "Sample", "season": "1", "episode": "02",
+     "details": "Check the outline at thumbnail size.",
+     "media": [{"label": "Front", "path": "prepared/front.png"}]},
+    {"id": "wardrobe-1", "kind": "catalog", "title": "Wardrobe",
+     "show": "Sample", "refs": ["coat-1"],
+     "media": [{"label": "Overview", "path": "prepared/front.png"}]}
+  ]
+}
+```
+
+```sh
+python3 -B studio/review.py publish "$exchange" "$spec"
+python3 -B studio/review.py check "$exchange"
+python3 -B studio/review.py receive "$exchange" "$inbox" --watch
+```
+
+Set all three paths outside the checkout. Keep the specification, credentials and inbox outside the exchange. Prepare only approved derivatives, strip identifying metadata, and inspect nested packages before placing them beneath the specification. Publishing copies media by digest, then replaces the index. A new edition needs a new item ID, the same subject, and an increased revision. Saving notes never increments that revision. Link earlier item IDs with `refs`. Reuse block IDs across edits and issue fresh IDs for new lines. Avoid inferring matches by filename or time alone.
+
+| Kind | Input and review scope |
+|---|---|
+| `story`, `direction` | Ordered `blocks` of `id` and `text`, optional `questions` in the same shape. Use only text and neutral prompts for blind reading. Directorial context goes in a different packet. |
+| `asset`, `catalog` | Named PNG or JPEG views for character poses, props and collections. Add searchable labels and references. Inspect at scale, compare and mark up. |
+| `model`, `simulation` | One USDZ or GLB. GLB preview supports uncompressed triangle geometry and transforms with simplified materials. Supply a separate rendered view for appearance or unsupported features. A simulation can instead be a prepared MOV or MP4. Keep editable sources private. |
+| `audio`, `casting` | One or two WAV or M4A files, or a single prepared casting ZIP for a ballot. Verify choices with a full listen. |
+| `scene`, `cut` | MOV or MP4 views or one self-contained timeline ZIP. Finish the embedded review to return the feedback package. Keep originals available. |
+| `projection` | Two prealigned movies, background and hologram. Check isolated layers, timing, blend and loop transition, then verify the actual display, surface, alignment, brightness and audio on site. |
+
+## Optional direct Google Drive transport
+
+Try the folder workflow first. Some Files providers do not grant directory access. The optional connector needs a private Google Cloud project with the Drive API enabled, a desktop OAuth client and a separate iOS client registered for your signed bundle ID. Use the same project and authorized account in a private trial. The connector uses `drive.file` with a folder it creates. It does not crawl existing folders.
+
+```sh
+python3 -m venv "$HOME/.review-tools"
+"$HOME/.review-tools/bin/python" -m pip install google-auth-oauthlib google-api-python-client
+"$HOME/.review-tools/bin/python" -B studio/drive.py "$exchange" "$inbox" "$desktop_client" "$state" --watch
+```
+
+Use a private desktop client JSON path and a new private state directory per library, both outside shared storage. Restrict permissions to the operator. This process runs the receiver as well. Complete sign-in and read the folder ID from `binding.json` in that directory. Keep tokens, IDs, OAuth configuration and private logs out of source, tickets and examples.
+
+For a separately configured iOS build set `REVIEW_DRIVE_CLIENT` to the public iOS client ID and `REVIEW_DRIVE_SCHEME` to its dot-separated components in reverse order using an external Xcode configuration or command-line settings. Never embed the desktop secret. The default build omits this sign-in option. In **Productions** choose **Connect Google Drive**, enter the authorized folder ID and sign in. Test access revocation, interruption during attachment upload, retry and receipts from a second device before relying on it. Keep the connector running for automatic returns. No ticket tracker or public service receives feedback.
+
+## Recovery and release
+
+Keep a private backup of the exchange, receiver inbox and local unsent work. If a transfer stops, retain the connected device and restore the original binding. Check provider access, free space, file completeness and the expected revision. Run `check` and the receiver, then sync. Do not delete local data to clear a pending counter. Quarantine conflicting or damaged copies, restore verified objects from backup and preserve both histories. Revoke lost credentials with the provider. Roll back using the previous app and a separate verified snapshot after preserving pending feedback.
+
+Follow [the implementation gates](IMPLEMENT.md). Run `bash scripts/smoke-desk.sh DEVICE_UDID` on a booted simulator. Inspect the explicit `source-files.txt` inventory and supply a private, nonempty file of literal identifiers, one per line, outside the tree. Run `python3 -B scripts/export-clean.py "$output_zip" --deny "$markers"` with a fresh external path. Review the resulting ZIP and build it in isolation. This scan supplements manual inspection of assets, dependencies, rights, logs and binary contents. Never redistribute a working checkout or its history.
+
+Run `python3 -B scripts/gate-report.py "$candidate" "$evidence"` with a private JSON object keyed by gate name. Each row has `candidate`, `result`, `tests`, `reviewer` and an `artifacts` object mapping paths relative to the evidence directory to SHA-256 hex digests. Only record `passed` after the gate's stated checks. Changed or missing evidence, gaps and blocked parents prevent a green release. A passing report does not authorize publication.

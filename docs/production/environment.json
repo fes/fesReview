@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "zones": {
+    "source": "Redistributable application, tools, synthetic tests and instructions",
+    "studio": "Owner-controlled source material, identities and decisions outside the checkout",
+    "exchange": "Private, explicitly selected review requests and feedback only",
+    "device": "Local cache, outbox and pending work",
+    "credentials": "Operating system secret store or private runtime environment",
+    "release": "Audited, reproducible candidate with no production inputs"
+  },
+  "flows": [
+    ["source","studio","install tools"],
+    ["source","device","install client"],
+    ["studio","exchange","publish bounded private requests and receipts"],
+    ["exchange","device","fetch verified objects and responses"],
+    ["device","exchange","send immutable feedback and attachments"],
+    ["exchange","studio","validate and deduplicate returns"],
+    ["credentials","studio","authorize selected connector at runtime"],
+    ["credentials","device","authorize selected connector at runtime"],
+    ["source","release","clean build only"]
+  ],
+  "gates": [
+    ["isolation",[],"Inspect source, settings, links, dependencies, logs, history and export boundaries. Reject production fixtures."],
+    ["contract",["isolation"],"Prove IDs, relative paths, checksums, graph ordering, compatibility and invalid data rejection."],
+    ["library",["contract"],"Open a synthetic production, navigate collections, reuse one asset and reopen offline."],
+    ["feedback",["library"],"Replay duplicated and concurrent edits, recover interrupted writes, verify attachments and acknowledge exact revisions."],
+    ["script",["feedback"],"Separate blind and directed packets, annotate lines, recheck changed text, retain verdict history."],
+    ["assets",["feedback"],"Inspect catalog variants, compare poses and reopen normalized markup."],
+    ["motion",["feedback"],"Verify voice, audio, scene, edit, playback, comparison and recording continuity."],
+    ["spatial",["assets"],"Check saved camera, object, time, pose and screenshot against a known model."],
+    ["projection",["motion","assets"],"Test isolated and combined layers, shared clock, seam and physical target."],
+    ["transport",["feedback"],"Interrupt an upload, replay on a second device, verify remote content and receiving acknowledgement."],
+    ["integration",["script","spatial","projection","transport"],"Run fresh producer-to-device-to-producer and revision verification. Check that unrelated items stay current."],
+    ["release",["integration"],"Rebuild from a clean export. Independently review artifacts, rights, secrets, installation, rollback and device evidence."]
+  ]
+}

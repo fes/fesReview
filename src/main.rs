@@ -1,6 +1,8 @@
 mod backend;
+mod documents;
 mod ui;
 fn main() -> eframe::Result {
+    documents::install();
     eframe::run_native(
         "fesReview",
         eframe::NativeOptions {

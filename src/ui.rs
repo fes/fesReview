@@ -9,11 +9,50 @@ use std::{
 };
 use uuid::Uuid;
 
+struct MarkedFrame {
+    note: Uuid,
+    index: u64,
+    texture: egui::TextureHandle,
+}
+
+// The mobile client includes a full-resolution composite. Display it only on
+// explicit selection, and keep the player's texture intact for comparison.
+fn read_marked_frame(folder: &std::path::Path, relative: &str) -> Result<egui::ColorImage, String> {
+    let file = folder.join(relative);
+    let frames = folder.join("frames");
+    if file.parent() != Some(frames.as_path())
+        || file.extension().is_none_or(|s| s != "png")
+        || frames.is_symlink()
+        || file.is_symlink()
+        || !file.is_file()
+    {
+        return Err("Missing or unsafe marked frame.".into());
+    }
+    let mut reader = image::ImageReader::open(file).map_err(|e| e.to_string())?;
+    reader.set_format(image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().map_err(|e| e.to_string())?;
+    let rgba = if image.width().max(image.height()) > 2048 {
+        image.thumbnail(2048, 2048).into_rgba8()
+    } else {
+        image.into_rgba8()
+    };
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    ))
+}
+
 pub struct ReviewApp {
     backend: Option<Backend>,
     session: Option<Session>,
     opening: Option<Receiver<Result<Session, String>>>,
     texture: Option<egui::TextureHandle>,
+    marked_frame: Option<MarkedFrame>,
     anchor: FrameTime,
     duration: f64,
     frames: u64,
@@ -52,6 +91,7 @@ impl ReviewApp {
             session: None,
             opening: None,
             texture: None,
+            marked_frame: None,
             anchor: FrameTime::default(),
             duration: 0.0,
             frames: 0,
@@ -74,6 +114,12 @@ impl ReviewApp {
         }
     }
     fn send(&mut self, command: serde_json::Value) {
+        if matches!(
+            command["command"].as_str(),
+            Some("play" | "open" | "seek" | "step" | "jump" | "frame" | "record")
+        ) {
+            self.marked_frame = None;
+        }
         if let Some(b) = &self.backend {
             if let Err(e) = b.send(command) {
                 self.error = Some(e);
@@ -92,17 +138,22 @@ impl ReviewApp {
         }
         self.last_save = Instant::now();
     }
-    fn open(&mut self, ctx: &egui::Context) {
-        if self.active.is_some()
-            || self.loading
-            || self.backend.is_none()
-            || self.session.as_ref().is_some_and(|s| {
+    fn can_open(&self) -> bool {
+        self.active.is_none()
+            && !self.loading
+            && self.backend.is_some()
+            && !self.session.as_ref().is_some_and(|s| {
                 s.review
                     .notes
                     .iter()
                     .any(|n| n.state == NoteState::Transcribing)
             })
-        {
+    }
+    fn open(&mut self, ctx: &egui::Context) {
+        self.open_document(ctx, None);
+    }
+    fn open_document(&mut self, ctx: &egui::Context, incoming: Option<std::path::PathBuf>) {
+        if !self.can_open() {
             return;
         }
         self.save();
@@ -111,12 +162,24 @@ impl ReviewApp {
         }
         self.send(json!({"command":"pause"}));
         self.playing = false;
-        let Some(video) = rfd::FileDialog::new()
-            .add_filter("Video", &["mp4", "mov", "m4v"])
-            .pick_file()
-        else {
+        let Some(video) = incoming.or_else(|| {
+            rfd::FileDialog::new()
+                .add_filter(
+                    "Movies and reviews",
+                    &["mp4", "mov", "m4v", "fesrev", "zip"],
+                )
+                .pick_file()
+        }) else {
             return;
         };
+        if video
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("fesrev") || s.eq_ignore_ascii_case("zip"))
+        {
+            self.open_package(ctx, video);
+            return;
+        }
         // Keep one review next to each complete filename, or choose a writable destination.
         let default = video.with_file_name(format!(
             "{}.fesreview",
@@ -141,15 +204,90 @@ impl ReviewApp {
         {
             return;
         }
+        self.load_review(ctx, move || Session::open(&video, directory));
+    }
+    fn open_package(&mut self, ctx: &egui::Context, file: std::path::PathBuf) {
+        let package = match fesreview::package::Package::read(&file) {
+            Ok(pkg) => pkg,
+            Err(e) => {
+                self.error = Some(format!("Cannot open review package: {e}"));
+                return;
+            }
+        };
+        let sibling = file.with_file_name(package.movie());
+        let movie = if sibling.is_file() && !sibling.is_symlink() {
+            sibling
+        } else {
+            let Some(movie) = rfd::FileDialog::new()
+                .set_title(format!("Locate {}", package.movie().display()))
+                .add_filter("Original movie", &["mp4", "mov", "m4v"])
+                .set_directory(file.parent().unwrap_or(std::path::Path::new(".")))
+                .pick_file()
+            else {
+                return;
+            };
+            movie
+        };
+        let Some(home) = std::env::var_os("HOME") else {
+            self.error = Some("Cannot locate your home folder.".into());
+            return;
+        };
+        let library =
+            std::path::PathBuf::from(home).join("Library/Application Support/fesReview/Packages");
+        self.show_notes = true;
+        self.load_review(ctx, move || package.open(&movie, &library));
+    }
+    fn load_review(
+        &mut self,
+        ctx: &egui::Context,
+        load: impl FnOnce() -> std::io::Result<Session> + Send + 'static,
+    ) {
         let (tx, rx) = mpsc::channel();
         self.opening = Some(rx);
         self.loading = true;
         self.ready = false;
+        self.error = None;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Session::open(&video, directory).map_err(|e| e.to_string()));
+            let _ = tx.send(load().map_err(|e| e.to_string()));
             ctx.request_repaint();
         });
+    }
+    fn export_package(&mut self) {
+        self.save();
+        if self.dirty {
+            return;
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+        let name = session
+            .review
+            .source
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let Some(mut file) = rfd::FileDialog::new()
+            .set_file_name(format!("{name}.fesrev"))
+            .add_filter("fesReview package", &["fesrev"])
+            .save_file()
+        else {
+            return;
+        };
+        if !file
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("fesrev"))
+        {
+            file.as_mut_os_string().push(".fesrev");
+        }
+        if let Err(e) = fesreview::package::export(session, &file) {
+            self.error = Some(if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "That package already exists. Choose a new filename to keep both versions.".into()
+            } else {
+                format!("Cannot export review package: {e}")
+            });
+        }
     }
     fn start_note(&mut self) {
         if !self.ready || self.active.is_some() || self.anchor.timescale <= 0 || self.dirty {
@@ -404,6 +542,11 @@ impl ReviewApp {
 impl eframe::App for ReviewApp {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.drain(ctx);
+        if self.can_open() && !self.dirty && !self.closing {
+            if let Some(file) = crate::documents::next() {
+                self.open_document(ctx, Some(file));
+            }
+        }
         if ctx.input(|i| i.viewport().close_requested()) {
             self.save();
             if self.active.is_some() || self.dirty {
@@ -462,13 +605,17 @@ impl eframe::App for ReviewApp {
         }
         egui::TopBottomPanel::top("menu").show(ctx,|ui|{
             ui.horizontal(|ui|{
-                ui.add_enabled_ui(self.active.is_none() && !self.loading && !self.session.as_ref().is_some_and(|s|s.review.notes.iter().any(|n|n.state==NoteState::Transcribing)),|ui|{
-                    if ui.button("＋").on_hover_text("Open video · ⌘O").clicked(){self.open(ctx);}
+                ui.add_enabled_ui(self.can_open(),|ui|{
+                    if ui.button("＋").on_hover_text("Open video or review · ⌘O").clicked(){self.open(ctx);}
                 });
                 if let Some(s)=&self.session{ui.weak(s.review.source.path.file_name().unwrap_or_default().to_string_lossy());}
                 if self.loading{ui.spinner();}
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     ui.menu_button("⋯",|ui|{
+                        if ui.add_enabled(self.can_open() && self.session.is_some(),egui::Button::new("Export Review Package…")).clicked(){
+                            ui.close();
+                            self.export_package();
+                        }
                         if ui.button("Show review folder").clicked(){if let Some(s)=&self.session{let _=std::process::Command::new("open").arg(&s.directory).spawn();}}
                         ui.separator();ui.weak("Space: play / pause\n← →: previous / next frame\n⇧← ⇧→ (or ⌃): back / forward 1 s\nR: start / stop dictation\nS: screenshot of this frame");
                     });
@@ -593,6 +740,7 @@ impl eframe::App for ReviewApp {
                     }
                     let mut seek = None;
                     let mut retry = None;
+                    let mut preview = None;
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         if let Some(s) = self.session.as_mut() {
                             for note in &mut s.review.notes {
@@ -631,6 +779,35 @@ impl eframe::App for ReviewApp {
                                         self.dirty = true;
                                     }
                                 });
+                                if let (Some(_), Some(path)) = (&note.markup, &note.screenshot) {
+                                    let showing = self
+                                        .marked_frame
+                                        .as_ref()
+                                        .is_some_and(|m| m.note == note.id);
+                                    let label = if showing {
+                                        "Show original"
+                                    } else {
+                                        "View markup"
+                                    };
+                                    if ui
+                                        .add_enabled(
+                                            self.active.is_none(),
+                                            egui::Button::new(label),
+                                        )
+                                        .clicked()
+                                    {
+                                        if showing {
+                                            self.marked_frame = None;
+                                        } else {
+                                            preview = Some((
+                                                note.id,
+                                                note.anchor.frame_index,
+                                                s.directory.clone(),
+                                                path.clone(),
+                                            ));
+                                        }
+                                    }
+                                }
                                 let editor = ui.add(
                                     egui::TextEdit::multiline(&mut note.transcript)
                                         .desired_width(f32::INFINITY)
@@ -656,6 +833,24 @@ impl eframe::App for ReviewApp {
                         self.send(json!({"command":"frame","frame_index":index}));
                         self.playing = false;
                     }
+                    if let Some((note, index, directory, path)) = preview {
+                        match read_marked_frame(&directory, &path) {
+                            Ok(pixels) => {
+                                self.send(json!({"command":"frame","frame_index":index}));
+                                self.playing = false;
+                                self.marked_frame = Some(MarkedFrame {
+                                    note,
+                                    index,
+                                    texture: ctx.load_texture(
+                                        "markup",
+                                        pixels,
+                                        egui::TextureOptions::LINEAR,
+                                    ),
+                                });
+                            }
+                            Err(message) => self.error = Some(format!("Marked frame: {message}")),
+                        }
+                    }
                     if let Some((id, path)) = retry {
                         self.save();
                         self.send(json!({"command":"transcribe","id":id,"audio":path}));
@@ -663,7 +858,12 @@ impl eframe::App for ReviewApp {
                 });
         }
         egui::CentralPanel::default().show(ctx, |ui| {
-            if let Some(texture) = &self.texture {
+            let still = self
+                .marked_frame
+                .as_ref()
+                .filter(|m| !self.playing && m.index == self.anchor.frame_index)
+                .map(|m| &m.texture);
+            if let Some(texture) = still.or(self.texture.as_ref()) {
                 ui.centered_and_justified(|ui| {
                     ui.add(
                         egui::Image::new(texture).fit_to_exact_size(
@@ -678,7 +878,7 @@ impl eframe::App for ReviewApp {
                     if ui
                         .add_enabled(
                             self.backend.is_some() && !self.loading,
-                            egui::Button::new("Open video"),
+                            egui::Button::new("Open video or review"),
                         )
                         .clicked()
                     {
@@ -697,5 +897,28 @@ impl eframe::App for ReviewApp {
             self.last_poll = Instant::now();
         }
         ctx.request_repaint_after(Duration::from_millis(33));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_reads_png_from_frames_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let frames = dir.path().join("frames");
+        std::fs::create_dir(&frames).unwrap();
+        let png = image::RgbaImage::from_pixel(17, 9, image::Rgba([0xf0, 0x70, 0x10, 0xff]));
+        png.save(frames.join("note.png")).unwrap();
+        let read = |path| read_marked_frame(dir.path(), path);
+        assert_eq!(read("frames/note.png").unwrap().size, [17, 9]);
+        assert!(read("frames/../frames/note.png").is_err());
+        assert!(read("other.png").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("note.png", frames.join("link.png")).unwrap();
+            assert!(read("frames/link.png").is_err());
+        }
     }
 }

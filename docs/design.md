@@ -17,6 +17,16 @@ The rational video presentation timestamp is authoritative. Frame index is zero-
 
 Autosave uses a same-directory temporary file, file sync, atomic rename, and directory sync on Unix. A review lock prevents multiple writers. Unsupported versions, malformed JSON, unsafe attachment paths and mismatched video digests fail without rewriting the manifest. Interrupted recordings/transcriptions remain visible for retry. Audio may need repair after a process or power failure during an active WAV recording; finalized recordings remain usable.
 
+## iOS and iPadOS
+
+The SwiftUI target in `ios/` uses AVPlayerLayer directly. Both platforms compile `native/ReviewMedia.swift` for presentation-order indexing and file transcription. The mobile app keeps an offline copy per SHA-256 digest in its sandbox and uses a single scene to own the session. Imports validate source identity, frame anchors and relative attachment paths before merging. The share sheet receives a ZIP built from the manifest and referenced attachments. The movie stays local. The simulator check hands this archive to the desktop Rust reader.
+
+### Frame markup
+
+Version 1 notes can include `markup` and `original_screenshot`. A marked note uses `screenshot` for the composite so existing image consumers see the intended feedback. The clean image and composite are different relative PNG paths. The optional layer is an ordered array of marks, each with a UUID, kind (oval, arrow, pen, text), ink, size, points and text. Points are [x, y] fractions from the oriented frame’s upper left. The renderer scales from a logical short side of 600 units and uses the same drawing code on screen and in the PNG. Selection outlines are editor-only.
+
+The editor freezes the rational frame anchor before decoding. Done writes new images to unique paths before atomically switching the manifest, preserving any transcription that arrived while editing. Removing the last mark returns the clean path to `screenshot`. The desktop reader stores the layer as JSON to preserve it across saves and displays the composite on request. Old clients that discard unknown fields lose editability on re-save.
+
 ## Transcription
 
 Prefer SpeechAnalyzer/SpeechTranscriber on macOS 26, with a downloadable system-managed model and current system locale. Earlier macOS uses SFSpeechRecognizer only after both `supportsOnDeviceRecognition` and `requiresOnDeviceRecognition` are true. Unsupported configurations report the failure and retain audio. No silent cloud fallback. Native adapter can be replaced for Windows or a local model later.

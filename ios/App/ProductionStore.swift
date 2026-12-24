@@ -1,0 +1,397 @@
+import CryptoKit
+import Foundation
+import SwiftUI
+
+struct DeskItem: Codable, Identifiable, Equatable {
+  struct Block: Codable, Identifiable, Equatable { let id, text: String }
+  struct Media: Codable, Equatable { let file, label: String }
+  let id, subject, title, kind, show, season, episode, details: String
+  let revision: Int
+  let refs: [String]
+  let blocks: [Block]
+  let questions: [Block]?
+  let media: [Media]
+  var path: String { [show, season, episode].filter { !$0.isEmpty }.joined(separator: "  /  ") }
+  var icon: String {
+    switch kind {
+    case "story", "direction": "doc.text"
+    case "asset", "catalog": "photo.stack"
+    case "model", "simulation": "cube"
+    case "audio": "waveform"
+    case "casting": "person.2"
+    case "projection": "videoprojector"
+    default: "film"
+    }
+  }
+}
+struct DeskEvent: Codable, Identifiable {
+  let version: Int
+  let library, id, author, item, action, text: String
+  let revision: Int
+  let parent: String?
+  let created: Double
+  let anchor: [String: String]
+  let attachments: [String]
+}
+struct DeskManifest: Codable {
+  let version: Int
+  let id, title: String
+  let items: [DeskItem]
+  var latest: [DeskItem] {
+    let versions = Dictionary(grouping: items, by: \.subject).mapValues { $0.map(\.revision).max() }
+    return items.filter { versions[$0.subject] == $0.revision }
+  }
+  func previous(_ item: DeskItem) -> DeskItem? {
+    items.filter { $0.subject == item.subject && $0.revision < item.revision }.max {
+      $0.revision < $1.revision
+    }
+  }
+}
+struct DeskStore {
+  struct Receipt: Codable { let event, sha256: String }
+  static let fm = FileManager.default
+  static var base: URL {
+    URL.applicationSupportDirectory.appendingPathComponent("ProductionDesk", isDirectory: true)
+  }
+  static func valid(_ s: String) -> Bool {
+    s.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,95}\z"#, options: .regularExpression) != nil
+  }
+  static func blob(_ s: String) -> Bool {
+    s.range(
+      of: #"^[a-f0-9]{64}\.(jpg|jpeg|png|mov|mp4|m4a|wav|glb|usdz|zip|fesrev)\z"#,
+      options: .regularExpression) != nil
+  }
+  static func hash(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
+  static func bytes(_ file: URL) throws -> Data {
+    let f = try Review.regularFile(file)
+    guard let size = try f.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 16_000_000
+    else { throw ReviewError("This manifest is too large.") }
+    return try Data(contentsOf: f)
+  }
+  static func manifest(_ data: Data) throws -> DeskManifest {
+    let doc = try JSONDecoder().decode(DeskManifest.self, from: data)
+    let bad = ReviewError("Invalid production index. Check revision IDs, media and dependencies.")
+    guard doc.version == 1, valid(doc.id), !doc.title.isEmpty else { throw bad }
+    var seen = Set<String>()
+    var versions = Set<String>()
+    for i in doc.items {
+      guard valid(i.id), valid(i.subject), i.revision > 0, i.refs.allSatisfy(seen.contains),
+        seen.insert(i.id).inserted, versions.insert(i.subject + "/" + String(i.revision)).inserted,
+        [
+          "story", "direction", "asset", "catalog", "audio", "simulation", "model", "projection",
+          "scene", "cut", "casting",
+        ].contains(i.kind),
+        Set(i.blocks.map(\.id)).count == i.blocks.count,
+        Set((i.questions ?? []).map(\.id)).count == (i.questions ?? []).count,
+        (i.questions ?? []).allSatisfy({ valid($0.id) && !$0.text.isEmpty }),
+        i.blocks.allSatisfy({ valid($0.id) && !$0.text.isEmpty }),
+        i.media.allSatisfy({ blob($0.file) && !$0.label.isEmpty })
+      else { throw bad }
+      if ["story", "direction"].contains(i.kind) {
+        guard !i.blocks.isEmpty,
+          i.kind != "story" || (i.details.isEmpty && i.media.isEmpty && i.refs.isEmpty)
+        else { throw bad }
+      } else if i.media.count < (i.kind == "projection" ? 2 : 1) {
+        throw bad
+      }
+    }
+    return doc
+  }
+  static func event(_ data: Data, _ doc: DeskManifest) throws -> DeskEvent {
+    let e = try JSONDecoder().decode(DeskEvent.self, from: data)
+    guard e.version == 1, valid(e.id), valid(e.author), e.library == doc.id,
+      doc.items.contains(where: { $0.id == e.item && $0.revision == e.revision }),
+      [
+        "note", "acknowledged", "working", "ready", "verified", "retained", "deferred", "reopen",
+        "decision", "snapshot", "reply", "withdrawn",
+      ].contains(e.action),
+      e.created >= 0, e.created < 1e12, !e.text.isEmpty, e.text.unicodeScalars.count <= 64000,
+      e.attachments.count <= 8,
+      e.attachments.allSatisfy(blob), e.parent.map(valid) ?? true, e.parent != e.id
+    else { throw ReviewError("Unrecognized feedback. Your local notes are safe.") }
+    return e
+  }
+  static func events(_ local: URL, _ doc: DeskManifest) throws -> [DeskEvent] {
+    try fm.contentsOfDirectory(atPath: local.path).filter {
+      $0.hasPrefix("event-") && $0.hasSuffix(".json")
+    }.map {
+      let e = try event(bytes(local.appendingPathComponent($0)), doc)
+      guard $0 == "event-\(e.id).json" else { throw ReviewError("Invalid feedback filename.") }
+      return e
+    }.sorted { $0.created > $1.created }
+  }
+  static func immutable(_ data: Data, _ dest: URL) throws {
+    if fm.fileExists(atPath: dest.path) {
+      guard try bytes(dest) == data else {
+        throw ReviewError("Conflicting version. Both copies were kept.")
+      }
+    } else {
+      let tmp = dest.deletingLastPathComponent().appendingPathComponent(
+        ".pending-" + UUID().uuidString)
+      defer { try? fm.removeItem(at: tmp) }
+      try data.write(to: tmp, options: .withoutOverwriting)
+      try fm.moveItem(at: tmp, to: dest)
+    }
+  }
+  static func copy(_ file: String, from source: URL, to folder: URL) throws {
+    guard blob(file) else { throw ReviewError("Invalid file reference.") }
+    let dest = folder.appendingPathComponent(file)
+    if fm.fileExists(atPath: dest.path) {
+      guard
+        try Source.identify(Review.regularFile(dest), name: file).sha256 == String(file.prefix(64))
+      else { throw ReviewError("Stored content differs. Keep both copies and check the original.") }
+      return
+    }
+    let tmp = folder.appendingPathComponent(".pending-" + UUID().uuidString)
+    defer { try? fm.removeItem(at: tmp) }
+    try coordinatedRead(Review.regularFile(source.appendingPathComponent(file))) {
+      try fm.copyItem(at: $0, to: tmp)
+    }
+    guard try Source.identify(tmp, name: file).sha256 == String(file.prefix(64)) else {
+      throw ReviewError("Transfer incomplete. Retry sync.")
+    }
+    try fm.moveItem(at: tmp, to: dest)
+  }
+  static func refresh(_ source: URL, local: URL, expected: String?, request: String? = nil) throws
+    -> DeskManifest
+  {
+    try VideoFolder.scoped(source) {
+      let raw = try coordinatedRead(source.appendingPathComponent("production.json")) {
+        try bytes($0)
+      }
+      let doc = try manifest(raw)
+      guard expected == nil || expected == doc.id else {
+        throw ReviewError("Choose the original production folder.")
+      }
+      try LocalReviews.ensureDirectory(local)
+      let file = local.appendingPathComponent("production.json")
+      if fm.fileExists(atPath: file.path) {
+        let old = try manifest(bytes(file))
+        guard old.id == doc.id, old.items.allSatisfy(doc.items.contains) else {
+          throw ReviewError("An existing revision changed or disappeared. Publish a new revision.")
+        }
+      }
+      if let request {
+        guard let row = doc.items.first(where: { $0.id == request }) else {
+          throw ReviewError("Unknown request.")
+        }
+        for m in row.media { try copy(m.file, from: source, to: local) }
+      }
+      try raw.write(to: file, options: .atomic)
+      for e in try events(local, doc) where e.author == ProductionDesk.author {
+        let name = "event-\(e.id).json"
+        let payload = try bytes(local.appendingPathComponent(name))
+        let receipt = "receipt-\(e.id).json"
+        if fm.fileExists(atPath: local.appendingPathComponent(receipt).path) { continue }
+        for blob in e.attachments { try copy(blob, from: local, to: source) }
+        try immutable(payload, source.appendingPathComponent(name))
+        let remote = source.appendingPathComponent(receipt)
+        if fm.fileExists(atPath: remote.path) {
+          let ack = try bytes(remote)
+          let r = try JSONDecoder().decode(Receipt.self, from: ack)
+          guard r.event == e.id, r.sha256 == hash(payload) else {
+            throw ReviewError("Invalid receipt. Feedback remains pending.")
+          }
+          try immutable(ack, local.appendingPathComponent(receipt))
+        }
+      }
+      for name in try fm.contentsOfDirectory(atPath: source.path)
+      where name.hasPrefix("event-") && name.hasSuffix(".json") {
+        let data = try bytes(source.appendingPathComponent(name))
+        let e = try event(data, doc)
+        guard name == "event-\(e.id).json" else { throw ReviewError("Wrong feedback ID.") }
+        let target = local.appendingPathComponent(name)
+        if !fm.fileExists(atPath: target.path) {
+          for blob in e.attachments { try copy(blob, from: source, to: local) }
+        }
+        try immutable(data, target)
+      }
+      return doc
+    }
+  }
+}
+
+@MainActor
+final class ProductionDesk: ObservableObject {
+  nonisolated static var author: String {
+    let key = "reviewer.device"
+    if let value = UserDefaults.standard.string(forKey: key) { return value }
+    let value = UUID().uuidString
+    UserDefaults.standard.set(value, forKey: key)
+    return value
+  }
+  @Published var doc: DeskManifest?
+  @Published var notes: [DeskEvent] = []
+  @Published var busy = false
+  @Published var error: String?
+  @Published var status = "On this device"
+  @Published var path = [String]()
+  var root: URL { DeskStore.base.appendingPathComponent(doc?.id ?? "none", isDirectory: true) }
+  var pending: Int {
+    notes.filter {
+      $0.author == Self.author
+        && !FileManager.default.fileExists(
+          atPath: root.appendingPathComponent("receipt-\($0.id).json").path)
+    }.count
+  }
+  var libraries: [DeskManifest] {
+    ((try? FileManager.default.contentsOfDirectory(
+      at: DeskStore.base, includingPropertiesForKeys: nil)) ?? []).compactMap {
+        guard DeskStore.valid($0.lastPathComponent) else { return nil }
+        return try? DeskStore.manifest(
+          DeskStore.bytes($0.appendingPathComponent("production.json")))
+      }.sorted { $0.title < $1.title }
+  }
+  init() {
+    _ = Self.author
+    if let id = UserDefaults.standard.string(forKey: "desk.library"), DeskStore.valid(id) {
+      select(id)
+    }
+  }
+  func disconnect() {
+    guard !busy, let doc else { return }
+    DeskCredential.clear(doc.id)
+    UserDefaults.standard.removeObject(forKey: "folder." + doc.id)
+    status = "Offline · disconnected"
+  }
+  func select(_ id: String) {
+    guard !busy, DeskStore.valid(id) else { return }
+    do {
+      let folder = DeskStore.base.appendingPathComponent(id)
+      let d = try DeskStore.manifest(
+        DeskStore.bytes(folder.appendingPathComponent("production.json")))
+      let feedback = try DeskStore.events(folder, d)
+      path = []
+      doc = d
+      notes = feedback
+      UserDefaults.standard.set(id, forKey: "desk.library")
+      status = "On this device"
+    } catch { self.error = error.localizedDescription }
+  }
+  func file(_ name: String) -> URL { root.appendingPathComponent(name) }
+  func available(_ row: DeskItem) -> Bool {
+    row.media.allSatisfy { FileManager.default.fileExists(atPath: file($0.file).path) }
+  }
+  func open(_ item: DeskItem) async {
+    if !available(item) { await sync(request: item.id) }
+    if available(item) {
+      UserDefaults.standard.set(item.id, forKey: "last." + (doc?.id ?? ""))
+      path.append(item.id)
+    }
+  }
+  func sync(
+    folder: URL? = nil, request: String? = nil, quiet: Bool = false, drive: DeskDrive? = nil
+  ) async {
+    guard !busy, folder != nil || doc != nil || drive != nil else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      let existing = doc?.id
+      if folder == nil,
+        let binding = try drive
+          ?? existing.flatMap({ DeskCredential.read($0) }).map({
+            try JSONDecoder().decode(DeskDrive.self, from: $0)
+          })
+      {
+        let fresh = try await binding.sync(
+          expected: drive == nil ? existing : nil, request: request)
+        if drive != nil {
+          try DeskCredential.save(fresh.id, JSONEncoder().encode(binding))
+          path = []
+        }
+        doc = fresh
+        notes = try DeskStore.events(root, fresh)
+        UserDefaults.standard.set(fresh.id, forKey: "desk.library")
+        status = "Drive checked"
+        return
+      }
+      if folder == nil, let existing,
+        UserDefaults.standard.data(forKey: "folder." + existing) == nil
+      {
+        status = "Offline · disconnected"
+        if !quiet { self.error = "Reconnect this library to sync." }
+        return
+      }
+      let result = try await Task.detached {
+        let url: URL
+        if let folder {
+          url = folder
+        } else {
+          guard let id = existing, let data = UserDefaults.standard.data(forKey: "folder." + id)
+          else {
+            throw ReviewError("Reconnect the production folder to sync.")
+          }
+          var stale = false
+          url = try URL(
+            resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil,
+            bookmarkDataIsStale: &stale)
+        }
+        return try VideoFolder.scoped(url) {
+          let id = try DeskStore.manifest(
+            DeskStore.bytes(url.appendingPathComponent("production.json"))
+          ).id
+          guard DeskCredential.read(id) == nil else {
+            throw ReviewError("This library already uses Drive.")
+          }
+          if folder != nil, let old = UserDefaults.standard.data(forKey: "folder." + id) {
+            var stale = false
+            let known = try URL(
+              resolvingBookmarkData: old, options: .withoutUI, relativeTo: nil,
+              bookmarkDataIsStale: &stale)
+            guard known.standardizedFileURL == url.standardizedFileURL else {
+              throw ReviewError(
+                "This ID is already connected. Disconnect before changing destinations.")
+            }
+          }
+          let local = DeskStore.base.appendingPathComponent(id, isDirectory: true)
+          let bookmark = try url.bookmarkData(
+            options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+          let current = try DeskStore.refresh(
+            url, local: local, expected: folder == nil ? existing : id, request: request)
+          let events = try DeskStore.events(local, current)
+          UserDefaults.standard.set(bookmark, forKey: "folder." + id)
+          return (current, events)
+        }
+      }.value
+      if folder != nil { path = [] }
+      doc = result.0
+      UserDefaults.standard.set(result.0.id, forKey: "desk.library")
+      notes = try DeskStore.events(root, result.0)
+      status = "Folder checked"
+    } catch {
+      status = "Offline · retry sync"
+      if !quiet { self.error = error.localizedDescription }
+    }
+  }
+  func add(
+    _ row: DeskItem, action: String, text: String, anchor: [String: String], parent: String? = nil,
+    attachments: [String] = []
+  ) throws {
+    guard let doc, doc.items.contains(row),
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { throw ReviewError("Enter feedback for this item.") }
+    let e = DeskEvent(
+      version: 1, library: doc.id, id: UUID().uuidString, author: Self.author, item: row.id,
+      action: action, text: text,
+      revision: row.revision, parent: parent, created: Date().timeIntervalSince1970, anchor: anchor,
+      attachments: attachments)
+    let data = try JSONEncoder().encode(e)
+    _ = try DeskStore.event(data, doc)
+    guard data.count <= 16_000_000 else {
+      throw ReviewError("Feedback is too large. Split it into smaller notes.")
+    }
+    try DeskStore.immutable(data, file("event-\(e.id).json"))
+    notes.insert(e, at: 0)
+    Task { await sync(quiet: true) }
+  }
+  func save(_ data: Data, ext: String) throws -> String {
+    let name = DeskStore.hash(data) + "." + ext
+    guard DeskStore.blob(name) else { throw ReviewError("Unsupported attachment.") }
+    if !FileManager.default.fileExists(atPath: file(name).path) {
+      try data.write(to: file(name), options: .atomic)
+    }
+    return name
+  }
+}

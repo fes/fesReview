@@ -1,0 +1,21 @@
+PRODUCT_NAME = fesReview
+PRODUCT_BUNDLE_IDENTIFIER = com.feslabs.fesReview.ios
+MARKETING_VERSION = 0.6.0
+CURRENT_PROJECT_VERSION = 15
+CODE_SIGN_STYLE = Automatic
+PROVISIONING_PROFILE_SPECIFIER = $(FESREVIEW_PROFILE)
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+TARGETED_DEVICE_FAMILY = 1,2
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+SUPPORTS_MACCATALYST = NO
+SWIFT_VERSION = 5.0
+CLANG_ENABLE_MODULES = YES
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+INFOPLIST_FILE = Info.plist
+INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown
+INFOPLIST_KEY_NSMicrophoneUsageDescription = Record review notes on the selected video frame.
+INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = Transcribe your voice notes on this device.
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
+
+REVIEW_DRIVE_SCHEME = $(PRODUCT_BUNDLE_IDENTIFIER).drive

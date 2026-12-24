@@ -1,0 +1,218 @@
+import copy
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+import zlib
+
+import review as r
+
+
+def mesh():
+    vertices = struct.pack("<9f", -1, -1, 0, 1, -1, 0, 0, 1, 0)
+    data = r.encode(
+        dict(
+            asset={"version": "2.0"},
+            scene=0,
+            scenes=[dict(nodes=[0])],
+            nodes=[dict(name="Triangle", mesh=0)],
+            meshes=[dict(primitives=[dict(attributes={"POSITION": 0})])],
+            accessors=[
+                dict(
+                    bufferView=0,
+                    count=3,
+                    componentType=5126,
+                    type="VEC3",
+                    min=[-1, -1, 0],
+                    max=[1, 1, 0],
+                )
+            ],
+            bufferViews=[dict(buffer=0, byteLength=36)],
+            buffers=[dict(byteLength=36)],
+        )
+    )
+    data += b" " * (-len(data) % 4)
+    return (
+        struct.pack(
+            "<4sIIII", b"glTF", 2, 28 + len(data) + len(vertices), len(data), 0x4E4F534A
+        )
+        + data
+        + struct.pack("<II", 36, 0x004E4942)
+        + vertices
+    )
+
+
+def bitmap(color):
+    def chunk(kind, data):
+        return (
+            struct.pack(">I", len(data))
+            + kind
+            + data
+            + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 160, 100, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress((b"\0" + color * 160) * 100))
+        + chunk(b"IEND", b"")
+    )
+
+
+def fixture(folder):
+    r.demo(folder)
+    src = folder / "example.json"
+    spec = r.read(src)
+    (folder / "shape.glb").write_bytes(mesh())
+    (folder / "first.png").write_bytes(bitmap(bytes([23, 160, 190])))
+    (folder / "second.png").write_bytes(bitmap(bytes([222, 151, 91])))
+    spec["items"].extend(
+        [
+            dict(
+                id="colors",
+                title="Palette",
+                kind="asset",
+                show="Exhibit",
+                media=[
+                    dict(label="Dawn", path="first.png"),
+                    dict(label="Sunset", path="second.png"),
+                ],
+            ),
+            dict(
+                id="place",
+                title="Pier",
+                kind="catalog",
+                show="Exhibit",
+                season="Studies",
+                episode="1910",
+                refs=["colors"],
+                details="Study · approximate reconstruction",
+                media=[dict(label="Reference", path="first.png")],
+            ),
+            dict(
+                id="shape",
+                title="Sail",
+                kind="model",
+                show="Exhibit",
+                refs=["place"],
+                media=[dict(label="Mesh", path="shape.glb")],
+            ),
+        ]
+    )
+    if (folder / "a.mov").exists():
+        spec["items"].append(
+            dict(
+                id="layers",
+                title="Two surfaces",
+                kind="projection",
+                show="Exhibit",
+                media=[
+                    dict(label="Back", path="a.mov"),
+                    dict(label="Front", path="b.mov"),
+                ],
+            )
+        )
+    src.write_bytes(r.encode(spec))
+    return r.publish(folder / "Exchange", src)
+
+
+class ReviewTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.root = self.folder / "Exchange"
+        self.inbox = self.folder / "Inbox"
+        self.doc = fixture(self.folder)
+        self.event = dict(
+            version=1,
+            id="id1",
+            library="example",
+            author="one",
+            action="note",
+            item="words-1",
+            revision=1,
+            anchor={"block": "L1"},
+            created=123,
+            text="Try again",
+            attachments=[],
+        )
+
+    def test_bad_graph(self):
+        for refs in (["colors"], ["unknown"], ["place"]):
+            doc = copy.deepcopy(self.doc)
+            doc["items"][3]["refs"] = refs
+            with self.assertRaises(ValueError):
+                r.validate(doc)
+
+    def test_immutable(self):
+        spec = self.folder / "example.json"
+        self.assertEqual(self.doc, r.publish(self.root, spec))
+        x = r.read(spec)
+        x["items"][1]["title"] = "Modified"
+        spec.write_bytes(r.encode(x))
+        with self.assertRaises(ValueError):
+            r.publish(self.root, spec)
+        self.assertEqual(r.load(self.root), self.doc)
+
+    def test_replay_and_followup(self):
+        r.put(self.root / "event-id1.json", r.encode(self.event))
+        r.put(
+            self.root / "event-id2.json",
+            r.encode(dict(self.event, id="id2", author="two", text="Another")),
+        )
+        for _ in range(2):
+            self.assertEqual(r.ingest(self.root, self.inbox), 2)
+        r.reply(self.root, "id1", "words-2", "ready", "Check the new wording", "editor")
+        self.assertEqual(r.ingest(self.root, self.inbox), 3)
+        with self.assertRaises(ValueError):
+            r.reply(self.root, "id1", "colors", "ready", "Unrelated", "editor")
+
+    def test_conflicting_return(self):
+        f = self.root / "event-id1.json"
+        r.put(f, r.encode(self.event))
+        r.ingest(self.root, self.inbox)
+        f.write_bytes(r.encode(dict(self.event, text="changed")))
+        with self.assertRaises(ValueError):
+            r.ingest(self.root, self.inbox)
+        self.assertEqual(r.read(self.inbox / "example" / f.name), self.event)
+
+    def test_bad_anchor_or_link(self):
+        for delta in (
+            dict(item="unknown"),
+            dict(revision=99),
+            dict(attachments=["../outside"]),
+            dict(anchor={"block": "bad"}),
+            dict(parent="../no"),
+        ):
+            with self.assertRaises(ValueError):
+                r.event_check(dict(self.event, **delta), self.doc)
+        doc = copy.deepcopy(self.doc)
+        doc["items"][0]["details"] = "A direction"
+        with self.assertRaises(ValueError):
+            r.validate(doc)
+
+    def test_interrupted_attachment(self):
+        x = self.folder / "first.png"
+        name = r.media(x)
+        f = self.root / name
+        f.write_bytes(b"short")
+        r.put(
+            self.root / "event-id1.json", r.encode(dict(self.event, attachments=[name]))
+        )
+        with self.assertRaises(ValueError):
+            r.ingest(self.root, self.inbox)
+        self.assertFalse((self.root / "receipt-id1.json").exists())
+        f.write_bytes(x.read_bytes())
+        self.assertEqual(r.ingest(self.root, self.inbox), 1)
+        self.assertTrue((self.root / "receipt-id1.json").exists())
+
+    def test_symlink(self):
+        f = self.root / "event-id1.json"
+        f.symlink_to(self.folder / "example.json")
+        with self.assertRaises(ValueError):
+            r.ingest(self.root, self.inbox)
+
+
+if __name__ == "__main__":
+    unittest.main()

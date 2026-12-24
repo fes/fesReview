@@ -1,0 +1,584 @@
+#!/usr/bin/env python3
+"""Offline publication and receipt processing. Python 3.9+, no runtime packages."""
+
+import argparse
+import hashlib
+import html
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import time
+import uuid
+
+KINDS = {
+    "story",
+    "direction",
+    "asset",
+    "catalog",
+    "model",
+    "simulation",
+    "audio",
+    "scene",
+    "cut",
+    "casting",
+    "projection",
+}
+ACTIONS = {
+    "note",
+    "acknowledged",
+    "working",
+    "ready",
+    "verified",
+    "retained",
+    "deferred",
+    "reopen",
+    "decision",
+    "snapshot",
+    "reply",
+    "withdrawn",
+}
+CODE = r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}"
+BLOB = r"[a-f0-9]{64}\.(?:jpg|jpeg|png|mov|mp4|m4a|wav|glb|usdz|zip|fesrev)"
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def need(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def private(path):
+    p = Path(path).expanduser().resolve()
+    need(p != ROOT and ROOT not in p.parents, "Keep private files outside the checkout")
+    return p
+
+
+def encode(data):
+    return (
+        json.dumps(
+            data,
+            sort_keys=True,
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        )
+        + "\n"
+    ).encode()
+
+
+def digest(file):
+    need(file.is_file() and not file.is_symlink(), "Missing or linked object")
+    h = hashlib.sha256()
+    with file.open("rb") as f:
+        for chunk in iter(lambda: f.read(1048576), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read(file):
+    need(
+        file.is_file() and not file.is_symlink() and file.stat().st_size <= 16000000,
+        "Missing, linked or oversized metadata",
+    )
+    return json.loads(file.read_bytes())
+
+
+def put(dest, data, replace=False):
+    """Stage on the same volume. Never replace an immutable event with a different one."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    need(not dest.is_symlink(), "Linked destination")
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            if isinstance(data, Path):
+                with data.open("rb") as src:
+                    shutil.copyfileobj(src, out)
+            else:
+                out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+            if re.fullmatch(BLOB, dest.name):
+                need(digest(tmp) == dest.stem, "Changed media")
+            if replace:
+                os.replace(tmp, dest)
+            else:
+                try:
+                    os.link(tmp, dest)
+                except FileExistsError:
+                    need(digest(tmp) == digest(dest), "Immutable object conflict")
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def code(v):
+    return isinstance(v, str) and re.fullmatch(CODE, v)
+
+
+def media(path):
+    return digest(path) + path.suffix.lower()
+
+
+def validate(doc):
+    need(
+        doc["version"] == 1 and code(doc["id"]) and doc["title"].strip(),
+        "Invalid library",
+    )
+    seen, versions = set(), set()
+    links = {}
+    for row in doc["items"]:
+        key = row["id"]
+        sub = row["subject"]
+        rev = row["revision"]
+        need(
+            code(key)
+            and key not in seen
+            and code(sub)
+            and type(rev) is int
+            and rev > 0
+            and (sub, rev) not in versions,
+            "Missing or repeated revision identity",
+        )
+        need(
+            row["kind"] in KINDS
+            and all(
+                isinstance(row[x], str)
+                for x in ("title", "show", "season", "episode", "details")
+            ),
+            "Invalid item",
+        )
+        seen.add(key)
+        versions.add((sub, rev))
+        questions = row.get("questions", [])
+        need(
+            len(questions) <= 64
+            and all(code(q["id"]) and q["text"].strip() for q in questions)
+            and len({q["id"] for q in questions}) == len(questions),
+            "Invalid review form",
+        )
+        blocks = row["blocks"]
+        need(
+            all(code(b["id"]) and b["text"].strip() for b in blocks)
+            and len({b["id"] for b in blocks}) == len(blocks),
+            "Invalid block",
+        )
+        need(
+            all(
+                re.fullmatch(BLOB, m["file"]) and m["label"].strip()
+                for m in row["media"]
+            ),
+            "Invalid media",
+        )
+        extensions = [Path(m["file"]).suffix for m in row["media"]]
+        if row["kind"] in {
+            "model",
+            "projection",
+            "audio",
+            "casting",
+            "asset",
+            "catalog",
+            "scene",
+            "cut",
+            "simulation",
+        }:
+            types = {
+                "model": {".usdz", ".glb"},
+                "projection": {".mov", ".mp4"},
+                "audio": {".wav", ".m4a"},
+                "casting": {".zip"},
+                "asset": {".png", ".jpg", ".jpeg"},
+                "catalog": {".png", ".jpg", ".jpeg"},
+                "simulation": {".mp4", ".mov", ".usdz", ".glb"},
+            }
+            need(
+                set(extensions) <= types.get(row["kind"], {".mov", ".mp4", ".zip"}),
+                "Unsupported media for review type",
+            )
+            if row["kind"] == "projection":
+                need(len(extensions) == 2, "A projection needs two layers")
+            if (
+                row["kind"] in {"model", "casting", "simulation"}
+                or ".zip" in extensions
+            ):
+                need(len(extensions) == 1, "Create one review per package or model")
+            if row["kind"] == "audio":
+                need(len(extensions) <= 2, "Use a casting round for larger voice sets")
+        if row["kind"] in ("story", "direction"):
+            need(blocks, "Empty script")
+            if row["kind"] == "story":
+                need(
+                    not row["details"]
+                    and not row["media"]
+                    and not row["refs"]
+                    and all(set(b) == {"id", "text"} for b in blocks),
+                    "Blind packet contains extra context",
+                )
+        else:
+            need(
+                len(row["media"]) >= (2 if row["kind"] == "projection" else 1),
+                "Missing media",
+            )
+        links[key] = row["refs"]
+    done = set()
+    for key, parents in links.items():
+        need(set(parents) <= done, "Unknown, cyclic or forward asset dependency")
+        done.add(key)
+
+
+def load(root):
+    doc = read(root / "production.json")
+    validate(doc)
+    return doc
+
+
+def publish(root, spec):
+    root.mkdir(parents=True, exist_ok=True)
+    need(
+        root != spec.parent and root not in spec.parents,
+        "Keep source and review folders separate",
+    )
+    raw = read(spec)
+    old = load(root) if (root / "production.json").exists() else None
+    doc = dict(version=1, id=raw["id"], title=raw["title"], items=[])
+    if old:
+        need(old["id"] == doc["id"], "Different library")
+        doc["items"].extend(old["items"])
+    by_id = {i["id"]: i for i in doc["items"]}
+    copies = {}
+    for x in raw["items"]:
+        row = {
+            k: x.get(k, "") for k in ("title", "show", "season", "episode", "details")
+        }
+        row.update(
+            id=x["id"],
+            subject=x.get("subject", x["id"]),
+            revision=x.get("revision", 1),
+            kind=x["kind"],
+            refs=x.get("refs", []),
+            blocks=x.get("blocks", []),
+            media=[],
+        )
+        if "questions" in x:
+            row["questions"] = x["questions"]
+        for m in x.get("media", []):
+            path = spec.parent / m["path"]
+            need(
+                spec.parent.resolve() in path.resolve().parents
+                and not path.is_symlink(),
+                "Use local media beneath the spec",
+            )
+            name = media(path)
+            row["media"].append(dict(file=name, label=m["label"]))
+            copies[name] = path
+        if row["id"] in by_id:
+            need(
+                row == by_id[row["id"]],
+                "Revision is immutable. Publish a new ID and revision.",
+            )
+        else:
+            doc["items"].append(row)
+            by_id[row["id"]] = row
+    validate(doc)
+    need(len(encode(doc)) <= 16000000, "Split this library into smaller indexes")
+    for name, path in copies.items():
+        put(root / name, path)
+    put(root / "production.json", encode(doc), replace=True)
+    return doc
+
+
+def event_check(event, doc):
+    need(
+        event["version"] == 1
+        and event["library"] == doc["id"]
+        and code(event["id"])
+        and code(event["author"])
+        and event["action"] in ACTIONS,
+        "Invalid event identity",
+    )
+    row = next((i for i in doc["items"] if i["id"] == event["item"]), None)
+    need(row and row["revision"] == event["revision"], "Unknown revision")
+    need(
+        type(event["created"]) in (int, float) and 0 <= event["created"] < 1e12,
+        "Invalid creation time",
+    )
+    need(
+        isinstance(event["text"], str)
+        and 0 < len(event["text"].strip()) <= 64000
+        and isinstance(event["anchor"], dict)
+        and all(isinstance(x, str) for x in event["anchor"].values()),
+        "Invalid feedback",
+    )
+    anchor = event["anchor"]
+    if event["action"] == "decision" and row.get("questions"):
+        need(
+            anchor.get("decision") in ("pass", "rework", "uncertain")
+            and all(
+                anchor.get("answer." + q["id"], "").strip() for q in row["questions"]
+            ),
+            "Incomplete decision",
+        )
+        if anchor["decision"] == "rework":
+            ids = [b["id"] for b in row["blocks"]]
+            need(
+                anchor.get("setup") in ids
+                and anchor.get("block") in ids
+                and ids.index(anchor["setup"]) <= ids.index(anchor["block"])
+                and anchor.get("suggestion", "").strip(),
+                "Missing correction or earlier setup",
+            )
+    if "block" in anchor:
+        need(any(b["id"] == anchor["block"] for b in row["blocks"]), "Unknown passage")
+    if "file" in anchor:
+        need(any(m["file"] == anchor["file"] for m in row["media"]), "Unknown media")
+    need(
+        len(event["attachments"]) <= 8
+        and all(re.fullmatch(BLOB, n) for n in event["attachments"]),
+        "Unsafe attachment",
+    )
+    if event.get("parent") is not None:
+        need(code(event["parent"]) and event["parent"] != event["id"], "Invalid reply")
+    return row
+
+
+def ingest(root, inbox):
+    need(inbox != root and root not in inbox.parents, "Keep the inbox separate")
+    doc = load(root)
+    inbox = inbox / doc["id"]
+    need(not inbox.is_symlink(), "Linked inbox")
+    pending = sorted(root.glob("event-*.json"))
+    accepted = {}
+    for path in pending:
+        event = read(path)
+        event_check(event, doc)
+        need(path.name == "event-" + event["id"] + ".json", "Mismatched event ID")
+        accepted[event["id"]] = (path, event)
+    done = set()
+    while accepted:
+        ready = [
+            i
+            for i, (_, e) in accepted.items()
+            if not e.get("parent") or e["parent"] in done
+        ]
+        need(ready, "Missing parent or cycle. Retry after sync.")
+        for ident in ready:
+            path, e = accepted.pop(ident)
+            if e.get("parent"):
+                prev = read(inbox / ("event-" + e["parent"] + ".json"))
+                rows = {r["id"]: r["subject"] for r in doc["items"]}
+                need(rows[prev["item"]] == rows[e["item"]], "Reply crosses subjects")
+            for blob in e["attachments"]:
+                need(digest(root / blob) == Path(blob).stem, "Incomplete attachment")
+                if not (inbox / blob).exists():
+                    put(inbox / blob, root / blob)
+                need(
+                    digest(inbox / blob) == Path(blob).stem,
+                    "Corrupted received attachment",
+                )
+            raw = path.read_bytes()
+            need(json.loads(raw) == e, "Changed feedback during transfer")
+            put(inbox / path.name, raw)
+            put(
+                root / ("receipt-" + ident + ".json"),
+                encode(dict(event=ident, sha256=hashlib.sha256(raw).hexdigest())),
+            )
+            done.add(ident)
+    report(inbox, doc, done)
+    return len(done)
+
+
+def report(inbox, doc, ids):
+    """A rebuildable private work list, never an approval record."""
+    rows = {r["id"]: r for r in doc["items"]}
+    latest = {}
+    affected = set()
+    for row in rows.values():
+        if latest.get(row["subject"], {}).get("revision", 0) < row["revision"]:
+            latest[row["subject"]] = row
+    for row in rows.values():
+        if any(
+            ref in affected or latest[rows[ref]["subject"]]["id"] != ref
+            for ref in row["refs"]
+        ):
+            affected.add(row["id"])
+    events = [read(inbox / ("event-" + i + ".json")) for i in ids]
+    parents = {e.get("parent") for e in events}
+    cards = []
+    queue = []
+    for e in sorted(events, key=lambda e: (e.get("created", 0), e["id"]), reverse=True):
+        row = rows[e["item"]]
+        new = latest[row["subject"]]
+        anchor = e["anchor"]
+        line = next((b for b in new["blocks"] if b["id"] == anchor.get("block")), None)
+        changed = row != new and (line is None or line["text"] != anchor.get("quote"))
+        leaf = e["id"] not in parents
+        queue.append(
+            dict(
+                event=e["id"],
+                item=row["id"],
+                current=new["id"],
+                status=e["action"],
+                leaf=leaf,
+                recheck=changed,
+                attachments=e["attachments"],
+            )
+        )
+        esc = html.escape
+        label = f"{row['title']} · R{row['revision']} · {e['action']}"
+        if changed:
+            label += " · Recheck the original anchor"
+        refs = " ".join(
+            f'<a href="{a}" download>Attachment {n + 1}</a>'
+            for n, a in enumerate(e["attachments"])
+        )
+        cards.append(
+            f"<article><b>{esc(label)}</b><p>{esc(e['text'])}</p>"
+            f"<p>{esc(anchor.get('suggestion', ''))}</p>{refs} "
+            f'<a href="event-{e["id"]}.json">Details</a></article>'
+        )
+    body = (
+        '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+        "<title>Review inbox</title><style>body{background:#10151c;color:#edf4f6;max-width:48rem;"
+        "margin:auto;padding:2rem;font:17px system-ui}article{background:#1a222c;padding:1rem;"
+        "border-radius:1rem;margin:1rem 0}b,a{color:#60d2e0}p{white-space:pre-wrap}</style>"
+        f"<h1>{html.escape(doc['title'])}</h1><p>{len(ids)} events · {len(affected)} items use superseded inputs</p>"
+        + "".join(cards)
+    )
+    for name, content in [
+        ("queue.json", encode(dict(events=queue, recheck=sorted(affected)))),
+        ("index.html", body.encode()),
+    ]:
+        target = inbox / name
+        if not target.exists() or target.is_symlink() or target.read_bytes() != content:
+            put(target, content, replace=True)
+
+
+def reply(root, parent, item, action, text, author):
+    doc = load(root)
+    row = next(r for r in doc["items"] if r["id"] == item)
+    need(code(parent), "Invalid parent")
+    original = read(root / ("event-" + parent + ".json"))
+    need(
+        any(
+            r["id"] == original["item"] and r["subject"] == row["subject"]
+            for r in doc["items"]
+        ),
+        "Different subject",
+    )
+    event = dict(
+        version=1,
+        library=doc["id"],
+        id=str(uuid.uuid4()),
+        parent=parent,
+        item=item,
+        revision=row["revision"],
+        action=action,
+        text=text,
+        author=author,
+        anchor={},
+        attachments=[],
+        created=time.time(),
+    )
+    event_check(event, doc)
+    put(root / ("event-" + event["id"] + ".json"), encode(event))
+    return event["id"]
+
+
+def demo(folder):
+    sample = dict(
+        id="example",
+        title="Review desk",
+        items=[
+            dict(
+                id="words-1",
+                subject="words",
+                revision=1,
+                title="Reading",
+                kind="story",
+                show="Sample",
+                season="Season 1",
+                episode="01",
+                blocks=[
+                    dict(id="L1", text="The bell rang."),
+                    dict(id="L2", text="We turned around."),
+                ],
+            ),
+            dict(
+                id="words-2",
+                subject="words",
+                revision=2,
+                title="Reading",
+                kind="story",
+                show="Sample",
+                season="Season 1",
+                episode="01",
+                blocks=[
+                    dict(id="L1", text="The harbor bell rang."),
+                    dict(id="L2", text="We turned around."),
+                ],
+            ),
+            dict(
+                id="blocking",
+                title="Stage directions",
+                kind="direction",
+                show="Sample",
+                season="Season 1",
+                episode="01",
+                blocks=[dict(id="B1", text="Hold the wide view until the turn.")],
+            ),
+        ],
+    )
+    put(folder / "example.json", encode(sample))
+    publish(folder / "Exchange", folder / "example.json")
+
+
+def main():
+    os.umask(0o077)
+    cli = argparse.ArgumentParser()
+    sub = cli.add_subparsers(dest="command", required=True)
+    for cmd in ("demo", "publish", "receive", "respond", "check"):
+        p = sub.add_parser(cmd)
+        p.add_argument("root", type=private)
+        if cmd == "publish":
+            p.add_argument("spec", type=private)
+        if cmd == "receive":
+            p.add_argument("inbox", type=private)
+            p.add_argument("--watch", action="store_true")
+        if cmd == "respond":
+            for k in ["parent", "item", "action", "text", "author"]:
+                p.add_argument(k)
+    a = cli.parse_args()
+    if a.command == "demo":
+        demo(a.root)
+    elif a.command == "publish":
+        print(len(publish(a.root, a.spec)["items"]), "requests")
+    elif a.command == "respond":
+        print(reply(a.root, a.parent, a.item, a.action, a.text, a.author))
+    elif a.command == "receive":
+        while True:
+            try:
+                print(ingest(a.root, a.inbox), "verified events", flush=True)
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                if not a.watch:
+                    raise
+                print(
+                    "Pending invalid or incomplete delivery",
+                    type(exc).__name__,
+                    flush=True,
+                )
+            if not a.watch:
+                break
+            time.sleep(15)
+    else:
+        doc = load(a.root)
+        for row in doc["items"]:
+            for m in row["media"]:
+                need(
+                    digest(a.root / m["file"]) == Path(m["file"]).stem, "Changed source"
+                )
+        print("Verified", len(doc["items"]), "requests")
+
+
+if __name__ == "__main__":
+    main()

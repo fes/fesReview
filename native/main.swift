@@ -15,12 +15,6 @@ func failure(_ operation: String, _ message: String, id: String? = nil) {
     if let id { event["id"] = id }
     emit(event)
 }
-struct ReviewError: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
-    init(_ message: String) { self.message = message }
-}
-
 protocol LiveSession: AnyObject { func stop() }
 
 // Live preview only: the saved WAV is still transcribed after Stop and replaces this text.
@@ -147,12 +141,7 @@ final class MediaService: NSObject, AVAudioRecorderDelegate {
         return ["value": time.value, "timescale": time.timescale, "frame_index": index]
     }
     func index(at time: CMTime) -> Int {
-        var low = 0, high = times.count
-        while low < high {
-            let mid = (low + high) / 2
-            if CMTimeCompare(times[mid], time) <= 0 { low = mid + 1 } else { high = mid }
-        }
-        return max(0, low - 1)
+        presentationIndex(times, at: time)
     }
     func imageData(_ image: CGImage, preview: Bool) -> Data? {
         var image = image
@@ -204,27 +193,7 @@ final class MediaService: NSObject, AVAudioRecorderDelegate {
             do {
                 let asset = AVURLAsset(url: url)
                 guard let track = asset.tracks(withMediaType: .video).first else { throw ReviewError("The file has no video track.") }
-                let reader = try AVAssetReader(asset: asset)
-                let samples = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-                samples.alwaysCopiesSampleData = false
-                guard reader.canAdd(samples) else { throw ReviewError("Cannot read this video format.") }
-                reader.add(samples)
-                guard reader.startReading() else { throw reader.error ?? ReviewError("Cannot index video.") }
-                var times: [CMTime] = []
-                while let sample = samples.copyNextSampleBuffer() {
-                    for sampleIndex in 0..<CMSampleBufferGetNumSamples(sample) {
-                        var timing = CMSampleTimingInfo()
-                        guard CMSampleBufferGetSampleTimingInfo(sample, at: sampleIndex, timingInfoOut: &timing) == noErr else {
-                            throw ReviewError("Cannot read per-frame video timing.")
-                        }
-                        let time = timing.presentationTimeStamp
-                        if time.isNumeric && time >= .zero { times.append(time) }
-                    }
-                }
-                guard reader.status == .completed else { throw reader.error ?? ReviewError("Video indexing was interrupted.") }
-                times.sort { CMTimeCompare($0, $1) < 0 }
-                guard !times.isEmpty, asset.duration.seconds.isFinite, asset.duration.seconds > 0 else { throw ReviewError("Video has no readable frames or duration.") }
-                let indexed = times
+                let indexed = try presentationTimes(asset, track: track, duration: asset.duration)
                 let transform = track.preferredTransform
                 DispatchQueue.main.async {
                     self.asset = asset; self.times = indexed; self.transform = transform; self.selected = 0
@@ -346,7 +315,9 @@ final class MediaService: NSObject, AVAudioRecorderDelegate {
             do {
                 let text: String
                 if #available(macOS 26.0, *) {
-                    text = try await transcribeModern(url, id: id)
+                    text = try await transcribeModern(url) {
+                        emit(["event": "transcription_status", "id": id, "message": "Downloading speech model…"])
+                    }
                 } else {
                     text = try await transcribeLegacy(url)
                 }
@@ -391,68 +362,6 @@ final class MediaService: NSObject, AVAudioRecorderDelegate {
             if let id = command["id"] as? String, let audio = command["audio"] as? String { enqueueTranscription(id: id, url: URL(fileURLWithPath: audio)) }
         default: failure("protocol", "Unknown media command: \(name)")
         }
-    }
-}
-
-@available(macOS 26.0, *)
-func transcribeModern(_ url: URL, id: String) async throws -> String {
-    guard SpeechTranscriber.isAvailable else { throw ReviewError("On-device SpeechTranscriber is unavailable on this Mac. Audio is saved.") }
-    guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current) else { throw ReviewError("On-device transcription does not support the current system language. Audio is saved.") }
-    let module = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
-    if let download = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
-        await MainActor.run { emit(["event": "transcription_status", "id": id, "message": "Downloading speech model…"]) }
-        try await download.downloadAndInstall()
-    }
-    let analyzer = SpeechAnalyzer(modules: [module])
-    let results = Task { () throws -> String in
-        var text = ""
-        for try await result in module.results { text += String(result.text.characters) }
-        return text
-    }
-    do {
-        let file = try AVAudioFile(forReading: url)
-        if let last = try await analyzer.analyzeSequence(from: file) {
-            try await analyzer.finalizeAndFinish(through: last)
-        } else { await analyzer.cancelAndFinishNow() }
-        return try await results.value
-    } catch {
-        results.cancel(); await analyzer.cancelAndFinishNow(); throw error
-    }
-}
-
-// Older macOS: explicitly refuse server recognition. Unsupported locales retain audio for retry/edit.
-func transcribeLegacy(_ url: URL) async throws -> String {
-    let authorized = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-        SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0 == .authorized) }
-    }
-    guard authorized else { throw ReviewError("Speech recognition permission denied. Audio is saved.") }
-    guard let recognizer = SFSpeechRecognizer(locale: Locale.current), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
-        throw ReviewError("On-device speech is unavailable for this language. Enable Dictation for it in System Settings, then retry. Audio is saved.")
-    }
-    let request = SFSpeechURLRecognitionRequest(url: url)
-    request.requiresOnDeviceRecognition = true; request.shouldReportPartialResults = false
-    return try await withCheckedThrowingContinuation { continuation in
-        let completion = LegacyCompletion(continuation)
-        completion.task = recognizer.recognitionTask(with: request) { result, error in
-            DispatchQueue.main.async {
-                if let error { completion.finish(.failure(error)) }
-                else if let result, result.isFinal { completion.finish(.success(result.bestTranscription.formattedString)) }
-            }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 120) {
-            completion.finish(.failure(ReviewError("Transcription timed out. Audio is saved; retry when ready.")))
-        }
-    }
-}
-final class LegacyCompletion {
-    var continuation: CheckedContinuation<String, Error>?
-    var task: SFSpeechRecognitionTask?
-    init(_ continuation: CheckedContinuation<String, Error>) { self.continuation = continuation }
-    func finish(_ result: Result<String, Error>) {
-        guard let continuation else { return }
-        self.continuation = nil
-        continuation.resume(with: result)
-        task?.cancel(); task = nil
     }
 }
 

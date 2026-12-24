@@ -2,6 +2,25 @@ import CryptoKit
 import Foundation
 import SwiftUI
 
+struct ReviewAccess: Codable, Equatable {
+  enum Level: String, Codable, CaseIterable {
+    case unclassified
+    case local = "local-only"
+    case remote = "remote-cleared"
+
+    var label: String {
+      switch self {
+      case .unclassified: "Unclassified"
+      case .local: "Local only"
+      case .remote: "Remote cleared"
+      }
+    }
+  }
+  let asset, previous: String
+  let access: Level
+  let fixed: Bool
+}
+
 struct DeskItem: Codable, Identifiable, Equatable {
   struct Block: Codable, Identifiable, Equatable { let id, text: String }
   struct Media: Codable, Equatable { let file, label: String }
@@ -11,10 +30,12 @@ struct DeskItem: Codable, Identifiable, Equatable {
   let blocks: [Block]
   let questions: [Block]?
   let media: [Media]
+  let reviewAccess: ReviewAccess?
   var path: String { [show, season, episode].filter { !$0.isEmpty }.joined(separator: "  /  ") }
   var icon: String {
     switch kind {
     case "story", "direction": "doc.text"
+    case "classification": "lock.shield"
     case "asset", "catalog": "photo.stack"
     case "model", "simulation": "cube"
     case "audio": "waveform"
@@ -80,7 +101,8 @@ struct DeskStore {
       guard valid(i.id), valid(i.subject), i.revision > 0, i.refs.allSatisfy(seen.contains),
         seen.insert(i.id).inserted, versions.insert(i.subject + "/" + String(i.revision)).inserted,
         [
-          "story", "direction", "asset", "catalog", "audio", "simulation", "model", "projection",
+          "classification", "story", "direction", "asset", "catalog", "audio", "simulation",
+          "model", "projection",
           "scene", "cut", "casting",
         ].contains(i.kind),
         Set(i.blocks.map(\.id)).count == i.blocks.count,
@@ -89,7 +111,16 @@ struct DeskStore {
         i.blocks.allSatisfy({ valid($0.id) && !$0.text.isEmpty }),
         i.media.allSatisfy({ blob($0.file) && !$0.label.isEmpty })
       else { throw bad }
-      if ["story", "direction"].contains(i.kind) {
+      if let access = i.reviewAccess {
+        guard i.kind != "story", valid(access.asset), valid(access.previous),
+          !access.fixed || access.access == .local
+        else { throw bad }
+      }
+      if i.kind == "classification" {
+        guard i.reviewAccess != nil, i.media.isEmpty, i.blocks.isEmpty,
+          (i.questions ?? []).isEmpty, i.refs.isEmpty
+        else { throw bad }
+      } else if ["story", "direction"].contains(i.kind) {
         guard !i.blocks.isEmpty,
           i.kind != "story" || (i.details.isEmpty && i.media.isEmpty && i.refs.isEmpty)
         else { throw bad }
@@ -111,6 +142,14 @@ struct DeskStore {
       e.attachments.count <= 8,
       e.attachments.allSatisfy(blob), e.parent.map(valid) ?? true, e.parent != e.id
     else { throw ReviewError("Unrecognized feedback. Your local notes are safe.") }
+    if let proposed = e.anchor["proposedAccess"] {
+      guard let current = doc.items.first(where: { $0.id == e.item })?.reviewAccess,
+        !current.fixed, e.action == "note", ReviewAccess.Level(rawValue: proposed) != nil,
+        proposed != current.access.rawValue, e.anchor["accessAsset"] == current.asset,
+        e.anchor["accessPrevious"] == current.previous,
+        !e.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { throw ReviewError("This classification proposal needs the original asset revision.") }
+    }
     return e
   }
   static func events(_ local: URL, _ doc: DeskManifest) throws -> [DeskEvent] {

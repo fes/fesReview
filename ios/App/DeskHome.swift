@@ -16,17 +16,21 @@ struct DeskHome: View {
   private var latest: [DeskItem] { desk.doc?.latest ?? [] }
   private var pending: [DeskItem] {
     latest.filter { item in
-      !desk.notes.contains {
-        $0.item == item.id && $0.action == "decision" && $0.author == ProductionDesk.author
-      }
+      item.kind != "classification"
+        && !desk.notes.contains {
+          $0.item == item.id && $0.action == "decision" && $0.author == ProductionDesk.author
+        }
     }
   }
   private var groups: [String: [DeskItem]] {
-    Dictionary(
-      grouping: items.filter {
+    let current = Set(latest.map(\.id))
+    return Dictionary(
+      grouping: items.filter { $0.kind != "classification" || current.contains($0.id) }.filter {
         filter.isEmpty
-          || [$0.path, $0.title, $0.kind, $0.details].joined(separator: " ")
-            .localizedCaseInsensitiveContains(filter)
+          || [$0.path, $0.title, $0.kind, $0.details, $0.reviewAccess?.access.label ?? ""].joined(
+            separator: " "
+          )
+          .localizedCaseInsensitiveContains(filter)
       }, by: { $0.path.isEmpty ? "Shared assets" : $0.path })
   }
 
@@ -61,6 +65,9 @@ struct DeskHome: View {
               Section("Needs your review · \(pending.count)") {
                 ForEach(pending) { row($0) }
                 if pending.isEmpty { Text("No new requests").foregroundStyle(.secondary) }
+                if latest.contains(where: { $0.kind == "classification" }) {
+                  Button("Browse AI review permissions") { tab = 1 }
+                }
               }.listRowBackground(Color.panel)
               let follow = desk.notes.filter { event in
                 event.action == "ready"
@@ -201,6 +208,10 @@ struct DeskHome: View {
         Image(systemName: item.icon).frame(width: 26)
         VStack(alignment: .leading, spacing: 4) {
           Text(item.title).font(.headline).foregroundStyle(.white)
+          if let access = item.reviewAccess {
+            Label(access.access.label, systemImage: access.fixed ? "lock.fill" : "shield")
+              .font(.caption.bold()).foregroundStyle(Color.accent)
+          }
           Text(
             [item.path, item.kind.capitalized, "R\(item.revision)"].filter { !$0.isEmpty }.joined(
               separator: " · ")

@@ -100,8 +100,15 @@
             kind: .oval, ink: .cyan, size: .medium,
             points: [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.5, y: 0.5)])
           let name = try save(MarkGeometry.png(png, marks: [mark]), ext: "png")
+          guard let permission = image.reviewAccess, permission.access == .unclassified,
+            !permission.fixed, words.reviewAccess == nil
+          else { throw ReviewError("Incorrect review access snapshot.") }
           try add(
-            image, action: "note", text: "Check color", anchor: ["file": image.media[0].file],
+            image, action: "note", text: "Keep this test palette offline",
+            anchor: [
+              "file": image.media[0].file, "proposedAccess": "local-only",
+              "accessAsset": permission.asset, "accessPrevious": permission.previous,
+            ],
             attachments: [name])
           try add(
             words, action: "note", text: "Name the bell",

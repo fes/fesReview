@@ -67,6 +67,7 @@ struct DeskReview: View {
             }
           }
           Color.clear.frame(height: 1).id("desk-top")
+          if item.kind != "story" { accessPanel }
           if !item.details.isEmpty { Text(item.details).foregroundStyle(.secondary) }
           if !item.blocks.isEmpty { script }
           if let media {
@@ -109,12 +110,14 @@ struct DeskReview: View {
             Button("Mark up", systemImage: "pencil.tip.crop.circle") { capture() }
             Spacer()
           }
-          Menu {
-            Button("Pass") { start("decision", "Pass") }
-            Button("Rework") { start("decision", "Rework") }
-            Button("Uncertain") { start("decision", "Uncertain") }
-          } label: {
-            Label("Decide", systemImage: "checkmark.circle")
+          if item.kind != "classification" {
+            Menu {
+              Button("Pass") { start("decision", "Pass") }
+              Button("Rework") { start("decision", "Rework") }
+              Button("Uncertain") { start("decision", "Uncertain") }
+            } label: {
+              Label("Decide", systemImage: "checkmark.circle")
+            }
           }
         }.font(.subheadline.bold()).frame(minHeight: 46).padding(.horizontal).background(
           .regularMaterial)
@@ -289,6 +292,9 @@ struct DeskReview: View {
           Text("Passage changed · check again").font(.caption.bold()).foregroundStyle(.orange)
         }
       }
+      if let value = e.anchor["proposedAccess"], let level = ReviewAccess.Level(rawValue: value) {
+        Text("Proposed AI review · " + level.label).font(.subheadline.bold())
+      }
       Text(e.text).textSelection(.enabled)
       if let suggestion = e.anchor["suggestion"] {
         Text("Suggested · " + suggestion).foregroundStyle(.mint)
@@ -335,6 +341,35 @@ struct DeskReview: View {
       }.font(.subheadline)
     }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(
       Color.panel, in: RoundedRectangle(cornerRadius: 12))
+  }
+
+  @ViewBuilder private var accessPanel: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      let current = item.reviewAccess
+      Label(
+        "AI review · " + (current?.access.label ?? "Unclassified"),
+        systemImage: current?.fixed == true ? "lock.fill" : "shield"
+      )
+      .font(.headline)
+      Text("This snapshot covers AI review only. Changes require producer confirmation.")
+        .font(.footnote).foregroundStyle(.secondary)
+      if let current, !current.fixed {
+        Menu("Propose a change") {
+          ForEach(ReviewAccess.Level.allCases, id: \.rawValue) { level in
+            if level != current.access {
+              Button(level.label) {
+                prepare("note", "", nil)
+                draftAnchor["proposedAccess"] = level.rawValue
+                draftAnchor["accessAsset"] = current.asset
+                draftAnchor["accessPrevious"] = current.previous
+                compose = true
+              }
+            }
+          }
+        }
+      }
+    }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
   }
 
   func prepare(_ kind: String, _ initial: String, _ reply: String?) {
@@ -417,6 +452,11 @@ struct DeskReview: View {
                 axis: .vertical)
             }
           }
+        }
+        if let value = draftAnchor["proposedAccess"],
+          let level = ReviewAccess.Level(rawValue: value)
+        {
+          Text("Proposed AI review · " + level.label + ". Enter your reason below.")
         }
         Section(action == "decision" ? decision.capitalized : action.capitalized) {
           TextField("What should happen here?", text: $comment, axis: .vertical).lineLimit(3...12)
@@ -505,6 +545,11 @@ struct DeskReview: View {
           draftAnchor["block"] = block
           draftAnchor["quote"] = item.blocks[b].text
         }
+      }
+      if draftAnchor["proposedAccess"] != nil,
+        comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      {
+        throw ReviewError("Explain why this classification should change.")
       }
       var files = [String]()
       if let attachment {

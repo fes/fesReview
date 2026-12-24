@@ -13,7 +13,9 @@ import tempfile
 import time
 import uuid
 
+ACCESS = {"remote-cleared", "local-only", "unclassified"}
 KINDS = {
+    "classification",
     "story",
     "direction",
     "asset",
@@ -151,6 +153,20 @@ def validate(doc):
         )
         seen.add(key)
         versions.add((sub, rev))
+        if "reviewAccess" in row:
+            permission = row["reviewAccess"]
+            need(
+                row["kind"] != "story"
+                and isinstance(permission, dict)
+                and set(permission) == {"asset", "access", "previous", "fixed"}
+                and code(permission["asset"])
+                and code(permission["previous"])
+                and type(permission["fixed"]) is bool
+                and isinstance(permission["access"], str)
+                and permission["access"] in ACCESS
+                and (not permission["fixed"] or permission["access"] == "local-only"),
+                "Invalid review access",
+            )
         questions = row.get("questions", [])
         need(
             len(questions) <= 64
@@ -205,7 +221,13 @@ def validate(doc):
                 need(len(extensions) == 1, "Create one review per package or model")
             if row["kind"] == "audio":
                 need(len(extensions) <= 2, "Use a casting round for larger voice sets")
-        if row["kind"] in ("story", "direction"):
+        if row["kind"] == "classification":
+            need(
+                "reviewAccess" in row
+                and not (blocks or row["media"] or questions or row["refs"]),
+                "Classification items are metadata only",
+            )
+        elif row["kind"] in ("story", "direction"):
             need(blocks, "Empty script")
             if row["kind"] == "story":
                 need(
@@ -260,6 +282,8 @@ def publish(root, spec):
             blocks=x.get("blocks", []),
             media=[],
         )
+        if "reviewAccess" in x:
+            row["reviewAccess"] = x["reviewAccess"]
         if "questions" in x:
             row["questions"] = x["questions"]
         for m in x.get("media", []):
@@ -311,6 +335,17 @@ def event_check(event, doc):
         "Invalid feedback",
     )
     anchor = event["anchor"]
+    if "proposedAccess" in anchor:
+        permission = row.get("reviewAccess", {})
+        need(
+            event["action"] == "note"
+            and not permission.get("fixed", True)
+            and anchor["proposedAccess"] in ACCESS
+            and anchor["proposedAccess"] != permission["access"]
+            and anchor.get("accessAsset") == permission["asset"]
+            and anchor.get("accessPrevious") == permission["previous"],
+            "Invalid review access proposal",
+        )
     if event["action"] == "decision" and row.get("questions"):
         need(
             anchor.get("decision") in ("pass", "rework", "uncertain")
@@ -426,6 +461,8 @@ def report(inbox, doc, ids):
         )
         esc = html.escape
         label = f"{row['title']} · R{row['revision']} · {e['action']}"
+        if "proposedAccess" in anchor:
+            label += " · Proposed AI review " + anchor["proposedAccess"]
         if changed:
             label += " · Recheck the original anchor"
         refs = " ".join(

@@ -71,6 +71,7 @@ def fixture(folder):
             dict(
                 id="colors",
                 title="Palette",
+                reviewAccess=dict(asset="palette", access="unclassified", previous="v1", fixed=False),
                 kind="asset",
                 show="Exhibit",
                 media=[
@@ -137,6 +138,49 @@ class ReviewTest(unittest.TestCase):
             text="Try again",
             attachments=[],
         )
+
+    def test_permission_snapshot_and_proposal(self):
+        spec = self.folder / "example.json"
+        doc = r.read(spec)
+        access = dict(
+            asset="object1", access="unclassified", previous="v1", fixed=False
+        )
+        doc["items"].append(
+            dict(
+                id="permission",
+                kind="classification",
+                title="Sample",
+                reviewAccess=access,
+            )
+        )
+        spec.write_bytes(r.encode(doc))
+        published = r.publish(self.root, spec)
+        self.assertEqual(published["items"][-1]["reviewAccess"], access)
+        proposal = dict(
+            self.event,
+            item="permission",
+            anchor=dict(
+                proposedAccess="remote-cleared",
+                accessAsset="object1",
+                accessPrevious="v1",
+            ),
+        )
+        r.event_check(proposal, published)
+        for key, value in (
+            ("proposedAccess", "public"),
+            ("accessAsset", "other"),
+            ("accessPrevious", "v2"),
+        ):
+            with self.assertRaises(ValueError):
+                r.event_check(
+                    dict(proposal, anchor={**proposal["anchor"], key: value}), published
+                )
+        published["items"][-1]["reviewAccess"].update(fixed=True, access="local-only")
+        with self.assertRaises(ValueError):
+            r.event_check(proposal, published)
+        published["items"][0]["reviewAccess"] = access
+        with self.assertRaises(ValueError):
+            r.validate(published)
 
     def test_bad_graph(self):
         for refs in (["colors"], ["unknown"], ["place"]):

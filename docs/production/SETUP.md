@@ -87,3 +87,24 @@ Keep a private backup of the exchange, receiver inbox and local unsent work. If 
 Follow [the implementation gates](IMPLEMENT.md). Run `bash scripts/smoke-desk.sh DEVICE_UDID` on a booted simulator. Inspect the explicit `source-files.txt` inventory and supply a private, nonempty file of literal identifiers, one per line, outside the tree. Run `python3 -B scripts/export-clean.py "$output_zip" --deny "$markers"` with a fresh external path. Review the resulting ZIP and build it in isolation. This scan supplements manual inspection of assets, dependencies, rights, logs and binary contents. Never redistribute a working checkout or its history.
 
 Run `python3 -B scripts/gate-report.py "$candidate" "$evidence"` with a private JSON object keyed by gate name. Each row has `candidate`, `result`, `tests`, `reviewer` and an `artifacts` object mapping paths relative to the evidence directory to SHA-256 hex digests. Only record `passed` after the gate's stated checks. Changed or missing evidence, gaps and blocked parents prevent a green release. A passing report does not authorize publication.
+
+## AI review permissions
+
+Open **Productions → Library** on iPhone or iPad. Search by asset or by **Local only**, **Remote cleared** or **Unclassified**. Open a version to see its permission. Choose **Propose a change**, select a different level and explain the reason. The proposal goes through the ordinary note outbox. The producer verifies the person, evidence and original revision outside the app. A note cannot grant permission. A later producer snapshot shows the accepted state. A fixed restriction cannot be relaxed here.
+
+A studio may add the following optional field to a nonblind item in a private specification.
+
+```json
+"reviewAccess": {
+  "asset": "asset-v1",
+  "access": "unclassified",
+  "previous": "state-v1",
+  "fixed": false
+}
+```
+
+Use stable identifiers for the asset version and its current permission decision. Supported levels are `unclassified`, `local-only` and `remote-cleared`. Only local-only items can be fixed. Older items have no recorded permission. They convey no authority to send data. Keep blind spoken readings free of this metadata.
+
+For an administrator library, use a separate exchange and the `classification` kind with a title, identity, revision and reviewAccess. Omit media, blocks, questions and references. Only updated clients understand this kind. Use a new revision and ID after a decision. Never put private file paths, license text, credentials or approval evidence in the exchange.
+
+A proposed change is a note with `proposedAccess`, `accessAsset` and `accessPrevious` in its anchor. Its text explains the reason. The producer must check for superseded versions or competing notes before recording a change. This field describes AI review permission only. It does not control exchange access or grant rights to publish, generate media or monetize.

@@ -106,10 +106,7 @@ struct LibraryView: View {
         .fullScreenCover(isPresented:$showDesk) { DeskHome(desk:desk) }
         .task(id:phase) {
             guard phase == .active else { return }
-            while !Task.isCancelled {
-                await desk.sync(quiet:true)
-                try? await Task.sleep(for:.seconds(45))
-            }
+            await desk.pollWhileActive()
         }
         .onOpenURL { url in receive(url) }
         .onChange(of: phase) { _, value in

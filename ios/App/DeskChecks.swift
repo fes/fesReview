@@ -16,6 +16,9 @@
         DeskManifest(work: work, acknowledgments: nil, version: 1, id: sample.id,
           title: sample.title, items: [old, current])
       }
+      let held = library([DeskRequest(item: current.id, label: "Source check", state: .waiting)])
+      guard held.resumable(current.id) == nil, held.assigned([], author: "reader").isEmpty
+      else { throw ReviewError("Production hold presented as reviewer work.") }
       let updated = library([history, active])
       guard library(nil).resumable(old.id) == old, !library(nil).archivedForm(old),
         updated.resumable(old.id) == nil, updated.archivedForm(old),
@@ -67,7 +70,7 @@
           let output = docs.appendingPathComponent("tablet-feedback.json")
           if step == "decisions" {
             await connectFeedback(output)
-            guard autoLink != nil, sendIssue == nil, outgoing.count == 1,
+            guard autoLink != nil, sendIssue == nil, outgoing.count == 1, pollSeconds == 45,
               decisionStatus(row) == "Decision saved · Awaiting receipt"
             else { throw ReviewError(error ?? "Auto-Send was not enabled.") }
             let prior = try Data(contentsOf: output)
@@ -89,6 +92,17 @@
           else {
             throw ReviewError(error ?? "Assignments or index missing.")
           }
+          let local = file("production.json")
+          let age = Date(timeIntervalSince1970: 1234)
+          try FileManager.default.setAttributes([.modificationDate: age], ofItemAtPath: local.path)
+          for delay in [90, 180, 300, 300] {
+            await sync(quiet: true)
+            guard pollSeconds == delay,
+              try local.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == age
+            else { throw ReviewError("Idle sync rewrote the index or failed to back off.") }
+          }
+          await sync()
+          guard pollSeconds == 45 else { throw ReviewError("Manual refresh did not reset polling.") }
           try add(item, action: "decision", text: "Test decision", anchor: ["decision": "pass"])
           guard d.assigned(notes, author: Self.author).isEmpty, outgoing.count == 1 else {
             throw ReviewError("Index-only decision lost.")

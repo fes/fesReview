@@ -97,6 +97,13 @@ struct DeskReview: View {
             }
           }
           Color.clear.frame(height: 1).id("desk-top")
+          if let request = desk.doc?.requests[item.id], request.state == .waiting {
+            VStack(alignment: .leading, spacing: 6) {
+              Label("Waiting on production", systemImage: "hourglass").font(.subheadline.bold())
+              Text(request.label).font(.body)
+              Text("No approval is due. Use Note to send guidance.").font(.caption).foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
+          }
           if item.kind != "story" { accessPanel }
           if !item.details.isEmpty { Text(item.details).foregroundStyle(.secondary) }
           if !item.blocks.isEmpty { script }

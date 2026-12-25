@@ -79,7 +79,9 @@ struct DeskHome: View {
                 let members = items.filter { $0.show == name }
                 let count = Set(members.filter { !$0.episode.isEmpty }.map(\.path)).count
                 let programs = count == 1 ? "1 program" : "\(count) programs"
-                Text("\(programs) · \(pending.filter { $0.show == name }.count) to review")
+                let assigned = pending.filter { $0.show == name }.count
+                let held = waiting.filter { $0.show == name }.count
+                Text("\(programs) · \(assigned) to review" + (held == 0 ? "" : " · \(held) waiting"))
                   .font(.caption).foregroundStyle(.white.opacity(0.72))
               }
               Spacer()

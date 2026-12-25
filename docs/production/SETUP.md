@@ -184,6 +184,7 @@ issues. A recording can accompany the text. Receipts confirm delivery only.
 
 The decision anchor carries `reviewed` equal to the mode and a `decision` of
 `pass`, `notes`, `check` (draft only), `rework` or `uncertain`. For every choice
-except plain approval, `note` must match the event text. Preserve the exact
+except plain approval, `note` must match the event text. A plain approval omits
+`note` and uses exactly `Approve for draft` or `Approve this stage` for its mode. Preserve the exact
 `block` and `quote` together when selected. The producer checks the current
 assignment, reviewer identity and scope before recording any decision.

@@ -58,6 +58,8 @@ private extension KeyedDecodingContainer {
 }
 
 extension DeskItem.DecisionMode {
+  var approval: String { self == .draft ? "Approve for draft" : "Approve this stage" }
+
   func choice(_ requested: String, reviewed: Bool, note: String) -> String? {
     guard reviewed else { return nil }
     let blank = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -209,7 +211,9 @@ struct DeskStore {
         ["pass", "notes", "rework", "uncertain"].contains(choice)
           || (mode == .draft && choice == "check"),
         !e.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-        (choice == "pass" ? a["note"] == nil : a["note"]?.utf8.elementsEqual(e.text.utf8) == true),
+        (choice == "pass"
+          ? a["note"] == nil && e.text == mode.approval
+          : a["note"]?.utf8.elementsEqual(e.text.utf8) == true),
         (a["block"] == nil && a["quote"] == nil)
           || item.blocks.contains(where: { $0.id == a["block"] && a["quote"]?.utf8.elementsEqual($0.text.utf8) == true })
       else { throw ReviewError("Confirm the decision, note and original passage.") }

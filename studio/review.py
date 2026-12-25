@@ -395,6 +395,7 @@ def event_check(event, doc):
     if event["action"] == "decision" and "decisionMode" in row:
         mode = row["decisionMode"]
         choice = anchor.get("decision")
+        approval = "Approve for draft" if mode == "draft-v1" else "Approve this stage"
         need(
             anchor.get("reviewed") == mode
             and (
@@ -402,7 +403,7 @@ def event_check(event, doc):
                 or (choice == "check" and mode == "draft-v1")
             )
             and (
-                ("note" not in anchor)
+                ("note" not in anchor and event["text"] == approval)
                 if choice == "pass"
                 else anchor.get("note") == event["text"]
             )

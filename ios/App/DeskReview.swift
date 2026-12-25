@@ -16,7 +16,7 @@ struct DeskReview: View {
   private var trimmed: String { comment.trimmingCharacters(in: .whitespacesAndNewlines) }
   private func decisionTitle(_ choice: String) -> String {
     switch choice {
-    case "pass": item.decisionMode == .draft ? "Approve for draft" : "Approve this stage"
+    case "pass": item.decisionMode?.approval ?? "Pass"
     case "notes": "Approve with notes"
     case "check": "Check in draft"
     case "rework": "Request changes"

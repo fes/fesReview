@@ -159,7 +159,9 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(row["decisionMode"], "draft-v1")
         event = dict(self.event, action="decision", item="draft", text="Check pacing")
         anchor = event["anchor"] = dict(decision="pass", reviewed="draft-v1")
-        r.event_check(event, doc)
+        with self.assertRaises(ValueError):
+            r.event_check(event, doc)
+        r.event_check(dict(event, text="Approve for draft"), doc)
         for choice in ("notes", "check", "uncertain", "rework"):
             anchor.update(decision=choice)
             anchor.pop("note", None)

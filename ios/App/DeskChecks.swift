@@ -120,6 +120,16 @@
             action: "decision", text: "Check timing", revision: 1, parent: nil, created: 1,
             anchor: ["decision": "check", "reviewed": "draft-v1", "note": "Check timing",
               "block": "L1", "quote": "Café bell."], attachments: [])
+          func approval(_ text: String) throws -> DeskEvent {
+            let result = DeskEvent(
+              version: 1, library: "fixture", id: "pass", author: "reader", item: "d",
+              action: "decision", text: text, revision: 1, parent: nil, created: 1,
+              anchor: ["decision": "pass", "reviewed": mode.rawValue], attachments: [])
+            return try DeskStore.event(JSONEncoder().encode(result), sample)
+          }
+          guard try approval(mode.approval).text == "Approve for draft",
+            (try? approval("Check timing")) == nil
+          else { throw ReviewError("Plain approval must not carry notes.") }
           let valid = try JSONEncoder().encode(event)
           event = try DeskStore.event(valid, sample)
           let stale = String(decoding: valid, as: UTF8.self)

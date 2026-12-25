@@ -243,6 +243,30 @@ def validate(doc):
                 "Missing media",
             )
         links[key] = row["refs"]
+    if "work" in doc:
+        requests = doc["work"]
+        latest = {}
+        for row in doc["items"]:
+            latest[row["subject"]] = max(latest.get(row["subject"], 0), row["revision"])
+        active = {i["id"] for i in doc["items"] if latest[i["subject"]] == i["revision"]}
+        indexed = set()
+        need(isinstance(requests, list), "Invalid work list")
+        for entry in requests:
+            need(
+                set(entry) == {"item", "state", "label"}
+                and entry["item"] in seen
+                and entry["item"] not in indexed
+                and entry["state"] in {"action", "waiting", "library", "history"}
+                and (entry["state"] == "history" or entry["item"] in active)
+                and isinstance(entry["label"], str) and len(entry["label"]) <= 320,
+                "Invalid assignment or superseded edition",
+            )
+            indexed.add(entry["item"])
+    receipts = doc.get("acknowledgments", {})
+    need(isinstance(receipts, dict) and all(
+        code(k) and isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)
+        for k, v in receipts.items()
+    ), "Invalid receipt summary")
     done = set()
     for key, parents in links.items():
         need(set(parents) <= done, "Unknown, cyclic or forward asset dependency")
@@ -267,6 +291,12 @@ def publish(root, spec):
     if old:
         need(old["id"] == doc["id"], "Different library")
         doc["items"].extend(old["items"])
+    if "work" in raw:
+        doc["work"] = raw["work"]
+    elif old and "work" in old:
+        raise ValueError("Include the complete work list on refresh")
+    if old and old.get("acknowledgments"):
+        doc["acknowledgments"] = old["acknowledgments"]
     by_id = {i["id"]: i for i in doc["items"]}
     copies = {}
     for x in raw["items"]:

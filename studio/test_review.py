@@ -260,3 +260,27 @@ class ReviewTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkListTests(unittest.TestCase):
+    def test_assignment_refresh_preserves_editions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            r.demo(root)
+            path, lib = root / "example.json", root / "Exchange"
+            spec = r.read(path)
+            old = r.load(lib)["items"]
+            spec["items"] = []
+            spec["work"] = [dict(item="words-2", state="action", label="Read")]
+            r.put(path, r.encode(spec), replace=True)
+            current = r.publish(lib, path)
+            self.assertEqual(current["items"], old)
+            for item, state in [("words-1", "action"), ("missing", "history"), ("words-2", "other")]:
+                spec["work"] = [dict(item=item, state=state, label="Read")]
+                r.put(path, r.encode(spec), replace=True)
+                with self.assertRaises(ValueError):
+                    r.publish(lib, path)
+                self.assertEqual(r.load(lib), current)
+            spec["work"] = []
+            r.put(path, r.encode(spec), replace=True)
+            self.assertEqual(r.publish(lib, path)["work"], [])

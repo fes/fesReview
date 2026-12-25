@@ -6,6 +6,25 @@ struct DeskHome: View {
   @ObservedObject var desk: ProductionDesk
   @Environment(\.dismiss) private var dismiss
   @State private var picking = false
+  @State private var openingIndex = false
+  @State private var pickingMedia = false
+  @State private var loadingItem: DeskItem?
+  @State private var exporting = false
+  @State private var show = ""
+  @State private var category = "All"
+  private var shows: [String] { Set(items.map(\.show).filter { !$0.isEmpty }).sorted() }
+  private var requests: [String: DeskRequest] { desk.doc?.requests ?? [:] }
+  private var indexed: Bool { desk.doc?.work != nil }
+  private var waiting: [DeskItem] {
+    let lookup = requests
+    return latest.filter { lookup[$0.id]?.state == .waiting }
+  }
+  private func browse(_ title: String, _ group: String = "All") {
+    show = title
+    category = group
+    filter = ""
+    tab = 1
+  }
   @State private var disconnect = false
   @State private var tab = 0
   @State private var filter = ""
@@ -15,25 +34,86 @@ struct DeskHome: View {
   private var items: [DeskItem] { desk.doc?.items ?? [] }
   private var latest: [DeskItem] { desk.doc?.latest ?? [] }
   private var pending: [DeskItem] {
-    latest.filter { item in
-      item.kind != "classification"
-        && !desk.notes.contains {
-          $0.item == item.id && $0.action == "decision" && $0.author == ProductionDesk.author
-        }
-    }
+    desk.doc?.assigned(desk.notes, author: ProductionDesk.author) ?? []
   }
   private var groups: [String: [DeskItem]] {
     let current = Set(latest.map(\.id))
-    return Dictionary(
-      grouping: items.filter { $0.kind != "classification" || current.contains($0.id) }.filter {
-        filter.isEmpty
-          || [$0.path, $0.title, $0.kind, $0.details, $0.reviewAccess?.access.label ?? ""].joined(
-            separator: " "
-          )
-          .localizedCaseInsensitiveContains(filter)
-      }, by: { $0.path.isEmpty ? "Shared assets" : $0.path })
+    let active = Set(pending.map(\.id))
+    let lookup = requests
+    let list = items.filter { item in
+      if item.kind == "classification" && !current.contains(item.id) { return false }
+      if !show.isEmpty && item.show != show { return false }
+      let state = lookup[item.id]?.state ?? .history
+      if category == "My work" && !active.contains(item.id) { return false }
+      if category == "Waiting" && state != .waiting { return false }
+      if category == "History" && state != .history { return false }
+      if category == "Current" && state == .history { return false }
+      return filter.isEmpty
+        || [
+          item.path, item.title, item.kind, item.details, item.reviewAccess?.access.label ?? "",
+          lookup[item.id]?.label ?? "",
+        ].joined(separator: " ").localizedCaseInsensitiveContains(filter)
+        || item.blocks.contains { $0.text.localizedCaseInsensitiveContains(filter) }
+    }.sorted { a, b in
+      if active.contains(a.id) != active.contains(b.id) { return active.contains(a.id) }
+      if (lookup[a.id]?.state == .history) != (lookup[b.id]?.state == .history) {
+        return lookup[b.id]?.state == .history
+      }
+      return a.revision > b.revision
+    }
+    return Dictionary(grouping: list, by: { $0.path.isEmpty ? "Shared assets" : $0.path })
   }
-
+  @ViewBuilder private var seriesRows: some View {
+    if !shows.isEmpty {
+      Section("Productions") {
+        ForEach(shows, id: \.self) { name in
+          Button {
+            browse(name, indexed ? "Current" : "All")
+          } label: {
+            HStack {
+              Image(systemName: "rectangle.stack.fill")
+              VStack(alignment: .leading, spacing: 4) {
+                Text(name).font(.headline).foregroundStyle(.white)
+                let members = items.filter { $0.show == name }
+                let count = Set(members.filter { !$0.episode.isEmpty }.map(\.path)).count
+                let programs = count == 1 ? "1 program" : "\(count) programs"
+                Text("\(programs) · \(pending.filter { $0.show == name }.count) to review")
+                  .font(.caption).foregroundStyle(.white.opacity(0.72))
+              }
+              Spacer()
+              Image(systemName: "chevron.right")
+            }.padding(.vertical, 5)
+          }
+        }
+      }.listRowBackground(Color.panel)
+    }
+  }
+  @ViewBuilder private var catalog: some View {
+    let sections = groups
+    HStack {
+      Menu {
+        Button("All productions") { show = "" }
+        ForEach(shows, id: \.self) { name in Button(name) { show = name } }
+      } label: {
+        Label(show.isEmpty ? "All productions" : show, systemImage: "rectangle.stack")
+      }
+      Spacer()
+      if indexed {
+        Menu {
+          ForEach(["All", "My work", "Current", "Waiting", "History"], id: \.self) { name in
+            Button(name) { category = name }
+          }
+        } label: {
+          Label(category, systemImage: "line.3.horizontal.decrease.circle")
+        }
+      }
+    }.buttonStyle(.borderless).listRowBackground(Color.panel)
+    TextField("Find a title, episode or format", text: $filter).listRowBackground(Color.panel)
+    if sections.isEmpty { Text("No matching items").foregroundStyle(.secondary) }
+    ForEach(sections.keys.sorted(), id: \.self) { name in
+      Section(name) { ForEach(sections[name] ?? []) { row($0) } }.listRowBackground(Color.panel)
+    }
+  }
   var body: some View {
     NavigationStack(path: $desk.path) {
       VStack(spacing: 6) {
@@ -50,13 +130,23 @@ struct DeskHome: View {
               }.font(.subheadline.bold())
             }
           }.padding(.horizontal)
+          if desk.indexOnly {
+            HStack {
+              Text("Index only · Choose media in Files").font(.caption)
+              Spacer()
+              if desk.pending > 0 {
+                Button("Export feedback") { exporting = true }.disabled(desk.busy)
+              }
+            }.padding(.horizontal)
+          }
           Picker("Section", selection: $tab) {
-            Text("Home").tag(0)
+            Text("My Work").tag(0)
             Text("Library").tag(1)
             Text("Notes").tag(2)
           }.pickerStyle(.segmented).padding(.horizontal)
           List {
             if tab == 0 {
+              seriesRows
               if let id = UserDefaults.standard.string(forKey: "last." + doc.id),
                 let item = items.first(where: { $0.id == id })
               {
@@ -79,13 +169,19 @@ struct DeskHome: View {
                 Section("Ready to verify") { ForEach(follow) { entry($0) } }.listRowBackground(
                   Color.panel)
               }
-            } else if tab == 1 {
-              TextField("Find a title, date or collection", text: $filter).listRowBackground(
-                Color.panel)
-              ForEach(groups.keys.sorted(), id: \.self) { name in
-                Section(name) { ForEach(groups[name] ?? []) { row($0) } }.listRowBackground(
-                  Color.panel)
+              if !waiting.isEmpty {
+                Section("Waiting on production · \(waiting.count)") {
+                  ForEach(waiting) { row($0) }
+                }.listRowBackground(Color.panel)
               }
+              if indexed {
+                Button("Previous reviews", systemImage: "clock.arrow.circlepath") {
+                  browse("", "History")
+                }
+                .listRowBackground(Color.panel)
+              }
+            } else if tab == 1 {
+              catalog
             } else {
               TextField("Search feedback", text: $filter).listRowBackground(Color.panel)
               ForEach(
@@ -109,13 +205,18 @@ struct DeskHome: View {
           Button("Connect folder", systemImage: "folder") { picking = true }.buttonStyle(
             .borderedProminent
           ).foregroundStyle(Color.ink)
+          Button("Open production.json", systemImage: "doc") { openingIndex = true }
+          Text(
+            "If your provider only allows files, open the index to read scripts and see assignments. Export feedback to the same folder."
+          ).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(
+            .horizontal)
           if desk.busy { ProgressView() }
           Spacer()
         }
       }.frame(maxWidth: .infinity).background(Color.ink)
         .navigationTitle(desk.doc?.title ?? "Productions").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-          ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+          ToolbarItem(placement: .cancellationAction) { Button("Files") { dismiss() } }
           ToolbarItem(placement: .primaryAction) {
             Menu {
               ForEach(desk.libraries, id: \.id) { d in
@@ -130,6 +231,10 @@ struct DeskHome: View {
                 Button("Connect Google Drive", systemImage: "icloud") { drive = true }
               }
               Button("Connect folder", systemImage: "folder.badge.plus") { picking = true }
+              Button("Open production.json", systemImage: "doc") { openingIndex = true }
+              if desk.pending > 0 {
+                Button("Export feedback", systemImage: "square.and.arrow.up") { exporting = true }
+              }
               if desk.doc != nil {
                 Button("Disconnect", systemImage: "link.badge.minus") { disconnect = true }
               }
@@ -143,6 +248,42 @@ struct DeskHome: View {
             DeskReview(desk: desk, item: item).id(item.id)
           }
         }
+    }
+    .onChange(of: desk.doc?.id) { _, _ in
+      show = ""
+      category = "All"
+      tab = 0
+      filter = ""
+    }
+    .fileImporter(isPresented: $openingIndex, allowedContentTypes: [.json]) { result in
+      if case .success(let url) = result {
+        Task { await desk.sync(index: url) }
+      } else if case .failure(let error) = result {
+        desk.error = error.localizedDescription
+      }
+    }
+    .sheet(isPresented: $exporting) { DeskExport(files: desk.outgoing) }
+    .alert(item: $desk.missing) { item in
+      let names = item.media.filter {
+        !FileManager.default.fileExists(atPath: desk.file($0.file).path)
+      }
+      .map { String($0.file.prefix(10)) + "…" + String($0.file.suffix(4)) }.joined(separator: "\n")
+      return Alert(
+        title: Text("Select review media"),
+        message: Text(
+          "Choose these files in the review folder. Each will be verified before opening.\n" + names
+        ),
+        primaryButton: .default(Text("Choose files")) {
+          loadingItem = item
+          pickingMedia = true
+        }, secondaryButton: .cancel())
+    }
+    .fileImporter(
+      isPresented: $pickingMedia, allowedContentTypes: [.data], allowsMultipleSelection: true
+    ) { result in
+      if let item = loadingItem, case .success(let urls) = result {
+        Task { await desk.attachMedia(urls, to: item) }
+      }
     }
     .onChange(of: tab) { _, _ in filter = "" }
     .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
@@ -208,6 +349,12 @@ struct DeskHome: View {
         Image(systemName: item.icon).frame(width: 26)
         VStack(alignment: .leading, spacing: 4) {
           Text(item.title).font(.headline).foregroundStyle(.white)
+          if let work = desk.doc?.work?.first(where: { $0.item == item.id }) {
+            Text(work.label).font(.caption.bold()).foregroundStyle(
+              work.state == .action ? Color.accent : Color.white.opacity(0.75))
+          } else if indexed {
+            Text("Previous review").font(.caption).foregroundStyle(.secondary)
+          }
           if let access = item.reviewAccess {
             Label(access.access.label, systemImage: access.fixed ? "lock.fill" : "shield")
               .font(.caption.bold()).foregroundStyle(Color.accent)
@@ -216,7 +363,7 @@ struct DeskHome: View {
             [item.path, item.kind.capitalized, "R\(item.revision)"].filter { !$0.isEmpty }.joined(
               separator: " · ")
           )
-          .font(.caption).foregroundStyle(.secondary)
+          .font(.caption).foregroundStyle(.white.opacity(0.66))
         }
         Spacer()
         Image(systemName: desk.available(item) ? "chevron.right" : "icloud.and.arrow.down").font(
@@ -240,9 +387,21 @@ struct DeskHome: View {
           }
         } else {
           Button("Keep offline", systemImage: "arrow.down.circle") {
-            Task { await desk.sync(request: item.id) }
+            if desk.indexOnly {
+              desk.missing = item
+            } else {
+              Task { await desk.sync(request: item.id) }
+            }
           }
         }
       }
   }
+}
+
+private struct DeskExport: UIViewControllerRepresentable {
+  let files: [URL]
+  func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+    UIDocumentPickerViewController(forExporting: files, asCopy: true)
+  }
+  func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 }

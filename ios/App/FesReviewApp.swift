@@ -32,7 +32,11 @@ struct LibraryView: View {
         var id: URL { directory }
     }
     @StateObject private var desk = ProductionDesk()
+    #if REVIEW_SMOKE
     @State private var showDesk = false
+    #else
+    @State private var showDesk = true
+    #endif
     @State private var player: TimelinePlayer?
     @State private var projectAccess = false
     @State private var choices: Choices?
@@ -462,6 +466,7 @@ struct LibraryView: View {
     }
 
     func receive(_ url: URL) {
+        if showDesk { showDesk = false }
         guard !unpacking && !deletingProject && queued == nil else {
             problem = "Another review is waiting. Finish opening it first."
             return

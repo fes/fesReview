@@ -156,3 +156,11 @@ Use stable identifiers for the asset version and its current permission decision
 For an administrator library, use a separate exchange and the `classification` kind with a title, identity, revision and reviewAccess. Omit media, blocks, questions and references. Only updated clients understand this kind. Use a new revision and ID after a decision. Never put private file paths, license text, credentials or approval evidence in the exchange.
 
 A proposed change is a note with `proposedAccess`, `accessAsset` and `accessPrevious` in its anchor. Its text explains the reason. The producer must check for superseded versions or competing notes before recording a change. This field describes AI review permission only. It does not control exchange access or grant rights to publish, generate media or monetize.
+
+## A private desk for one reviewer
+
+Open Productions at launch. Files returns to standalone projects. Connect a writable review folder once. My Work lists current assignments across the shows in that library. Select a show for current materials. The Library menu includes All, Current, My work, Waiting and History. Search includes passages and feedback summaries. Use separate libraries for distinct audiences.
+
+To control assignments, supply the complete optional top-level `work` list with every publish. Each entry contains an existing `item` ID, a short `label` and a `state` of `action`, `waiting`, `library` or `history`. Only current editions can be active. An empty list clears assignments. Omitted items remain in history. Libraries that never supplied a list retain legacy pending behavior. A local decision removes that item from this device's work list. The producer controls the next assignment and all formal decisions.
+
+If Files only offers individual files, use **Open production.json**. Sync rereads that file when the provider permits. Reopen the latest index if its bookmark stops resolving. Select the matching media by the displayed filename prefix when prompted. In this mode use **Export feedback** to save pending event files and attachments into the same private folder. The receiver can summarize verified receipts in an optional `acknowledgments` object mapping event IDs to exact SHA-256 digests. A matching receipt confirms delivery. Connecting the writable folder restores automatic two-way sync.

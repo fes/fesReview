@@ -7,7 +7,19 @@
       let docs = URL.documentsDirectory
       let source = docs.appendingPathComponent("Exchange")
       do {
-        if step == "samples" {
+        if step == "index" {
+          await sync(index: source.appendingPathComponent("production.json"))
+          guard let d = doc, indexOnly,
+            d.assigned(notes, author: Self.author).map(\.id) == ["words-2"],
+            let item = d.items.first(where: { $0.id == "words-2" })
+          else {
+            throw ReviewError(error ?? "Assignments or index missing.")
+          }
+          try add(item, action: "decision", text: "Test decision", anchor: ["decision": "pass"])
+          guard d.assigned(notes, author: Self.author).isEmpty, outgoing.count == 1 else {
+            throw ReviewError("Index-only decision lost.")
+          }
+        } else if step == "samples" {
           await sync(folder: source)
           guard let d = doc else { throw ReviewError(error ?? "Missing samples.") }
           for row in d.items {

@@ -55,7 +55,27 @@ struct DeskEvent: Codable, Identifiable {
   let anchor: [String: String]
   let attachments: [String]
 }
+struct DeskRequest: Codable, Identifiable {
+  enum State: String, Codable { case action, waiting, library, history }
+  let item, label: String
+  let state: State
+  var id: String { item }
+}
 struct DeskManifest: Codable {
+  let work: [DeskRequest]?
+  let acknowledgments: [String: String]?
+  var requests: [String: DeskRequest] {
+    Dictionary(uniqueKeysWithValues: (work ?? []).map { ($0.item, $0) })
+  }
+  func assigned(_ notes: [DeskEvent], author: String) -> [DeskItem] {
+    let decided = Set(notes.filter { $0.action == "decision" && $0.author == author }.map(\.item))
+    let active = requests
+    return latest.filter {
+      $0.kind != "classification" && !decided.contains($0.id)
+        && (work == nil || active[$0.id]?.state == .action)
+    }
+  }
+
   let version: Int
   let id, title: String
   let items: [DeskItem]
@@ -128,6 +148,15 @@ struct DeskStore {
       } else if i.media.count < (i.kind == "projection" ? 2 : 1) {
         throw bad
       }
+    }
+    if let work = doc.work {
+      let current = Set(doc.latest.map(\.id))
+      guard Set(work.map(\.item)).count == work.count,
+        work.allSatisfy({
+          seen.contains($0.item) && $0.label.count <= 320
+            && ($0.state == .history || current.contains($0.item))
+        })
+      else { throw bad }
     }
     return doc
   }
@@ -209,7 +238,9 @@ struct DeskStore {
       let file = local.appendingPathComponent("production.json")
       if fm.fileExists(atPath: file.path) {
         let old = try manifest(bytes(file))
-        guard old.id == doc.id, old.items.allSatisfy(doc.items.contains) else {
+        guard old.id == doc.id,
+          doc.items.starts(with: old.items) || old.items.allSatisfy(doc.items.contains)
+        else {
           throw ReviewError("An existing revision changed or disappeared. Publish a new revision.")
         }
       }
@@ -264,7 +295,96 @@ final class ProductionDesk: ObservableObject {
   }
   @Published var doc: DeskManifest?
   @Published var notes: [DeskEvent] = []
+  @Published var missing: DeskItem?
   @Published var busy = false
+  var indexOnly: Bool {
+    guard let id = doc?.id else { return false }
+    return UserDefaults.standard.data(forKey: "index." + id) != nil
+  }
+  var outgoing: [URL] {
+    let files = notes.filter {
+      $0.author == Self.author
+        && !FileManager.default.fileExists(atPath: file("receipt-\($0.id).json").path)
+    }
+    return Set(files.flatMap { $0.attachments + ["event-\($0.id).json"] }).sorted().map(file)
+  }
+  func readIndex(_ url: URL, expected: String? = nil) async throws {
+    let current = try await Task.detached {
+      try VideoFolder.scoped(url) {
+        let data = try coordinatedRead(url) { try DeskStore.bytes($0) }
+        let doc = try DeskStore.manifest(data)
+        guard expected == nil || expected == doc.id, DeskCredential.read(doc.id) == nil,
+          UserDefaults.standard.data(forKey: "folder." + doc.id) == nil
+        else {
+          throw ReviewError("Check the library or disconnect its existing folder first.")
+        }
+        let dir = DeskStore.base.appendingPathComponent(doc.id, isDirectory: true)
+        try LocalReviews.ensureDirectory(dir)
+        let dest = dir.appendingPathComponent("production.json")
+        if FileManager.default.fileExists(atPath: dest.path) {
+          let old = try DeskStore.manifest(DeskStore.bytes(dest))
+          guard old.id == doc.id, doc.items.starts(with: old.items) else {
+            throw ReviewError("This index is outdated or has conflicting revisions.")
+          }
+        }
+        let key = "index." + doc.id
+        let bookmark = try url.bookmarkData(
+          options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        try data.write(to: dest, options: .atomic)
+        UserDefaults.standard.set(bookmark, forKey: key)
+        for e in try DeskStore.events(dir, doc) where e.author == ProductionDesk.author {
+          if let hash = doc.acknowledgments?[e.id],
+            try DeskStore.hash(DeskStore.bytes(dir.appendingPathComponent("event-\(e.id).json")))
+              == hash
+          {
+            let ack = dir.appendingPathComponent("receipt-\(e.id).json")
+            if !FileManager.default.fileExists(atPath: ack.path) {
+              try DeskStore.immutable(
+                JSONEncoder().encode(DeskStore.Receipt(event: e.id, sha256: hash)), ack)
+            }
+          }
+        }
+        return doc
+      }
+    }.value
+    if expected == nil { path = [] }
+    doc = current
+    UserDefaults.standard.set(current.id, forKey: "desk.library")
+    notes = try DeskStore.events(root, current)
+    status = "Index only · export feedback"
+  }
+  func attachMedia(_ urls: [URL], to row: DeskItem) async {
+    guard !busy, doc?.items.contains(row) == true else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      let dir = root
+      try await Task.detached {
+        for url in urls {
+          try VideoFolder.scoped(url) {
+            try coordinatedRead(url) { input in
+              let hash = try Source.identify(Review.regularFile(input), name: url.lastPathComponent)
+                .sha256
+              guard let media = row.media.first(where: { $0.file.hasPrefix(hash + ".") }) else {
+                throw ReviewError("This file does not match the selected review.")
+              }
+              let dest = dir.appendingPathComponent(media.file)
+              if !FileManager.default.fileExists(atPath: dest.path) {
+                let tmp = dir.appendingPathComponent(".pending-" + UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: tmp) }
+                try FileManager.default.copyItem(at: input, to: tmp)
+                guard try Source.identify(tmp, name: media.file).sha256 == hash else {
+                  throw ReviewError("Incomplete media.")
+                }
+                try FileManager.default.moveItem(at: tmp, to: dest)
+              }
+            }
+          }
+        }
+      }.value
+      if available(row) { path.append(row.id) } else { missing = row }
+    } catch { self.error = error.localizedDescription }
+  }
   @Published var error: String?
   @Published var status = "On this device"
   @Published var path = [String]()
@@ -276,12 +396,22 @@ final class ProductionDesk: ObservableObject {
           atPath: root.appendingPathComponent("receipt-\($0.id).json").path)
     }.count
   }
-  var libraries: [DeskManifest] {
+  struct LibraryTitle: Decodable { let id, title: String }
+  var libraries: [LibraryTitle] {
     ((try? FileManager.default.contentsOfDirectory(
       at: DeskStore.base, includingPropertiesForKeys: nil)) ?? []).compactMap {
         guard DeskStore.valid($0.lastPathComponent) else { return nil }
-        return try? DeskStore.manifest(
-          DeskStore.bytes($0.appendingPathComponent("production.json")))
+        if let doc, doc.id == $0.lastPathComponent {
+          return LibraryTitle(id: doc.id, title: doc.title)
+        }
+        guard
+          let header = try? JSONDecoder().decode(
+            LibraryTitle.self,
+            from:
+              DeskStore.bytes($0.appendingPathComponent("production.json"))),
+          header.id == $0.lastPathComponent
+        else { return nil }
+        return header
       }.sorted { $0.title < $1.title }
   }
   init() {
@@ -293,6 +423,7 @@ final class ProductionDesk: ObservableObject {
   func disconnect() {
     guard !busy, let doc else { return }
     DeskCredential.clear(doc.id)
+    UserDefaults.standard.removeObject(forKey: "index." + doc.id)
     UserDefaults.standard.removeObject(forKey: "folder." + doc.id)
     status = "Offline · disconnected"
   }
@@ -315,6 +446,10 @@ final class ProductionDesk: ObservableObject {
     row.media.allSatisfy { FileManager.default.fileExists(atPath: file($0.file).path) }
   }
   func open(_ item: DeskItem) async {
+    if !available(item) && indexOnly {
+      missing = item
+      return
+    }
     if !available(item) { await sync(request: item.id) }
     if available(item) {
       UserDefaults.standard.set(item.id, forKey: "last." + (doc?.id ?? ""))
@@ -322,13 +457,28 @@ final class ProductionDesk: ObservableObject {
     }
   }
   func sync(
-    folder: URL? = nil, request: String? = nil, quiet: Bool = false, drive: DeskDrive? = nil
+    folder: URL? = nil, index: URL? = nil, request: String? = nil, quiet: Bool = false,
+    drive: DeskDrive? = nil
   ) async {
-    guard !busy, folder != nil || doc != nil || drive != nil else { return }
+    guard !busy, folder != nil || index != nil || doc != nil || drive != nil else { return }
     busy = true
     defer { busy = false }
     do {
       let existing = doc?.id
+      if let index {
+        try await readIndex(index)
+        return
+      }
+      if folder == nil, drive == nil, let existing,
+        let data = UserDefaults.standard.data(forKey: "index." + existing)
+      {
+        var stale = false
+        let url = try URL(
+          resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil,
+          bookmarkDataIsStale: &stale)
+        try await readIndex(url, expected: existing)
+        return
+      }
       if folder == nil,
         let binding = try drive
           ?? existing.flatMap({ DeskCredential.read($0) }).map({
@@ -339,6 +489,7 @@ final class ProductionDesk: ObservableObject {
           expected: drive == nil ? existing : nil, request: request)
         if drive != nil {
           try DeskCredential.save(fresh.id, JSONEncoder().encode(binding))
+          UserDefaults.standard.removeObject(forKey: "index." + fresh.id)
           path = []
         }
         doc = fresh
@@ -392,6 +543,7 @@ final class ProductionDesk: ObservableObject {
             url, local: local, expected: folder == nil ? existing : id, request: request)
           let events = try DeskStore.events(local, current)
           UserDefaults.standard.set(bookmark, forKey: "folder." + id)
+          UserDefaults.standard.removeObject(forKey: "index." + id)
           return (current, events)
         }
       }.value

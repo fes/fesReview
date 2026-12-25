@@ -181,6 +181,18 @@ class ReviewTest(unittest.TestCase):
                 dict(event, text="Café", anchor=dict(anchor, note="Cafe\u0301")), doc
             )
         row["decisionMode"] = "stage-v1"
+        stage = dict(
+            event,
+            text="Approve this stage",
+            anchor=dict(decision="pass", reviewed="stage-v1"),
+        )
+        r.event_check(stage, doc)
+        with self.assertRaises(ValueError):
+            r.event_check(dict(stage, text="Approve for draft"), doc)
+        with self.assertRaises(ValueError):
+            r.event_check(
+                dict(stage, anchor=dict(stage["anchor"], note=stage["text"])), doc
+            )
         anchor.update(decision="check", reviewed="stage-v1")
         with self.assertRaises(ValueError):
             r.event_check(event, doc)
@@ -189,7 +201,9 @@ class ReviewTest(unittest.TestCase):
         r.put(self.root / "event-id1.json", r.encode(event))
         self.assertEqual(r.ingest(self.root, self.inbox), 1)
         report = self.inbox / "example"
-        self.assertEqual(r.read(report / "queue.json")["events"][0]["decision"], "notes")
+        self.assertEqual(
+            r.read(report / "queue.json")["events"][0]["decision"], "notes"
+        )
         self.assertIn("decision · notes", (report / "index.html").read_text())
         row["decisionMode"] = None
         with self.assertRaises(ValueError):

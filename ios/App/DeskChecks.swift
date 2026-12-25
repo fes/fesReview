@@ -120,15 +120,22 @@
             action: "decision", text: "Check timing", revision: 1, parent: nil, created: 1,
             anchor: ["decision": "check", "reviewed": "draft-v1", "note": "Check timing",
               "block": "L1", "quote": "Café bell."], attachments: [])
-          func approval(_ text: String) throws -> DeskEvent {
+          func approval(_ text: String, doc: DeskManifest, scope: String, note: String? = nil) throws -> DeskEvent {
+            var anchor = ["decision": "pass", "reviewed": scope]
+            anchor["note"] = note
             let result = DeskEvent(
               version: 1, library: "fixture", id: "pass", author: "reader", item: "d",
               action: "decision", text: text, revision: 1, parent: nil, created: 1,
-              anchor: ["decision": "pass", "reviewed": mode.rawValue], attachments: [])
-            return try DeskStore.event(JSONEncoder().encode(result), sample)
+              anchor: anchor, attachments: [])
+            return try DeskStore.event(JSONEncoder().encode(result), doc)
           }
-          guard try approval(mode.approval).text == "Approve for draft",
-            (try? approval("Check timing")) == nil
+          let stageDoc = try DeskStore.manifest(Data(
+            example.replacingOccurrences(of: "draft-v1", with: "stage-v1").utf8))
+          guard try approval(mode.approval, doc: sample, scope: "draft-v1").text == "Approve for draft",
+            (try? approval("Check timing", doc: sample, scope: "draft-v1")) == nil,
+            try approval("Approve this stage", doc: stageDoc, scope: "stage-v1").text == "Approve this stage",
+            (try? approval("Approve for draft", doc: stageDoc, scope: "stage-v1")) == nil,
+            (try? approval("Approve this stage", doc: stageDoc, scope: "stage-v1", note: "Wait")) == nil
           else { throw ReviewError("Plain approval must not carry notes.") }
           let valid = try JSONEncoder().encode(event)
           event = try DeskStore.event(valid, sample)

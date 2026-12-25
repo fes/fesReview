@@ -389,9 +389,13 @@ final class ProductionDesk: ObservableObject {
   // Reuse only an index fully validated in this session, including its receipts.
   private var verifiedIndex: Data?
   private var unchangedChecks = 0
+  private var canIdle: Bool {
+    guard indexOnly, pending == 0, sendIssue == nil else { return false }
+    guard let link = autoLink else { return true }
+    return doc?.processingDevices?.contains(link.identifier) == true
+  }
   var pollSeconds: Int {
-    guard indexOnly, pending == 0, sendIssue == nil else { return 45 }
-    if let link = autoLink, doc?.processingDevices?.contains(link.identifier) != true { return 45 }
+    guard canIdle else { return 45 }
     return [45, 90, 180, 300][unchangedChecks]
   }
   func pollWhileActive() async {
@@ -409,8 +413,8 @@ final class ProductionDesk: ObservableObject {
     }
   }
   @discardableResult
-  func readIndex(_ url: URL, expected: String? = nil) async throws -> Bool {
-    let previous = expected == doc?.id && expected != nil ? verifiedIndex : nil
+  func readIndex(_ url: URL, expected: String? = nil, stale: Bool = false) async throws -> Bool {
+    let previous = !stale && expected == doc?.id && expected != nil ? verifiedIndex : nil
     let cached = file("production.json")
     let result = try await Task.detached { () throws -> (DeskManifest, Data)? in
       try VideoFolder.scoped(url) {
@@ -590,8 +594,8 @@ final class ProductionDesk: ObservableObject {
         let url = try URL(
           resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil,
           bookmarkDataIsStale: &stale)
-        let changed = try await readIndex(url, expected: existing)
-        let idle = quiet && !changed && pending == 0 && sendIssue == nil
+        let changed = try await readIndex(url, expected: existing, stale: stale)
+        let idle = quiet && !changed && canIdle
         unchangedChecks = idle ? min(3, unchangedChecks + 1) : 0
         // Retain explicit provider verification on manual refresh and all retries.
         if !idle { try await sendFeedback() }

@@ -77,7 +77,20 @@
             try await sendFeedback()
             guard try Data(contentsOf: output) == prior else { throw ReviewError("Duplicate upload.") }
           } else {
-            guard autoLink != nil, sendIssue == nil else { throw ReviewError("Lost the feedback link.") }
+            guard let link = autoLink, sendIssue == nil else { throw ReviewError("Lost the feedback link.") }
+            await sync(quiet: true)
+            guard pollSeconds == 45, status == "Feedback file checked", pending == 0
+            else { throw ReviewError("Pairing retry skipped.") }
+            var paired = d
+            paired.processingDevices = [link.identifier]
+            try JSONEncoder().encode(paired).write(to: index)
+            await sync(quiet: true)
+            await sync(quiet: true)
+            guard pollSeconds == 90, status == "Up to date · Auto-Send"
+            else { throw ReviewError("Paired feedback did not become idle.") }
+            guard try await readIndex(index, expected: d.id, stale: true) else {
+              throw ReviewError("Stale bookmark was skipped.")
+            }
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,

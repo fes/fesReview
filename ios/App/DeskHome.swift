@@ -33,6 +33,7 @@ struct DeskHome: View {
     tab = 1
   }
   @State private var disconnect = false
+  @State private var confirmStop = false
   @State private var tab = 0
   @State private var filter = ""
   @State private var drive = false
@@ -302,13 +303,16 @@ struct DeskHome: View {
         }
       }
     }
+    .confirmationDialog("Stop Auto-Send?", isPresented: $confirmStop, titleVisibility: .visible) {
+      Button("Stop sending now", role: .destructive) { desk.stopSending() }
+    } message: { Text(pairingWarning) }
     .confirmationDialog(
       "Disconnect this production?", isPresented: $disconnect, titleVisibility: .visible
     ) {
       Button("Disconnect", role: .destructive) { desk.disconnect() }
     } message: {
       Text(
-        "Local reviews and pending notes stay on this device. Reconnect only to the intended destination."
+        desk.pairingPending ? pairingWarning : "Local reviews and pending notes stay on this device. Reconnect only to the intended destination."
       )
     }
     .alert("Google Drive", isPresented: $drive) {
@@ -333,6 +337,9 @@ struct DeskHome: View {
       Text(desk.error ?? "")
     }
   }
+  private var pairingWarning: String {
+    "Stopping future sends cannot recall a pairing request already uploaded. It can still grant access for up to ten minutes after confirmation. Check the other device or contact the operator."
+  }
   private var connectionSettings: some View {
     Form {
       if let doc = desk.doc {
@@ -347,7 +354,9 @@ struct DeskHome: View {
               explainFeedback = true
             }
             if desk.autoLink != nil {
-              Button("Stop Auto-Send", role: .destructive) { desk.stopSending() }
+              Button("Stop Auto-Send", role: .destructive) {
+                if desk.pairingPending { confirmStop = true } else { desk.stopSending() }
+              }
             }
           }
         }
@@ -401,7 +410,8 @@ struct DeskHome: View {
       }
   }
   private func pairingMessage(_ request: FeedbackLink.Pairing, _ doc: DeskManifest) -> String {
-    switch request.result ?? doc.pairingResults?[request.id] {
+    switch request.reconciled(in: doc).result {
+    case "stopped": return "Sending stopped. Verify pairing on the other device."
     case "paired": return "Device paired. Sync on the other device."
     case "conflict": return "Conflicting pairing results. Verify both devices with the operator."
     case "declined": return "Pairing declined. Check the ID and feedback file with the operator."

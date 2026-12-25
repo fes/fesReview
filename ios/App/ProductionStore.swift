@@ -792,7 +792,7 @@ struct FeedbackLink: Codable {
     func reconciled(in doc: DeskManifest) -> Self {
       var copy = self
       if let decision = doc.pairingResults?[id], ["paired", "declined"].contains(decision) {
-        if let result, result != "expired", result != decision { copy.result = "conflict" }
+        if let result, ["paired", "declined", "conflict"].contains(result), result != decision { copy.result = "conflict" }
         else { copy.result = decision }
       } else if result == nil && !pending(in: doc) { copy.result = "expired" }
       return copy
@@ -944,6 +944,10 @@ extension ProductionDesk {
   func stopSending() {
     unchangedChecks = 0
     guard let id = doc?.id else { return }
+    if let link = autoLink, let request = link.pairing, pairingPending,
+      let data = try? JSONEncoder().encode(request) {
+      UserDefaults.standard.set(data, forKey: "stoppedPair." + id + "." + link.identifier)
+    }
     UserDefaults.standard.removeObject(forKey: "send." + id)
     sendIssue = nil
     status = "Manual export"
@@ -961,8 +965,9 @@ extension ProductionDesk {
     return autoLink?.pairing?.pending(in: doc) == true
   }
   var syncSummary: String {
-    if sendIssue != nil { return "Auto-Send paused · Retry" }
-    if status.hasPrefix("Offline") { return status }
+    let count = pending
+    if sendIssue != nil { return count > 0 ? "Send paused · \(count) pending" : "Auto-Send paused · Retry" }
+    if status.hasPrefix("Offline") { return count > 0 ? "Offline · \(count) pending" : status }
     if pending > 0 { return indexOnly && autoLink == nil ? "\(pending) to export" : "\(pending) awaiting receipt" }
     if !indexOnly { return status }
     if autoLink == nil { return "Read only · Enable Auto-Send" }
@@ -999,11 +1004,19 @@ extension ProductionDesk {
     let link = autoLink
     guard selected != nil || link != nil else { return }
     let dir = root, author = Self.author
-    let saved = try await Task.detached {
+    var saved = try await Task.detached {
       try FeedbackLink.send(d, from: dir, author: author, selecting: selected, link: selected == nil ? link : nil)
     }.value
     guard doc?.id == d.id, indexOnly else { return }
+    let stopped = "stoppedPair." + d.id + "." + saved.identifier
+    if selected != nil, let data = UserDefaults.standard.data(forKey: stopped),
+      var request = try? JSONDecoder().decode(FeedbackLink.Pairing.self, from: data) {
+      // Keep status visible without replaying a stopped authorization.
+      request.result = "stopped"
+      saved.pairing = request.reconciled(in: d)
+    }
     UserDefaults.standard.set(try JSONEncoder().encode(saved), forKey: "send." + d.id)
+    UserDefaults.standard.removeObject(forKey: stopped)
     sendIssue = nil
     status = "Feedback file checked"
   }

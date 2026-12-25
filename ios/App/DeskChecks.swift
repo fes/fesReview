@@ -148,7 +148,10 @@
             held.pairingResults = [request.id: "unknown"]
             guard request.pending(in: held) else { throw ReviewError("Unknown pairing result.") }
             held.pairingResults = [request.id: "paired"]
-            guard !request.pending(in: held) else { throw ReviewError("Pairing still pending.") }
+            var expired = request
+            expired.result = "expired"
+            guard expired.reconciled(in: held).result == "paired",
+              !request.pending(in: held) else { throw ReviewError("Pairing still pending.") }
             status = "Waiting for save"
             try prioritize(reference, key: priority)
             guard (try? prioritize(reference, key: priority)) == nil,

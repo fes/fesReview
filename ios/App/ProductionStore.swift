@@ -474,10 +474,7 @@ final class ProductionDesk: ObservableObject {
     if doc?.id != current.id { sendIssue = nil }
     doc = current
     if var link = autoLink, let request = link.pairing {
-      if !canPair { link.pairing = nil }
-      else if request.result == nil, let result = current.pairingResults?[request.id],
-        ["paired", "declined"].contains(result) { link.pairing?.result = result }
-      else if request.result == nil && !request.pending(in: current) { link.pairing?.result = "expired" }
+      link.pairing = canPair ? request.reconciled(in: current) : nil
       if link.pairing == nil || request.result != link.pairing?.result {
         UserDefaults.standard.set(try JSONEncoder().encode(link), forKey: "send." + current.id)
       }
@@ -792,6 +789,13 @@ struct FeedbackLink: Codable {
     let id, code: String
     let created: TimeInterval
     var result: String? = nil
+    func reconciled(in doc: DeskManifest) -> Self {
+      var copy = self
+      if let decision = doc.pairingResults?[id], ["paired", "declined"].contains(decision) {
+        copy.result = decision
+      } else if result == nil && !pending(in: doc) { copy.result = "expired" }
+      return copy
+    }
     func pending(in doc: DeskManifest) -> Bool {
       let result = self.result ?? doc.pairingResults?[id]
       let age = Date().timeIntervalSince1970 - created
@@ -845,14 +849,11 @@ struct FeedbackLink: Codable {
       target = try URL(resolvingBookmarkData: link.bookmark, options: .withoutUI,
                        relativeTo: nil, bookmarkDataIsStale: &stale)
     } else { throw ReviewError("Choose your device’s feedback file.") }
-    var attempt = link?.pairing
-    if let link, doc.processingDevices?.contains(link.identifier) != true ||
-      doc.pairingAdmins?.contains(link.identifier) != true { attempt = nil }
-    if let current = attempt, current.result == nil,
-      let result = doc.pairingResults?[current.id], ["paired", "declined"].contains(result) {
-      attempt?.result = result
+    var attempt: Pairing?
+    if url == nil, let link, doc.processingDevices?.contains(link.identifier) == true,
+      doc.pairingAdmins?.contains(link.identifier) == true {
+      attempt = link.pairing?.reconciled(in: doc)
     }
-    if let current = attempt, current.result == nil, !current.pending(in: doc) { attempt?.result = "expired" }
     let pairing = attempt.flatMap { $0.pending(in: doc) ? $0 : nil }
     let signing = try key(doc.id)
     let publicKey = signing.publicKey.derRepresentation

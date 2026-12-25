@@ -111,8 +111,10 @@ struct DeskReview: View {
                   }.buttonStyle(.bordered)
                   Text("Ask production to move this issue up the queue. Sync to check for confirmation.")
                     .font(.caption).foregroundStyle(.secondary)
-                } else {
+                } else if desk.indexOnly {
                   Text("Pair this device in Connection to prioritize this issue.").font(.caption)
+                } else {
+                  Text("Use Note for guidance. Priority requests need a paired Auto-Send file.").font(.caption)
                 }
               }
             }.frame(maxWidth: .infinity, alignment: .leading).padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 12))

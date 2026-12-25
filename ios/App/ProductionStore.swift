@@ -107,6 +107,7 @@ struct DeskRequest: Codable, Identifiable {
 struct DeskManifest: Codable {
   let work: [DeskRequest]?
   let acknowledgments: [String: String]?
+  var processingDevices: [String]? = nil
   var requests: [String: DeskRequest] {
     Dictionary(uniqueKeysWithValues: (work ?? []).map { ($0.item, $0) })
   }
@@ -372,6 +373,7 @@ final class ProductionDesk: ObservableObject {
   @Published var notes: [DeskEvent] = []
   @Published var missing: DeskItem?
   @Published var busy = false
+  @Published var sendIssue: String?
   var indexOnly: Bool {
     guard let id = doc?.id else { return false }
     return UserDefaults.standard.data(forKey: "index." + id) != nil
@@ -426,7 +428,7 @@ final class ProductionDesk: ObservableObject {
     doc = current
     UserDefaults.standard.set(current.id, forKey: "desk.library")
     notes = try DeskStore.events(root, current)
-    status = "Index only · export feedback"
+    status = autoLink == nil ? "Manual export" : "Auto-Send"
   }
   func attachMedia(_ urls: [URL], to row: DeskItem) async {
     guard !busy, doc?.items.contains(row) == true else { return }
@@ -497,6 +499,7 @@ final class ProductionDesk: ObservableObject {
   }
   func disconnect() {
     guard !busy, let doc else { return }
+    stopSending()
     DeskCredential.clear(doc.id)
     UserDefaults.standard.removeObject(forKey: "index." + doc.id)
     UserDefaults.standard.removeObject(forKey: "folder." + doc.id)
@@ -542,6 +545,7 @@ final class ProductionDesk: ObservableObject {
       let existing = doc?.id
       if let index {
         try await readIndex(index)
+        try await sendFeedback()
         return
       }
       if folder == nil, drive == nil, let existing,
@@ -552,6 +556,7 @@ final class ProductionDesk: ObservableObject {
           resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil,
           bookmarkDataIsStale: &stale)
         try await readIndex(url, expected: existing)
+        try await sendFeedback()
         return
       }
       if folder == nil,
@@ -564,6 +569,7 @@ final class ProductionDesk: ObservableObject {
           expected: drive == nil ? existing : nil, request: request)
         if drive != nil {
           try DeskCredential.save(fresh.id, JSONEncoder().encode(binding))
+          UserDefaults.standard.removeObject(forKey: "send." + fresh.id)
           UserDefaults.standard.removeObject(forKey: "index." + fresh.id)
           path = []
         }
@@ -618,6 +624,7 @@ final class ProductionDesk: ObservableObject {
             url, local: local, expected: folder == nil ? existing : id, request: request)
           let events = try DeskStore.events(local, current)
           UserDefaults.standard.set(bookmark, forKey: "folder." + id)
+          UserDefaults.standard.removeObject(forKey: "send." + id)
           UserDefaults.standard.removeObject(forKey: "index." + id)
           return (current, events)
         }
@@ -628,6 +635,7 @@ final class ProductionDesk: ObservableObject {
       notes = try DeskStore.events(root, result.0)
       status = "Folder checked"
     } catch {
+      if autoLink != nil { sendIssue = "Auto-Send paused · Retry Sync or export feedback" }
       status = "Offline · retry sync"
       if !quiet { self.error = error.localizedDescription }
     }
@@ -648,7 +656,7 @@ final class ProductionDesk: ObservableObject {
     if FileManager.default.fileExists(atPath: file("receipt-\(event.id).json").path) {
       return "Decision received"
     }
-    return indexOnly ? "Decision saved · Export feedback" : "Decision saved · Awaiting receipt"
+    return indexOnly && autoLink == nil ? "Decision saved · Export feedback" : "Decision saved · Awaiting receipt"
   }
 
   func finishDecision(_ row: DeskItem) {
@@ -679,7 +687,11 @@ final class ProductionDesk: ObservableObject {
     }
     try DeskStore.immutable(data, file("event-\(e.id).json"))
     notes.insert(e, at: 0)
-    Task { await sync(quiet: true) }
+    Task {
+      // A foreground refresh may already be awaiting Files when the editor saves.
+      for _ in 0..<60 where busy { try? await Task.sleep(for: .milliseconds(250)) }
+      if self.doc?.id == e.library { await sync(quiet: true) }
+    }
   }
   func save(_ data: Data, ext: String) throws -> String {
     let name = DeskStore.hash(data) + "." + ext
@@ -688,5 +700,164 @@ final class ProductionDesk: ObservableObject {
       try data.write(to: file(name), options: .atomic)
     }
     return name
+  }
+}
+
+// A provider can grant one editable document even when it cannot grant a folder.
+// The catalog is never written. The Mac acknowledges immutable event bytes there.
+struct FeedbackLink: Codable {
+  let bookmark: Data
+  let slot, code: String
+  var identifier: String { DeskStore.hash(Data((slot + code).utf8)) }
+  private struct Envelope: Codable {
+    let format, library, slot: String
+    var key, body, signature: Data?
+  }
+  private struct Batch: Codable {
+    let format, library, slot, author: String
+    let events: [Data]
+    let attachments: [String: Data]
+  }
+
+  static func key(_ id: String) throws -> P256.Signing.PrivateKey {
+    let name = "feedback.signing." + id
+    #if REVIEW_SMOKE && targetEnvironment(simulator)
+    // The ad-hoc test bundle has no Keychain entitlement. Use only its disposable test container.
+    if let data = UserDefaults.standard.data(forKey: name) {
+      return try P256.Signing.PrivateKey(rawRepresentation: data)
+    }
+    let key = P256.Signing.PrivateKey()
+    UserDefaults.standard.set(key.rawRepresentation, forKey: name)
+    #else
+    if let data = DeskCredential.read(name) {
+      return try P256.Signing.PrivateKey(rawRepresentation: data)
+    }
+    let key = P256.Signing.PrivateKey()
+    try DeskCredential.save(name, key.rawRepresentation)
+    #endif
+    return key
+  }
+
+  static func send(_ doc: DeskManifest, from folder: URL, author: String,
+                   selecting url: URL? = nil, link: FeedbackLink? = nil) throws -> FeedbackLink {
+    let target: URL
+    if let url { target = url }
+    else if let link {
+      var stale = false
+      target = try URL(resolvingBookmarkData: link.bookmark, options: .withoutUI,
+                       relativeTo: nil, bookmarkDataIsStale: &stale)
+    } else { throw ReviewError("Choose your device’s feedback file.") }
+    let signing = try key(doc.id)
+    let publicKey = signing.publicKey.derRepresentation
+    let code = String(DeskStore.hash(publicKey).prefix(20)).uppercased()
+    let fm = FileManager.default
+    let waiting = try DeskStore.events(folder, doc).filter {
+      $0.author == author && !fm.fileExists(atPath: folder.appendingPathComponent("receipt-\($0.id).json").path)
+    }.sorted { $0.id < $1.id }
+    var events = [Data](), attachments = [String: Data]()
+    var total = 0
+    func next(_ name: String) throws -> Data {
+      let f = try Review.regularFile(folder.appendingPathComponent(name))
+      guard let size = try f.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+        total + size <= 32_000_000, waiting.count <= 512 else {
+        throw ReviewError("Large feedback batch. Use Export feedback or connect a folder.")
+      }
+      total += size
+      return try Data(contentsOf: f)
+    }
+    for event in waiting {
+      for name in event.attachments where attachments[name] == nil {
+        let bytes = try next(name)
+        guard name.hasPrefix(DeskStore.hash(bytes) + ".") else {
+          throw ReviewError("Feedback attachment changed.")
+        }
+        attachments[name] = bytes
+      }
+      events.append(try next("event-\(event.id).json"))
+    }
+    return try VideoFolder.scoped(target) {
+      var failure: NSError?
+      var result: Result<FeedbackLink, Error>?
+      let coordinator = NSFileCoordinator()
+      coordinator.coordinate(writingItemAt: target, options: [], error: &failure) { file in
+        result = Result {
+          let value = try Review.regularFile(file)
+          guard let size = try value.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+            size <= 64_000_000, target.lastPathComponent.hasSuffix("-feedback.json")
+          else { throw ReviewError("Choose the dedicated feedback file for this device.") }
+          var packet = try JSONDecoder().decode(Envelope.self, from: Data(contentsOf: value))
+          guard packet.format == "feedback-v1", packet.library == doc.id,
+            UUID(uuidString: packet.slot) != nil,
+            link == nil || (link?.slot == packet.slot && link?.code == code),
+            packet.key == nil || packet.key == publicKey
+          else { throw ReviewError("Wrong library or device. Choose a separate feedback file.") }
+          let batch = Batch(format: packet.format, library: doc.id, slot: packet.slot,
+                            author: author, events: events, attachments: attachments)
+          let encoder = JSONEncoder()
+          encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+          let data = try encoder.encode(batch)
+          let signatureOK = packet.signature.flatMap { try? P256.Signing.ECDSASignature(derRepresentation: $0) }
+            .map { signing.publicKey.isValidSignature($0, for: data) } ?? false
+          if packet.body != data || packet.key != publicKey || !signatureOK || url != nil {
+            packet.key = publicKey
+            packet.body = data
+            packet.signature = try signing.signature(for: data).derRepresentation
+            let raw = try encoder.encode(packet)
+            guard raw.count <= 64_000_000 else { throw ReviewError("Use Export feedback for this batch.") }
+            // Replacing the provider document can invalidate its security-scoped bookmark.
+            // The local immutable events remain authoritative until the Mac receipts arrive.
+            let handle = try FileHandle(forWritingTo: value)
+            defer { try? handle.close() }
+            try handle.write(contentsOf: raw)
+            try handle.truncate(atOffset: UInt64(raw.count))
+            try handle.synchronize()
+            guard try Data(contentsOf: value) == raw else { throw ReviewError("Could not verify the write.") }
+          }
+          var refreshed = target
+          refreshed.removeAllCachedResourceValues()
+          return FeedbackLink(bookmark: try refreshed.bookmarkData(options: .minimalBookmark,
+            includingResourceValuesForKeys: nil, relativeTo: nil), slot: packet.slot, code: code)
+        }
+      }
+      if let failure { throw failure }
+      guard let result else { throw ReviewError("Feedback file unavailable.") }
+      return try result.get()
+    }
+  }
+}
+
+extension ProductionDesk {
+  var autoLink: FeedbackLink? {
+    guard indexOnly, let id = doc?.id,
+      let data = UserDefaults.standard.data(forKey: "send." + id) else { return nil }
+    return try? JSONDecoder().decode(FeedbackLink.self, from: data)
+  }
+  func stopSending() {
+    guard let id = doc?.id else { return }
+    UserDefaults.standard.removeObject(forKey: "send." + id)
+    sendIssue = nil
+    status = "Manual export"
+  }
+  func sendFeedback(to selected: URL? = nil) async throws {
+    guard indexOnly, let d = doc else { return }
+    let link = autoLink
+    guard selected != nil || link != nil else { return }
+    let dir = root, author = Self.author
+    let saved = try await Task.detached {
+      try FeedbackLink.send(d, from: dir, author: author, selecting: selected, link: selected == nil ? link : nil)
+    }.value
+    guard doc?.id == d.id, indexOnly else { return }
+    UserDefaults.standard.set(try JSONEncoder().encode(saved), forKey: "send." + d.id)
+    sendIssue = nil
+    status = "Feedback file checked"
+  }
+  func connectFeedback(_ url: URL) async {
+    guard !busy else { return }
+    busy = true
+    defer { busy = false }
+    do { try await sendFeedback(to: url) }
+    catch {
+      self.error = "Choose your writable device feedback file in the same review folder. Your pending feedback is safe. " + error.localizedDescription
+    }
   }
 }

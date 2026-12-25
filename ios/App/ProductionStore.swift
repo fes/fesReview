@@ -413,8 +413,8 @@ final class ProductionDesk: ObservableObject {
     }
   }
   @discardableResult
-  func readIndex(_ url: URL, expected: String? = nil, stale: Bool = false) async throws -> Bool {
-    let previous = !stale && expected == doc?.id && expected != nil ? verifiedIndex : nil
+  func readIndex(_ url: URL, expected: String? = nil, stale: Bool = false, reuse: Bool = false) async throws -> Bool {
+    let previous = reuse && !stale && expected == doc?.id && expected != nil ? verifiedIndex : nil
     let cached = file("production.json")
     let result = try await Task.detached { () throws -> (DeskManifest, Data)? in
       try VideoFolder.scoped(url) {
@@ -597,7 +597,7 @@ final class ProductionDesk: ObservableObject {
         let url = try URL(
           resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil,
           bookmarkDataIsStale: &stale)
-        let changed = try await readIndex(url, expected: existing, stale: stale)
+        let changed = try await readIndex(url, expected: existing, stale: stale, reuse: quiet && canIdle)
         let idle = quiet && !changed && canIdle
         unchangedChecks = idle ? min(3, unchangedChecks + 1) : 0
         // Retain explicit provider verification on manual refresh and all retries.

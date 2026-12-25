@@ -110,7 +110,12 @@
             await sync(quiet: true)
             await sync(quiet: true)
             guard pending == 0, pollSeconds == 90 else { throw ReviewError("Receipt did not restore idle polling.") }
-            guard try await readIndex(index, expected: d.id, stale: true) else {
+            notes = []
+            await sync()
+            guard notes.count == 2, pending == 0 else {
+              throw ReviewError("Manual sync did not reconcile local events.")
+            }
+            guard try await readIndex(index, expected: d.id, stale: true, reuse: true) else {
               throw ReviewError("Stale bookmark was skipped.")
             }
           }
@@ -129,7 +134,7 @@
           }
           let key = "folder." + d.id
           UserDefaults.standard.set(Data([1]), forKey: key)
-          let conflict = try? await readIndex(source.appendingPathComponent("production.json"), expected: d.id)
+          let conflict = try? await readIndex(source.appendingPathComponent("production.json"), expected: d.id, reuse: true)
           UserDefaults.standard.removeObject(forKey: key)
           guard conflict == nil else { throw ReviewError("Cached index bypassed a conflicting folder.") }
           let local = file("production.json")

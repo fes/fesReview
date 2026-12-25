@@ -632,6 +632,30 @@ final class ProductionDesk: ObservableObject {
       if !quiet { self.error = error.localizedDescription }
     }
   }
+  // Scope decisions to this exact assignment and reviewer. Other editions can share a title.
+  func decisionStatus(_ row: DeskItem) -> String? {
+    guard let doc else { return nil }
+    if doc.archivedForm(row) { return "Previous form · See My Work" }
+    if let work = doc.work, row.kind == "story" || row.kind == "direction" || row.decisionMode != nil,
+      work.first(where: { $0.item == row.id })?.state != .action
+    { return "No decision requested" }
+    guard row.decisionMode != nil,
+      let event = notes.first(where: {
+        $0.library == doc.id && $0.author == Self.author && $0.action == "decision"
+          && $0.item == row.id && $0.revision == row.revision
+      })
+    else { return nil }
+    if FileManager.default.fileExists(atPath: file("receipt-\(event.id).json").path) {
+      return "Decision received"
+    }
+    return indexOnly ? "Decision saved · Export feedback" : "Decision saved · Awaiting receipt"
+  }
+
+  func finishDecision(_ row: DeskItem) {
+    guard row.decisionMode != nil, path.last == row.id, decisionStatus(row) != nil else { return }
+    path.removeLast()
+  }
+
   func add(
     _ row: DeskItem, action: String, text: String, anchor: [String: String], parent: String? = nil,
     attachments: [String] = []
@@ -640,8 +664,8 @@ final class ProductionDesk: ObservableObject {
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { throw ReviewError("Enter feedback for this item.") }
     // A sync can retire a form while the composer is open. Keep existing events readable.
-    if action == "decision" && doc.archivedForm(row) {
-      throw ReviewError("This form is in History. Open My Work for current requests.")
+    if action == "decision", let reason = decisionStatus(row) {
+      throw ReviewError(reason)
     }
     let e = DeskEvent(
       version: 1, library: doc.id, id: UUID().uuidString, author: Self.author, item: row.id,

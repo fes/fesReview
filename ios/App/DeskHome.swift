@@ -148,7 +148,8 @@ struct DeskHome: View {
             if tab == 0 {
               seriesRows
               if let id = UserDefaults.standard.string(forKey: "last." + doc.id),
-                let item = doc.resumable(id)
+                let item = doc.resumable(id),
+                item.decisionMode == nil || desk.decisionStatus(item) == nil
               {
                 Section("Continue reviewing") { row(item) }.listRowBackground(Color.panel)
               }
@@ -349,7 +350,12 @@ struct DeskHome: View {
         Image(systemName: item.icon).frame(width: 26)
         VStack(alignment: .leading, spacing: 4) {
           Text(item.title).font(.headline).foregroundStyle(.white)
-          if let work = desk.doc?.work?.first(where: { $0.item == item.id }) {
+          if item.decisionMode != nil, let status = desk.decisionStatus(item),
+            desk.doc?.requests[item.id]?.state == .action
+          {
+            Label(status, systemImage: "checkmark.circle").font(.caption.bold())
+              .foregroundStyle(.secondary)
+          } else if let work = desk.doc?.work?.first(where: { $0.item == item.id }) {
             Text(work.label).font(.caption.bold()).foregroundStyle(
               work.state == .action ? Color.accent : Color.white.opacity(0.75))
           } else if indexed {

@@ -36,7 +36,40 @@
       let docs = URL.documentsDirectory
       let source = docs.appendingPathComponent("Exchange")
       do {
-        if step == "index" {
+        if step == "decisions" || step == "decisionReceipt" {
+          for _ in 0..<80 where busy { try await Task.sleep(for: .milliseconds(90)) }
+          let index = docs.appendingPathComponent("decisions.json")
+          if step == "decisions" { await sync(index: index) }
+          guard let d = doc, d.id == "decisions", indexOnly,
+            let row = d.items.first(where: { $0.id == "draft" }),
+            let reference = d.items.first(where: { $0.id == "reference" }),
+            decisionStatus(reference) == "No decision requested"
+          else { throw ReviewError(error ?? "Missing reference or decision.") }
+          let approval = try DeskItem.DecisionMode.draft.submission(
+            "pass", reviewed: true, comment: "", anchor: [:])
+          if step == "decisions" {
+            await open(row)
+            finishDecision(row)
+            guard path.last == row.id, decisionStatus(row) == nil else {
+              throw ReviewError("Exited without a saved decision.")
+            }
+            try add(row, action: "decision", text: approval.text, anchor: approval.anchor)
+            finishDecision(row)
+            guard path.isEmpty, decisionStatus(row) == "Decision saved · Export feedback",
+              outgoing.count == 1
+            else { throw ReviewError("Missing local confirmation or return to list.") }
+          } else {
+            await sync(index: index)
+            guard decisionStatus(row) == "Decision received", outgoing.isEmpty else {
+              throw ReviewError(error ?? "Missing exact receipt after reopening.")
+            }
+          }
+          guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
+            (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
+            try DeskStore.events(root, d).count == 1,
+            d.assigned(notes, author: Self.author).isEmpty
+          else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }
+        } else if step == "index" {
           await sync(index: source.appendingPathComponent("production.json"))
           guard let d = doc, indexOnly,
             d.assigned(notes, author: Self.author).map(\.id) == ["words-2"],

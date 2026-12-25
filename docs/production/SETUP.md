@@ -169,6 +169,8 @@ If Files only offers individual files, use **Open production.json**. Sync reread
 
 ### Short decisions
 
+Submit once. The app returns to the list after saving your decision on this device. The request leaves My Work and its Library label shows the delivery status. In index-only mode, use **Export feedback**, then sync after the receiver processes the files. A receipt confirms delivery only. To clarify a saved decision, open it in the Library and add a note. A new assignment has its own decision.
+
 A publisher may opt an item into a short form by setting `decisionMode` to
 `draft-v1` or `stage-v1` and supplying a nonempty `questions` list. Use a fresh
 item ID and edition. These entries describe the scope of one personal review.

@@ -53,3 +53,28 @@ PY
 reply=$(python3 -B studio/review.py respond "$scratch/fixture/Exchange" "$parent" words-2 ready "Check new wording" editor)
 bridge reply --event "$reply"
 check_stage receipt
+
+# A decision and its reference can have the same title and revision.
+python3 -B - "$docs" <<'PYTEST'
+import json, pathlib, sys
+folder = pathlib.Path(sys.argv[1])
+base = dict(kind="direction", revision=1, title="Harbor", show="Story", season="", episode="E01",
+            refs=[], media=[], details="", blocks=[dict(id="line", text="The bell rang.")])
+rows = [dict(base, id=key, subject=key) for key in ("reference", "draft")]
+rows[1].update(decisionMode="draft-v1", questions=[dict(id="story", text="Story and staging")])
+work = [dict(item="reference", state="library", label="Script reference"),
+        dict(item="draft", state="action", label="Review")]
+(folder / "decisions.json").write_text(json.dumps(
+    dict(version=1, id="decisions", title="Decisions", items=rows, work=work)))
+PYTEST
+check_stage decisions
+python3 -B - "$docs" <<'PYTEST'
+import hashlib, json, pathlib, sys
+folder = pathlib.Path(sys.argv[1])
+index = folder / "decisions.json"
+doc = json.loads(index.read_bytes())
+event, = (folder.parent / "Library/Application Support/ProductionDesk/decisions").glob("event-*.json")
+doc["acknowledgments"] = {json.loads(event.read_bytes())["id"]: hashlib.sha256(event.read_bytes()).hexdigest()}
+index.write_text(json.dumps(doc))
+PYTEST
+check_stage decisionReceipt

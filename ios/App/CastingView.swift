@@ -122,6 +122,158 @@ struct CastingView: View {
     @State private var zoom: CGFloat = 1
     @GestureState private var pinch: CGFloat = 1
 
+    @State private var focus = 0
+    @State private var alternate: Int?
+    @State private var editingField: String?
+    @State private var compactProfile = false
+
+    private func characterMenu(_ index: Int, secondary: Bool = false) -> some View {
+        Menu {
+            ForEach(round.characters.indices, id: \.self) { i in
+                if !secondary || i != focus {
+                    Button {
+                        if secondary {
+                            alternate = i
+                        } else {
+                            if i == alternate { alternate = focus }
+                            focus = i
+                        }
+                    } label: {
+                        let c = round.characters[i]
+                        let status = ballot?.choices.first { $0.id == c.id }?.status
+                        Label(c.label, systemImage: i == index ? "checkmark" : status?.icon ?? "person")
+                    }
+                }
+            }
+        } label: {
+            Label(round.characters[index].label, systemImage: "chevron.down")
+                .font(.subheadline.bold()).frame(minHeight: 40)
+        }.disabled(round.characters.count == 1)
+    }
+
+    private func characterDecision(_ index: Int) -> some View {
+        let c = round.characters[index]
+        let row = ballot?.choices.first { $0.id == c.id }
+        return HStack {
+            Menu {
+                ForEach(CastingVote.allCases, id: \.self) { vote in
+                    Button {
+                        update(c.id, vote: vote)
+                    } label: {
+                        Label(vote == .retake ? "Request revision" : vote.title, systemImage: vote.icon)
+                    }
+                }
+            } label: {
+                let vote = row?.status ?? .unrated
+                Label(
+                    vote == .unrated
+                        ? "Decide" : vote == .retake ? "Revise" : vote == .select ? "Selected" : vote.title,
+                    systemImage: vote == .unrated ? "chevron.down.circle" : vote.icon)
+            }.accessibilityLabel("Decide on " + c.label)
+            Spacer()
+            Button {
+                audio.stop()
+                editingField = nil
+                reason = row?.reason ?? ""
+                editing = row
+            } label: {
+                Image(systemName: "square.and.pencil").frame(width: 38, height: 44)
+            }
+            .accessibilityLabel("Reason for " + c.label)
+        }.font(.subheadline.bold()).disabled(row == nil)
+    }
+
+    private func trait(_ key: String, _ index: Int) -> some View {
+        let c = round.characters[index]
+        let row = ballot?.choices.first { $0.id == c.id }
+        let text = row?.annotations?[key]
+        return VStack(alignment: .leading, spacing: 4) {
+            if let value = c.fields[key] {
+                Text(value).textSelection(.enabled)
+                if let text { Text(text).foregroundStyle(Color.accent).font(.callout) }
+                Button {
+                    audio.stop()
+                    editingField = key
+                    reason = text ?? ""
+                    editing = row
+                } label: {
+                    Label(text == nil ? "Annotate" : "Edit note", systemImage: "text.bubble").font(.footnote).frame(
+                        minHeight: 38)
+                }.accessibilityLabel(
+                    (text == nil ? "Annotate " : "Edit note for ") + CharacterProfile.title(key) + " on " + c.label
+                )
+                .disabled(row == nil)
+            } else {
+                Text("Unspecified").italic().foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var descriptions: some View {
+        let indices = [focus] + (alternate.map { [$0] } ?? [])
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Character").font(.headline)
+                Spacer()
+                if round.characters.count > 1 {
+                    Button(alternate == nil ? "Compare" : "Done", systemImage: "rectangle.split.2x1") {
+                        compactProfile = false
+                        alternate = alternate == nil ? (focus + 1) % round.characters.count : nil
+                    }
+                }
+                if !looks.isEmpty || !voices.isEmpty {
+                    Button {
+                        compactProfile.toggle()
+                    } label: {
+                        Image(systemName: compactProfile ? "chevron.down" : "chevron.up").frame(width: 40, height: 40)
+                    }.accessibilityLabel(compactProfile ? "Show character" : "Collapse character")
+                }
+            }.font(.subheadline.bold())
+            if compactProfile {
+                characterMenu(focus)
+            } else {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(indices, id: \.self) { index in
+                        VStack(alignment: .leading, spacing: 0) {
+                            characterMenu(index, secondary: index != focus)
+                            characterDecision(index)
+                            if let row = ballot?.choices.first(where: { $0.id == round.characters[index].id }),
+                                !row.reason.isEmpty
+                            {
+                                Text(row.reason).font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                ForEach(CharacterProfile.keys, id: \.self) { key in
+                    if indices.contains(where: { round.characters[$0].fields[key] != nil }) {
+                        Divider()
+                        Text(CharacterProfile.title(key)).font(.subheadline.bold()).foregroundStyle(.secondary)
+                        HStack(alignment: .top, spacing: 14) {
+                            ForEach(indices, id: \.self) { i in trait(key, i) }
+                        }
+                    }
+                }
+            }
+        }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var previewDescription: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            characterMenu(focus)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(CharacterProfile.keys, id: \.self) { key in
+                        if let value = round.characters[focus].fields[key] {
+                            Text(CharacterProfile.title(key)).font(.caption.bold()).foregroundStyle(.secondary)
+                            Text(value).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }.frame(maxHeight: looks.isEmpty ? .infinity : 150)
+        }
+    }
+
     private var voices: [AuditionTake] { round.voices.map { p.project.shots[$0].takes } ?? [] }
     private var looks: [AuditionTake] { round.looks.map { p.project.shots[$0].takes } ?? [] }
     private var shortlist: [Int] {
@@ -146,6 +298,7 @@ struct CastingView: View {
             }.padding(.horizontal, 6)
             ScrollView {
                 VStack(spacing: 14) {
+                    if !round.characters.isEmpty { descriptions }
                     if let group = round.looks { gallery(group) }
                     if let group = round.voices { listening(group) }
                     summary
@@ -158,6 +311,17 @@ struct CastingView: View {
                 let project = p.project
                 let saved = try await Task.detached { try CastingBallot.read(project) }.value
                 ballot = saved
+                #if REVIEW_SMOKE && targetEnvironment(simulator)
+                    if ProcessInfo.processInfo.environment["REVIEW_CHAR_COMPARE"] == "1", round.characters.count > 1 {
+                        alternate = 1
+                    }
+                #endif
+                focus =
+                    round.characters.firstIndex { c in saved.choices.contains { $0.id == c.id && $0.status == .select }
+                    } ?? 0
+                if let current = alternate, current == focus, round.characters.count > 1 {
+                    alternate = (focus + 1) % round.characters.count
+                }
                 look = looks.firstIndex { saved.choice($0)?.status == .select } ?? 0
                 audio.focus = voices.firstIndex { saved.choice($0)?.status == .select } ?? 0
             } catch { audio.error = error.localizedDescription }
@@ -171,11 +335,14 @@ struct CastingView: View {
         .sheet(item: $editing) { row in
             NavigationStack {
                 TextEditor(text: $reason).padding()
-                    .navigationTitle(row.label + " · Reason").navigationBarTitleDisplayMode(.inline)
+                    .navigationTitle(row.label + " · " + (editingField.map(CharacterProfile.title) ?? "Reason"))
+                    .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editing = nil } }
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Save") { editing = nil; update(row.id, reason: reason) }
+                            Button("Save") {
+                                if update(row.id, reason: reason, field: editingField) { editing = nil }
+                            }
                                 .disabled(reason.unicodeScalars.count > 4096)
                         }
                     }
@@ -199,14 +366,20 @@ struct CastingView: View {
         }.padding(.bottom)
     }
 
-    private func update(_ id: String, vote: CastingVote? = nil, reason: String? = nil) {
-        guard let old = ballot else { return }
+    @discardableResult
+    private func update(_ id: String, vote: CastingVote? = nil, reason: String? = nil, field: String? = nil) -> Bool {
+        guard let old = ballot else { return false }
         var next = old
-        next.update(id, vote: vote, reason: reason)
+        if let field {
+            next.annotate(id, field: field, text: reason ?? "")
+        } else {
+            next.update(id, vote: vote, reason: reason)
+        }
         do {
             try next.save(p.project, replacing: old)
             ballot = next
-        } catch { audio.error = error.localizedDescription }
+            return true
+        } catch { audio.error = error.localizedDescription; return false }
     }
 
     private func badge(_ take: AuditionTake) -> some View {
@@ -239,6 +412,7 @@ struct CastingView: View {
                 Button {
                     audio.stop()
                     reason = row?.reason ?? ""
+                    editingField = nil
                     editing = row
                 } label: { Label("Reason", systemImage: "pencil").frame(minHeight: 40) }.disabled(row == nil)
                 Button {
@@ -269,7 +443,9 @@ struct CastingView: View {
                     zoom = 1
                     enlarged = true
                 } label: {
-                    Label(voices.isEmpty ? "Enlarge" : "Try together", systemImage: "arrow.up.left.and.arrow.down.right")
+                    Label(
+                        voices.isEmpty && round.characters.isEmpty ? "Enlarge" : "Try together",
+                        systemImage: "arrow.up.left.and.arrow.down.right")
                 }.font(.subheadline.bold())
             }
             poses
@@ -329,6 +505,11 @@ struct CastingView: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text(voices[audio.focus].label).font(.headline)
+                if looks.isEmpty && !round.characters.isEmpty {
+                    Button("Try together") {
+                        audio.stop(); enlarged = true
+                    }.font(.subheadline.bold())
+                }
                 Spacer()
                 cuePicker
                 Button { audio.loop.toggle() } label: {
@@ -363,11 +544,16 @@ struct CastingView: View {
     private var preview: some View {
         VStack(spacing: 12) {
             HStack {
-                Text(looks[look].label + (voices.isEmpty ? "" : " + " + voices[audio.focus].label)).font(.headline)
+                Text(
+                    ([looks.isEmpty ? nil : looks[look].label, voices.isEmpty ? nil : voices[audio.focus].label])
+                        .compactMap { $0 }.joined(separator: " + ")
+                ).font(.headline)
                 Spacer()
                 Button("Done") { enlarged = false }
             }
-            poses
+            if !round.characters.isEmpty { previewDescription }
+            if !looks.isEmpty {
+                poses
             GeometryReader { g in
                 let factor = min(5, max(1, zoom * pinch))
                 ScrollView([.horizontal, .vertical]) {
@@ -385,6 +571,7 @@ struct CastingView: View {
                             .tint(look == i ? Color.accent : .secondary)
                     }
                 }
+            }
             }
             if !voices.isEmpty {
                 HStack {

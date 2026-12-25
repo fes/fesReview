@@ -137,6 +137,11 @@ extension EditTimeline {
             for row in ballot.choices {
                 let status = row.status == .unrated ? "Undecided" : row.status.title
                 lines.append("- \(row.label) · \(status)" + (row.reason.isEmpty ? "" : " — " + row.reason))
+                for field in CharacterProfile.keys {
+                    if let text = row.annotations?[field] {
+                        lines.append("  - " + CharacterProfile.title(field) + " — " + text)
+                    }
+                }
             }
             lines.append("")
         }

@@ -62,7 +62,7 @@ Set all three paths outside the checkout. Keep the specification, credentials an
 | `story`, `direction` | Ordered `blocks` of `id` and `text`, optional `questions` in the same shape. Use only text and neutral prompts for blind reading. Directorial context goes in a different packet. |
 | `asset`, `catalog` | Named PNG or JPEG views for character poses, props and collections. Add searchable labels and references. Inspect at scale, compare and mark up. |
 | `model`, `simulation` | One USDZ or GLB. GLB preview supports uncompressed triangle geometry and transforms with simplified materials. Supply a separate rendered view for appearance or unsupported features. A simulation can instead be a prepared MOV or MP4. Keep editable sources private. |
-| `audio`, `casting` | One or two WAV or M4A files, or a single prepared casting ZIP for a ballot. Verify choices with a full listen. |
+| `audio`, `casting` | One or two WAV or M4A files, or a single prepared casting ZIP. Character-only ballots need no media inside the ZIP. [Compare descriptions and return notes](../../ios/README.md#compare-written-characters). Listen to the full recordings when voting on voices. |
 | `scene`, `cut` | MOV or MP4 views or one self-contained timeline ZIP. Finish the embedded review to return the feedback package. Keep originals available. |
 | `projection` | Two prealigned movies, background and hologram. Check isolated layers, timing, blend and loop transition, then verify the actual display, surface, alignment, brightness and audio on site. |
 

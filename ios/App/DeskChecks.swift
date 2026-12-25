@@ -79,6 +79,9 @@
             let words = d.items.first(where: { $0.id == "words-1" }),
             let png = UIImage(contentsOfFile: file(image.media[0].file).path)
           else { throw ReviewError("Incomplete fixture.") }
+          guard let reading = d.items.first(where: { $0.id == "words-2" }),
+            reading.readingCopy == "The harbor bell rang.\n\nWe turned around."
+          else { throw ReviewError("Reading copy differs from the current script.") }
           let scene = DeskModel()
           scene.load(file(shape.media[0].file))
           guard scene.layers.count == 1 else { throw ReviewError(scene.message ?? "Missing mesh.") }

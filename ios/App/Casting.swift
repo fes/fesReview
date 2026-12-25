@@ -1,17 +1,50 @@
 import AVFoundation
 import Foundation
+import CryptoKit
+
+struct CharacterProfile: Codable, Equatable, Identifiable {
+    let id: String
+    let label: String
+    let fields: [String: String]
+    static let keys = [
+        "personality", "motivation", "backstory", "relationships", "mannerisms", "speech", "purpose", "arc",
+        "continuity",
+    ]
+    static func title(_ key: String) -> String {
+        switch key {
+        case "speech": return "Speech and vocabulary"
+        case "purpose": return "Story role"
+        case "arc": return "Character arc"
+        default: return key.capitalized
+        }
+    }
+    var valid: Bool {
+        guard !fields.isEmpty,
+            fields.allSatisfy({ key, value in
+                Self.keys.contains(key) && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !value.contains("\0") && value.unicodeScalars.count <= 4096
+            })
+        else { return false }
+        let bytes = Self.keys.map { fields[$0] ?? "" }.joined(separator: "\0").utf8
+        return SHA256.hash(data: Data(bytes)).map { String(format: "%02x", $0) }.joined() == id
+    }
+}
 
 struct CastingRound {
     struct Cue: Codable { let id: String; let text: String }
     struct Header: Decodable {
         let version: Int
         let role: String
+        let characters: [CharacterProfile]?
+        let characterShotID: String?
         let voiceShotID: String?
         let lookShotID: String?
         let cues: [Cue]
         let poses: [String]
     }
     let role: String
+    let characters: [CharacterProfile]
+    let characterShotID: String?
     let voices: Int?
     let looks: Int?
     let cues: [Cue]
@@ -51,7 +84,7 @@ struct CastingRound {
         let bad = ReviewError("Casting groups or cue times are inconsistent. Reopen the original casting package.")
         let clips = project.shots
         let ids = clips.flatMap { $0.takes.map(\.id) }
-        guard !clips.isEmpty, Set(ids).count == ids.count else { throw bad }
+        guard Set(ids).count == ids.count else { throw bad }
         var voice: Int?, look: Int?
         for (i, clip) in clips.enumerated() {
             guard clip.takes.count >= 2 else { throw bad }
@@ -62,12 +95,14 @@ struct CastingRound {
             }
         }
         var role = project.name, cues = [Cue](), poses = [String]()
-        let duration = Double(clips[voice ?? 0].frames) / project.rate
+        var characters = [CharacterProfile]()
+        var characterShotID: String?
+        let duration = clips.isEmpty ? 0 : Double(clips[voice ?? 0].frames) / project.rate
         var starts = [[Double]]()
         if let raw = project.raw.info["casting"] {
             guard let object = raw as? OTObject,
                 let header = try? JSONDecoder().decode(Header.self, from: JSONSerialization.data(withJSONObject: object)),
-                header.version == 1, !header.role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                [1, 2].contains(header.version), !header.role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                 header.cues.isEmpty == (voice == nil),
                 header.cues.allSatisfy({ !$0.id.isEmpty && !$0.text.isEmpty }),
                 header.poses.allSatisfy({ !$0.isEmpty }),
@@ -75,6 +110,20 @@ struct CastingRound {
                 header.poses.isEmpty || (look != nil && header.poses.count == 2),
                 Set(header.cues.map(\.id)).count == header.cues.count
             else { throw bad }
+            if header.version == 2 {
+                guard let group = header.characterShotID, UUID(uuidString: group) != nil,
+                    !clips.contains(where: { $0.id == group }),
+                    let values = header.characters, (1...16).contains(values.count),
+                    values.enumerated().allSatisfy({ i, c in
+                        c.valid && c.label == String(format: "Character %02d", i + 1)
+                    }),
+                    Set(values.map(\.id) + ids).count == values.count + ids.count
+                else { throw bad }
+                characters = values
+                characterShotID = group
+            } else if header.characters != nil || header.characterShotID != nil || clips.isEmpty {
+                throw bad
+            }
             for (i, clip) in clips.enumerated() {
                 for (n, take) in clip.takes.enumerated() {
                     let spoken = i == voice
@@ -106,7 +155,9 @@ struct CastingRound {
                 guard starts.isEmpty || starts.count == takes.count else { throw bad }
             }
         }
-        return Self(role: role, voices: voice, looks: look, cues: cues, poses: poses, starts: starts, duration: duration)
+        return Self(
+            role: role, characters: characters, characterShotID: characterShotID, voices: voice, looks: look,
+            cues: cues, poses: poses, starts: starts, duration: duration)
     }
 }
 
@@ -139,6 +190,7 @@ struct CastingBallot: Codable, Equatable {
         let label: String
         var status: CastingVote = .unrated
         var reason = ""
+        var annotations: [String: String]?
         var id: String { take_id }
     }
     var version = 1
@@ -150,6 +202,17 @@ struct CastingBallot: Codable, Equatable {
         choices = project.shots.flatMap { shot in
             shot.takes.map { Choice(shot_id: shot.id, take_id: $0.id, label: $0.label) }
         }
+        if let round = project.casting, let group = round.characterShotID {
+            version = 2
+            choices += round.characters.map { Choice(shot_id: group, take_id: $0.id, label: $0.label) }
+        }
+    }
+    mutating func annotate(_ id: String, field: String, text: String) {
+        guard let index = choices.firstIndex(where: { $0.id == id }) else { return }
+        var notes = choices[index].annotations ?? [:]
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        notes[field] = value.isEmpty ? nil : value
+        choices[index].annotations = notes.isEmpty ? nil : notes
     }
     func choice(_ take: AuditionTake) -> Choice? { choices.first { $0.id == take.id } }
 
@@ -170,13 +233,22 @@ struct CastingBallot: Codable, Equatable {
         let relative = project.notesDirectory + "/Casting.json"
         guard FileManager.default.fileExists(atPath: project.directory.appendingPathComponent(relative).path) else { return blank }
         let file = try ProjectMedia.resolve(relative, in: project.directory)
-        return try coordinatedRead(file) { try decode($0, blank) }
+        return try coordinatedRead(file) { try decode($0, blank, project.casting) }
     }
-    private static func decode(_ file: URL, _ blank: Self) throws -> Self {
+    private static func decode(_ file: URL, _ blank: Self, _ round: CastingRound?) throws -> Self {
         let invalid = ReviewError("The saved ballot does not match this casting round. Your existing votes were preserved.")
         guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 8_000_000,
             let value = try? JSONDecoder().decode(Self.self, from: Data(contentsOf: file)),
-            value.version == 1, value.project_id == blank.project_id, value.choices.count == blank.choices.count,
+            value.version == blank.version,
+            value.choices.allSatisfy({ row in
+                guard let notes = row.annotations else { return true }
+                guard let character = round?.characters.first(where: { $0.id == row.id }) else { return false }
+                return notes.allSatisfy { key, text in
+                    character.fields[key] != nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        && text.unicodeScalars.count <= 4096
+                }
+            }),
+            value.project_id == blank.project_id, value.choices.count == blank.choices.count,
             Set(value.choices.map(\.id)).count == value.choices.count,
             value.choices.allSatisfy({ row in row.reason.unicodeScalars.count <= 4096 && blank.choices.contains { $0.id == row.id && $0.shot_id == row.shot_id && $0.label == row.label } }),
             Dictionary(grouping: value.choices.filter { $0.status == .select }, by: \.shot_id).values.allSatisfy({ $0.count == 1 })
@@ -194,7 +266,7 @@ struct CastingBallot: Codable, Equatable {
             result = Result {
                 let blank = Self(project)
                 let old = FileManager.default.fileExists(atPath: target.path)
-                    ? try Self.decode(Review.regularFile(target), blank) : blank
+                    ? try Self.decode(Review.regularFile(target), blank, project.casting) : blank
                 guard old == previous else { throw ReviewError("The ballot changed elsewhere. Reopen the project before voting.") }
                 try data.write(to: target, options: .atomic)
             }

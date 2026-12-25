@@ -88,13 +88,33 @@
             await sync(quiet: true)
             guard pollSeconds == 90, status == "Up to date · Auto-Send"
             else { throw ReviewError("Paired feedback did not become idle.") }
+            try add(reference, action: "note", text: "Follow up", anchor: [:])
+            // Let the immediate save finish, then retry the same paired, unacknowledged event.
+            for _ in 0..<100 {
+              try await Task.sleep(for: .milliseconds(50))
+              if !busy && status == "Feedback file checked" { break }
+            }
+            status = "Retry"
+            await sync(quiet: true)
+            guard pending == 1, pollSeconds == 45, status == "Feedback file checked",
+              sendIssue == nil, let note = notes.first(where: { $0.action == "note" })
+            else { throw ReviewError("Paired retry skipped an outstanding note.") }
+            let event = try Data(contentsOf: file("event-\(note.id).json"))
+            let acknowledged = DeskManifest(work: paired.work,
+              acknowledgments: (paired.acknowledgments ?? [:]).merging([note.id: DeskStore.hash(event)]) { _, new in new },
+              version: paired.version, id: paired.id, title: paired.title, items: paired.items,
+              processingDevices: paired.processingDevices)
+            try JSONEncoder().encode(acknowledged).write(to: index)
+            await sync(quiet: true)
+            await sync(quiet: true)
+            guard pending == 0, pollSeconds == 90 else { throw ReviewError("Receipt did not restore idle polling.") }
             guard try await readIndex(index, expected: d.id, stale: true) else {
               throw ReviewError("Stale bookmark was skipped.")
             }
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
-            try DeskStore.events(root, d).count == 1,
+            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 2),
             d.assigned(notes, author: Self.author).isEmpty
           else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }
         } else if step == "index" {

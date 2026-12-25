@@ -167,6 +167,8 @@ class ReviewTest(unittest.TestCase):
             anchor.pop("note", None)
             with self.assertRaises(ValueError):
                 r.event_check(event, doc)
+            with self.assertRaises(ValueError):
+                r.event_check(dict(event, text="  ", anchor=dict(anchor, note="  ")), doc)
             anchor.update(note=event["text"], block="A", quote="A door opens.")
             r.event_check(event, doc)
         for bad in (

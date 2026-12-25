@@ -122,6 +122,12 @@
             guard autoLink?.pairing?.code == peer, pending == 0 else {
               throw ReviewError("Pairing failed or created a review event.")
             }
+            guard let request = autoLink?.pairing, pairingPending,
+              pollSeconds == 45 else { throw ReviewError("Lost active pairing request.") }
+            held.pairingResults = [request.id: "unknown"]
+            guard request.pending(in: held) else { throw ReviewError("Unknown pairing result.") }
+            held.pairingResults = [request.id: "paired"]
+            guard !request.pending(in: held) else { throw ReviewError("Pairing still pending.") }
             status = "Waiting for save"
             try prioritize(reference, key: priority)
             guard (try? prioritize(reference, key: priority)) == nil,
@@ -142,7 +148,7 @@
             let event = try Data(contentsOf: file("event-\(note.id).json"))
             let acknowledged = DeskManifest(work: held.work,
               acknowledgments: (paired.acknowledgments ?? [:]).merging([note.id: DeskStore.hash(event)]) { _, new in new },
-              processingDevices: paired.processingDevices, version: paired.version,
+              processingDevices: paired.processingDevices, pairingResults: held.pairingResults, version: paired.version,
               id: paired.id, title: paired.title, items: paired.items)
             try JSONEncoder().encode(acknowledged).write(to: index)
             await sync(quiet: true)

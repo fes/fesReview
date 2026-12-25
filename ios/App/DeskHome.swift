@@ -366,7 +366,7 @@ struct DeskHome: View {
               Button("Review pairing") {
                 confirmingLibrary = doc.id
                 confirmation = FeedbackLink.Pairing.normalize(pairingCode)
-              }.disabled(FeedbackLink.Pairing.normalize(pairingCode) == nil ||
+              }.disabled(desk.pairingPending || FeedbackLink.Pairing.normalize(pairingCode) == nil ||
                 FeedbackLink.Pairing.normalize(pairingCode) == link.code)
               if let attempt = link.pairing {
                 Text(pairingMessage(attempt, doc)).font(.footnote)

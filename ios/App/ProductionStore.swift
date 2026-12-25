@@ -399,7 +399,7 @@ final class ProductionDesk: ObservableObject {
   private var verifiedIndex: Data?
   private var unchangedChecks = 0
   private var canIdle: Bool {
-    guard indexOnly, pending == 0, sendIssue == nil else { return false }
+    guard indexOnly, pending == 0, sendIssue == nil, !pairingPending else { return false }
     guard let link = autoLink else { return true }
     return doc?.processingDevices?.contains(link.identifier) == true
   }
@@ -778,6 +778,10 @@ struct FeedbackLink: Codable {
   struct Pairing: Codable {
     let id, code: String
     let created: TimeInterval
+    func pending(in doc: DeskManifest) -> Bool {
+      let result = doc.pairingResults?[id]
+      return Date().timeIntervalSince1970 - created < 600 && result != "paired" && result != "declined"
+    }
     static func normalize(_ raw: String) -> String? {
       let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       guard value.utf8.count == 20, value.utf8.allSatisfy({
@@ -827,7 +831,7 @@ struct FeedbackLink: Codable {
                        relativeTo: nil, bookmarkDataIsStale: &stale)
     } else { throw ReviewError("Choose your device’s feedback file.") }
     let pairing = link?.pairing.flatMap {
-      Date().timeIntervalSince1970 - $0.created < 600 && doc.pairingResults?[$0.id] == nil ? $0 : nil
+      $0.pending(in: doc) ? $0 : nil
     }
     let signing = try key(doc.id)
     let publicKey = signing.publicKey.derRepresentation
@@ -929,6 +933,10 @@ extension ProductionDesk {
     guard paired, let link = autoLink else { return false }
     return doc?.pairingAdmins?.contains(link.identifier) == true
   }
+  var pairingPending: Bool {
+    guard let doc else { return false }
+    return autoLink?.pairing?.pending(in: doc) == true
+  }
   var syncSummary: String {
     if sendIssue != nil { return "Auto-Send paused · Retry" }
     if status.hasPrefix("Offline") { return status }
@@ -938,7 +946,7 @@ extension ProductionDesk {
     return paired ? "Auto-Send · Paired" : "Auto-Send · Pair device"
   }
   func requestPairing(_ raw: String, library: String) async {
-    guard !busy, canPair, doc?.id == library, let link = autoLink,
+    guard !busy, canPair, !pairingPending, doc?.id == library, let link = autoLink,
       let code = FeedbackLink.Pairing.normalize(raw), code != link.code
     else { error = "Check the library and the other device’s pairing ID."; return }
     busy = true

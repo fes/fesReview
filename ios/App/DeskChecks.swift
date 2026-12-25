@@ -104,8 +104,8 @@
             let event = try Data(contentsOf: file("event-\(note.id).json"))
             let acknowledged = DeskManifest(work: paired.work,
               acknowledgments: (paired.acknowledgments ?? [:]).merging([note.id: DeskStore.hash(event)]) { _, new in new },
-              version: paired.version, id: paired.id, title: paired.title, items: paired.items,
-              processingDevices: paired.processingDevices)
+              processingDevices: paired.processingDevices, version: paired.version,
+              id: paired.id, title: paired.title, items: paired.items)
             try JSONEncoder().encode(acknowledged).write(to: index)
             await sync(quiet: true)
             await sync(quiet: true)

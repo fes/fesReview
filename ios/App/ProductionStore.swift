@@ -108,6 +108,9 @@ struct DeskManifest: Codable {
   let work: [DeskRequest]?
   let acknowledgments: [String: String]?
   var processingDevices: [String]? = nil
+  var followUps: [String: String]? = nil
+  var pairingAdmins: [String]? = nil
+  var pairingResults: [String: String]? = nil
   var requests: [String: DeskRequest] {
     Dictionary(uniqueKeysWithValues: (work ?? []).map { ($0.item, $0) })
   }
@@ -218,6 +221,12 @@ struct DeskStore {
           seen.contains($0.item) && $0.label.count <= 320
             && ($0.state == .history || current.contains($0.item))
         })
+      else { throw bad }
+    }
+    let requests = doc.requests
+    for (item, key) in doc.followUps ?? [:] {
+      guard requests[item]?.state == .waiting, key.count == 64,
+        key.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
       else { throw bad }
     }
     return doc
@@ -462,6 +471,7 @@ final class ProductionDesk: ObservableObject {
     }.value
     guard let (current, bytes) = result else { return false }
     if expected == nil { path = [] }
+    if doc?.id != current.id { sendIssue = nil }
     doc = current
     UserDefaults.standard.set(current.id, forKey: "desk.library")
     notes = try DeskStore.events(root, current)
@@ -555,6 +565,7 @@ final class ProductionDesk: ObservableObject {
       unchangedChecks = 0
       path = []
       doc = d
+      sendIssue = nil
       notes = feedback
       UserDefaults.standard.set(id, forKey: "desk.library")
       status = "On this device"
@@ -586,6 +597,9 @@ final class ProductionDesk: ObservableObject {
       let existing = doc?.id
       if !quiet || index != nil || folder != nil || drive != nil { unchangedChecks = 0 }
       if let index {
+        guard !index.lastPathComponent.hasSuffix("-feedback.json") else {
+          throw ReviewError("Choose production.json. Device feedback files are selected in Auto-Send.")
+        }
         try await readIndex(index)
         try await sendFeedback()
         return
@@ -653,6 +667,9 @@ final class ProductionDesk: ObservableObject {
           guard DeskCredential.read(id) == nil else {
             throw ReviewError("This library already uses Drive.")
           }
+          if folder != nil, UserDefaults.standard.data(forKey: "index." + id) != nil {
+            throw ReviewError("This library already uses a file. Keep Auto-Send or disconnect before switching to folder access.")
+          }
           if folder != nil, let old = UserDefaults.standard.data(forKey: "folder." + id) {
             var stale = false
             let known = try URL(
@@ -682,8 +699,8 @@ final class ProductionDesk: ObservableObject {
       status = "Folder checked"
     } catch {
       unchangedChecks = 0
-      if autoLink != nil { sendIssue = "Auto-Send paused · Retry Sync or export feedback" }
-      status = "Offline · retry sync"
+      if autoLink != nil && index == nil && folder == nil && drive == nil { sendIssue = "Auto-Send paused · Retry Sync or export feedback" }
+      if index == nil && folder == nil && drive == nil { status = "Offline · retry sync" }
       if !quiet { self.error = error.localizedDescription }
     }
   }
@@ -758,6 +775,18 @@ struct FeedbackLink: Codable {
   let bookmark: Data
   let slot, code: String
   var identifier: String { DeskStore.hash(Data((slot + code).utf8)) }
+  struct Pairing: Codable {
+    let id, code: String
+    let created: TimeInterval
+    static func normalize(_ raw: String) -> String? {
+      let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard value.utf8.count == 20, value.utf8.allSatisfy({
+        (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+      }) else { return nil }
+      return value.uppercased()
+    }
+  }
+  var pairing: Pairing? = nil
   private struct Envelope: Codable {
     let format, library, slot: String
     var key, body, signature: Data?
@@ -766,6 +795,7 @@ struct FeedbackLink: Codable {
     let format, library, slot, author: String
     let events: [Data]
     let attachments: [String: Data]
+    let pairing: Pairing?
   }
 
   static func key(_ id: String) throws -> P256.Signing.PrivateKey {
@@ -796,6 +826,9 @@ struct FeedbackLink: Codable {
       target = try URL(resolvingBookmarkData: link.bookmark, options: .withoutUI,
                        relativeTo: nil, bookmarkDataIsStale: &stale)
     } else { throw ReviewError("Choose your device’s feedback file.") }
+    let pairing = link?.pairing.flatMap {
+      Date().timeIntervalSince1970 - $0.created < 600 && doc.pairingResults?[$0.id] == nil ? $0 : nil
+    }
     let signing = try key(doc.id)
     let publicKey = signing.publicKey.derRepresentation
     let code = String(DeskStore.hash(publicKey).prefix(20)).uppercased()
@@ -841,7 +874,7 @@ struct FeedbackLink: Codable {
             packet.key == nil || packet.key == publicKey
           else { throw ReviewError("Wrong library or device. Choose a separate feedback file.") }
           let batch = Batch(format: packet.format, library: doc.id, slot: packet.slot,
-                            author: author, events: events, attachments: attachments)
+                            author: author, events: events, attachments: attachments, pairing: pairing)
           let encoder = JSONEncoder()
           encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
           let data = try encoder.encode(batch)
@@ -865,7 +898,7 @@ struct FeedbackLink: Codable {
           var refreshed = target
           refreshed.removeAllCachedResourceValues()
           return FeedbackLink(bookmark: try refreshed.bookmarkData(options: .minimalBookmark,
-            includingResourceValuesForKeys: nil, relativeTo: nil), slot: packet.slot, code: code)
+            includingResourceValuesForKeys: nil, relativeTo: nil), slot: packet.slot, code: code, pairing: link?.pairing)
         }
       }
       if let failure { throw failure }
@@ -888,9 +921,48 @@ extension ProductionDesk {
     sendIssue = nil
     status = "Manual export"
   }
-  func sendFeedback(to selected: URL? = nil) async throws {
+  var paired: Bool {
+    guard let link = autoLink else { return false }
+    return doc?.processingDevices?.contains(link.identifier) == true
+  }
+  var canPair: Bool {
+    guard paired, let link = autoLink else { return false }
+    return doc?.pairingAdmins?.contains(link.identifier) == true
+  }
+  var syncSummary: String {
+    if sendIssue != nil { return "Auto-Send paused · Retry" }
+    if status.hasPrefix("Offline") { return status }
+    if pending > 0 { return indexOnly && autoLink == nil ? "\(pending) to export" : "\(pending) awaiting receipt" }
+    if !indexOnly { return status }
+    if autoLink == nil { return "Read only · Enable Auto-Send" }
+    return paired ? "Auto-Send · Paired" : "Auto-Send · Pair device"
+  }
+  func requestPairing(_ raw: String, library: String) async {
+    guard !busy, canPair, doc?.id == library, let link = autoLink,
+      let code = FeedbackLink.Pairing.normalize(raw), code != link.code
+    else { error = "Check the library and the other device’s pairing ID."; return }
+    busy = true
+    defer { busy = false }
+    do {
+      try await sendFeedback(pairing: .init(id: UUID().uuidString, code: code, created: Date().timeIntervalSince1970))
+    } catch { self.error = error.localizedDescription }
+  }
+  func hasFollowUp(_ row: DeskItem, key: String) -> Bool {
+    notes.contains { $0.item == row.id && $0.revision == row.revision &&
+      $0.author == Self.author && $0.action == "note" && $0.anchor["priorityV1"] == key }
+  }
+  func prioritize(_ row: DeskItem, key: String) throws {
+    guard paired, doc?.requests[row.id]?.state == .waiting, doc?.followUps?[row.id] == key,
+      !hasFollowUp(row, key: key) else { throw ReviewError("Sync to check this request.") }
+    try add(row, action: "note", text: "Prioritize this production blocker", anchor: ["priorityV1": key])
+  }
+  func sendFeedback(to selected: URL? = nil, pairing: FeedbackLink.Pairing? = nil) async throws {
     guard indexOnly, let d = doc else { return }
-    let link = autoLink
+    let link = autoLink.map { current in
+      var updated = current
+      if let pairing { updated.pairing = pairing }
+      return updated
+    }
     guard selected != nil || link != nil else { return }
     let dir = root, author = Self.author
     let saved = try await Task.detached {

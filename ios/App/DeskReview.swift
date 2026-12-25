@@ -101,7 +101,20 @@ struct DeskReview: View {
             VStack(alignment: .leading, spacing: 6) {
               Label("Waiting on production", systemImage: "hourglass").font(.subheadline.bold())
               Text(request.label).font(.body)
-              Text("No approval is due. Use Note to send guidance.").font(.caption).foregroundStyle(.secondary)
+              if let key = desk.doc?.followUps?[item.id] {
+                if desk.hasFollowUp(item, key: key) {
+                  Label("Priority request saved · Sync for updates", systemImage: "clock")
+                } else if desk.paired {
+                  Button("Prioritize follow-up", systemImage: "flag") {
+                    do { try desk.prioritize(item, key: key) }
+                    catch { self.error = error.localizedDescription }
+                  }.buttonStyle(.bordered)
+                  Text("Moves this issue up the production queue. All review requirements stay in place.")
+                    .font(.caption).foregroundStyle(.secondary)
+                } else {
+                  Text("Pair this device in Connection to prioritize this issue.").font(.caption)
+                }
+              }
             }.frame(maxWidth: .infinity, alignment: .leading).padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
           }
           if item.kind != "story" { accessPanel }

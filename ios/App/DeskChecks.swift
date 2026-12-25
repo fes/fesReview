@@ -4,6 +4,9 @@
 
   extension ProductionDesk {
     private func checkArchivedForms(_ sample: DeskManifest) throws {
+      guard FeedbackLink.Pairing.normalize("  0123456789abcdef1234 ") == "0123456789ABCDEF1234",
+        FeedbackLink.Pairing.normalize("untrusted") == nil
+      else { throw ReviewError("Invalid pairing ID normalization.") }
       let current = sample.items[0]
       let old = DeskItem(
         id: "old", subject: "old", title: current.title, kind: current.kind,
@@ -100,13 +103,30 @@
             _ = try await changeState(.action)
             await open(reference)
             guard decisionStatus(reference) == nil else { throw ReviewError("Expected active item.") }
-            let held = try await changeState(.waiting)
+            var held = try await changeState(.waiting)
+            let priority = String(repeating: "b", count: 64)
+            held.followUps = [reference.id: priority]
+            held.pairingAdmins = [link.identifier]
+            try JSONEncoder().encode(held).write(to: index)
+            await sync(quiet: true)
+            guard paired.processingDevices?.contains(link.identifier) == true, canPair,
+              syncSummary == "Auto-Send · Paired",
+              (try? prioritize(reference, key: "old")) == nil
+            else { throw ReviewError("Stale follow-up or missing pairing.") }
             guard decisionStatus(reference) == "Waiting on production",
               (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
               try DeskStore.events(root, d).count == 1
             else { throw ReviewError("Held item accepted an obsolete decision.") }
+            let peer = String(repeating: "A", count: 20)
+            await requestPairing(peer, library: d.id)
+            guard autoLink?.pairing?.code == peer, pending == 0 else {
+              throw ReviewError("Pairing failed or created a review event.")
+            }
             status = "Waiting for save"
-            try add(reference, action: "note", text: "Follow up", anchor: [:])
+            try prioritize(reference, key: priority)
+            guard (try? prioritize(reference, key: priority)) == nil,
+              hasFollowUp(reference, key: priority)
+            else { throw ReviewError("Follow-up duplicated.") }
             // Let the immediate save finish, then retry the same paired, unacknowledged event.
             for _ in 0..<100 {
               try await Task.sleep(for: .milliseconds(50))

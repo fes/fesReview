@@ -6,6 +6,10 @@ struct DeskHome: View {
   @ObservedObject var desk: ProductionDesk
   @Environment(\.dismiss) private var dismiss
   @State private var picking = false
+  @State private var connection = false
+  @State private var pairingCode = ""
+  @State private var confirmation: String?
+  @State private var confirmingLibrary = ""
   @State private var openingIndex = false
   @State private var choosingFeedback = false
   @State private var explainFeedback = false
@@ -122,41 +126,19 @@ struct DeskHome: View {
     NavigationStack(path: $desk.path) {
       VStack(spacing: 6) {
         if let doc = desk.doc {
-          HStack {
-            Text(desk.pending > 0 ? "\(desk.pending) awaiting receipt" : desk.status)
-              .font(.caption).foregroundStyle(desk.pending > 0 ? Color.orange : .secondary)
-            Spacer()
-            if desk.busy {
-              ProgressView()
-            } else {
-              Button("Sync", systemImage: "arrow.triangle.2.circlepath") {
-                Task { await desk.sync() }
-              }.font(.subheadline.bold())
-            }
-          }.padding(.horizontal)
-          if desk.indexOnly {
-            HStack {
-              if let link = desk.autoLink {
-                VStack(alignment: .leading) {
-                  Text(desk.sendIssue ?? "Auto-Send on · Files").font(.caption.bold())
-                  if doc.processingDevices?.contains(link.identifier) == true {
-                    Text("Paired for workflows").font(.caption)
-                  } else {
-                    Text("Pair workflows · " + link.code).font(.caption.monospaced()).textSelection(.enabled)
-                  }
-                }
-              } else {
-                VStack(alignment: .leading, spacing: 4) {
-                  Text("Manual export · Sync only reads").font(.caption.bold()).foregroundStyle(.orange)
-                  Button("Enable Auto-Send") { explainFeedback = true }.disabled(desk.busy)
-                }
-              }
-              Spacer()
-              if desk.pending > 0 {
-                Button("Export feedback") { exporting = true }.disabled(desk.busy)
-              }
-            }.padding(.horizontal)
-          }
+          HStack(spacing: 8) {
+            Button { connection = true } label: {
+              Label(desk.syncSummary, systemImage: desk.paired ? "checkmark.shield" : "link")
+                .font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(desk.pending > 0 || desk.sendIssue != nil ||
+                  (desk.indexOnly && !desk.paired) ? Color.orange : Color.secondary)
+            }.accessibilityHint("Show connection and pairing settings")
+            Spacer(minLength: 0)
+            Button { Task { await desk.sync() } } label: {
+              if desk.busy { ProgressView().controlSize(.small) }
+              else { Label("Sync", systemImage: "arrow.triangle.2.circlepath").fixedSize() }
+            }.font(.subheadline.bold()).disabled(desk.busy)
+          }.frame(minHeight: 32).padding(.horizontal)
           Picker("Section", selection: $tab) {
             Text("My Work").tag(0)
             Text("Library").tag(1)
@@ -216,19 +198,11 @@ struct DeskHome: View {
           Spacer()
           Image(systemName: "rectangle.stack").font(.system(size: 54)).foregroundStyle(Color.accent)
           Text("Your production library").font(.title2.bold()).padding(.top)
-          Text(
-            "Connect a private review folder containing production.json. Opened items stay available offline."
-          )
-          .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 320)
-          .padding()
-          Button("Connect folder", systemImage: "folder") { picking = true }.buttonStyle(
-            .borderedProminent
-          ).foregroundStyle(Color.ink)
-          Button("Open production.json", systemImage: "doc") { openingIndex = true }
-          Text(
-            "If your provider only allows files, open the index to read scripts and see assignments. Export feedback to the same folder."
-          ).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(
-            .horizontal)
+          Text("Choose production.json in Files. Then enable Auto-Send with this device’s feedback file.")
+            .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 310).padding()
+          Button("Open library", systemImage: "doc") { openingIndex = true }
+            .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+          Button("Other connections") { connection = true }
           if desk.busy { ProgressView() }
           Spacer()
         }
@@ -238,36 +212,28 @@ struct DeskHome: View {
           ToolbarItem(placement: .cancellationAction) { Button("Files") { dismiss() } }
           ToolbarItem(placement: .primaryAction) {
             Menu {
-              ForEach(desk.libraries, id: \.id) { d in
-                Button(d.title) {
-                  desk.select(d.id)
-                  Task { await desk.sync(quiet: true) }
-                }
-              }
-              if (Bundle.main.object(forInfoDictionaryKey: "ReviewDriveClient") as? String)?.isEmpty
-                == false
-              {
-                Button("Connect Google Drive", systemImage: "icloud") { drive = true }
-              }
-              if desk.indexOnly {
-                Button(desk.autoLink == nil ? "Enable Auto-Send" : "Reconnect Auto-Send") {
-                  explainFeedback = true
-                }
-                if desk.autoLink != nil { Button("Stop Auto-Send") { desk.stopSending() } }
-              }
-              Button("Connect folder", systemImage: "folder.badge.plus") { picking = true }
-              Button("Open production.json", systemImage: "doc") { openingIndex = true }
+              Button("Open library", systemImage: "doc") { openingIndex = true }
+              Button("Connection", systemImage: "gearshape") { connection = true }
               if desk.pending > 0 {
                 Button("Export feedback", systemImage: "square.and.arrow.up") { exporting = true }
               }
-              if desk.doc != nil {
-                Button("Disconnect", systemImage: "link.badge.minus") { disconnect = true }
+              let others = desk.libraries.filter { $0.id != desk.doc?.id }
+              if !others.isEmpty {
+                Menu("Switch library") {
+                  ForEach(others, id: \.id) { d in
+                    Button(d.title) {
+                      desk.select(d.id)
+                      Task { await desk.sync(quiet: true) }
+                    }
+                  }
+                }
               }
             } label: {
               Image(systemName: "ellipsis.circle")
             }.disabled(desk.busy)
           }
         }
+        .navigationDestination(isPresented: $connection) { connectionSettings }
         .navigationDestination(for: String.self) { id in
           if let item = items.first(where: { $0.id == id }) {
             DeskReview(desk: desk, item: item).id(item.id)
@@ -275,6 +241,8 @@ struct DeskHome: View {
         }
     }
     .onChange(of: desk.doc?.id) { _, _ in
+      connection = false
+      pairingCode = ""
       show = ""
       category = "All"
       tab = 0
@@ -295,7 +263,7 @@ struct DeskHome: View {
     .fileImporter(isPresented: $openingIndex, allowedContentTypes: [.json]) { result in
       if case .success(let url) = result {
         Task { await desk.sync(index: url) }
-      } else if case .failure(let error) = result {
+      } else if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
         desk.error = error.localizedDescription
       }
     }
@@ -362,6 +330,78 @@ struct DeskHome: View {
       Button("OK") { desk.error = nil }
     } message: {
       Text(desk.error ?? "")
+    }
+  }
+  private var connectionSettings: some View {
+    Form {
+      if let doc = desk.doc {
+        Section(doc.title) {
+          Text(desk.sendIssue ?? desk.status)
+          if desk.pending > 0 {
+            Button("Export pending feedback") { exporting = true }
+          }
+          if desk.indexOnly {
+            Button(desk.autoLink == nil ? "Enable Auto-Send" : "Change feedback file") {
+              explainFeedback = true
+            }
+            if desk.autoLink != nil {
+              Button("Stop Auto-Send", role: .destructive) { desk.stopSending() }
+            }
+          }
+        }
+        if let link = desk.autoLink {
+          Section("This device") {
+            Text(desk.paired ? "Paired for workflows" : "Awaiting pairing")
+            if !desk.paired {
+              Text("Copy this ID to a trusted device. Open Connection there to approve it, then sync here. For your first device, give the ID directly to the operator.")
+              Text(link.code).font(.body.monospaced()).textSelection(.enabled)
+              Button("Copy pairing ID") { UIPasteboard.general.string = link.code }
+            }
+          }
+          if desk.canPair {
+            Section("Pair another device") {
+              Text("Set up Auto-Send on your other device with a separate feedback file. Paste its ID directly from that device.")
+              TextField("20-character pairing ID", text: $pairingCode)
+                .autocorrectionDisabled().textInputAutocapitalization(.characters)
+              Button("Review pairing") {
+                confirmingLibrary = doc.id
+                confirmation = FeedbackLink.Pairing.normalize(pairingCode)
+              }.disabled(FeedbackLink.Pairing.normalize(pairingCode) == nil ||
+                FeedbackLink.Pairing.normalize(pairingCode) == link.code)
+              if let attempt = link.pairing {
+                Text(pairingMessage(attempt, doc)).font(.footnote)
+              }
+            }
+          }
+        }
+        Button("Disconnect library", role: .destructive) { disconnect = true }
+      }
+      Section("Advanced") {
+        Button("Connect writable folder", systemImage: "folder") { picking = true }
+        Text("For providers that grant folder access to media and feedback. For Google Drive in Files, use Open library and choose production.json.").font(.footnote)
+        if (Bundle.main.object(forInfoDictionaryKey: "ReviewDriveClient") as? String)?.isEmpty == false {
+          Button("Connect Google Drive", systemImage: "icloud") { drive = true }
+        }
+      }
+    }.disabled(desk.busy).navigationTitle("Connection")
+      .alert("Trust this device?", isPresented: Binding(get: { confirmation != nil },
+        set: { if !$0 { confirmation = nil } }), presenting: confirmation) { code in
+        Button("Pair device") {
+          pairingCode = ""
+          Task { await desk.requestPairing(code, library: confirmingLibrary) }
+        }
+        Button("Cancel", role: .cancel) {}
+      } message: { code in
+        Text("Compare \(code) with the ID on your other device. Its signed decisions, including pending ones, will be processed as yours.")
+      }
+  }
+  private func pairingMessage(_ request: FeedbackLink.Pairing, _ doc: DeskManifest) -> String {
+    switch doc.pairingResults?[request.id] {
+    case "paired": return "Device paired. Sync on the other device."
+    case "declined": return "Pairing declined. Check the ID and feedback file with the operator."
+    default: return Date().timeIntervalSince1970 - request.created > 600
+      ? "Confirmation expired. Check the other device before trying again."
+      : "Waiting for the receiver. Sync to check pairing."
     }
   }
   func entry(_ e: DeskEvent) -> some View {

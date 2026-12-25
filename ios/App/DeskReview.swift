@@ -510,8 +510,7 @@ struct DeskReview: View {
             Text(quote)
             if scoped {
               Button("Remove passage") {
-                draftAnchor.removeValue(forKey: "block")
-                draftAnchor.removeValue(forKey: "quote")
+                draftAnchor = DeskItem.DecisionMode.removingPassage(draftAnchor)
               }
             }
             if !scoped { TextField("Suggested wording", text: $suggestion, axis: .vertical) }

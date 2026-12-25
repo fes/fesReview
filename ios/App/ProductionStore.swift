@@ -58,6 +58,10 @@ private extension KeyedDecodingContainer {
 }
 
 extension DeskItem.DecisionMode {
+  static func removingPassage(_ anchor: [String: String]) -> [String: String] {
+    anchor.filter { $0.key != "block" && $0.key != "quote" }
+  }
+
   var approval: String { self == .draft ? "Approve for draft" : "Approve this stage" }
 
   func submission(_ requested: String, reviewed: Bool, comment: String, anchor: [String: String])

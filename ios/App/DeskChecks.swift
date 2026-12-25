@@ -126,10 +126,13 @@
           let annotated = try submit("pass", "  Keep the bell  ", [:])
           let retried = try submit("pass", "", annotated.anchor)
           let selected = try submit("check", "Timing", ["block": "L1", "quote": "Café bell."])
-          let removed = try submit("check", "Timing", [:])
+          var prior = selected.anchor
+          prior["context"] = "retain"
+          let removed = try submit("check", "Timing", DeskItem.DecisionMode.removingPassage(prior))
           guard annotated.anchor["decision"] == "notes", annotated.text == "Keep the bell",
             retried.anchor["note"] == nil, retried.text == "Approve for draft",
             selected.anchor["block"] == "L1", selected.anchor["decision"] == "check",
+            removed.anchor["context"] == "retain",
             removed.anchor["block"] == nil, removed.anchor["quote"] == nil
           else { throw ReviewError("The composer changed the decision or passage.") }
           var event = DeskEvent(

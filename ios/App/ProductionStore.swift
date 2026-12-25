@@ -29,6 +29,8 @@ struct DeskItem: Codable, Identifiable, Equatable {
   let refs: [String]
   let blocks: [Block]
   let questions: [Block]?
+  enum DecisionMode: String, Codable { case draft = "draft-v1", stage = "stage-v1" }
+  let decisionMode: DecisionMode?
   let media: [Media]
   let reviewAccess: ReviewAccess?
   var readingCopy: String { blocks.map(\.text).joined(separator: "\n\n") }
@@ -46,6 +48,47 @@ struct DeskItem: Codable, Identifiable, Equatable {
     }
   }
 }
+// An omitted mode preserves legacy forms. Explicit null is a malformed scope.
+private extension KeyedDecodingContainer {
+  func decodeIfPresent(_ type: DeskItem.DecisionMode.Type, forKey key: Key) throws
+    -> DeskItem.DecisionMode?
+  {
+    contains(key) ? try decode(type, forKey: key) : nil
+  }
+}
+
+extension DeskItem.DecisionMode {
+  static func removingPassage(_ anchor: [String: String]) -> [String: String] {
+    anchor.filter { $0.key != "block" && $0.key != "quote" }
+  }
+
+  var approval: String { self == .draft ? "Approve for draft" : "Approve this stage" }
+
+  func submission(_ requested: String, reviewed: Bool, comment: String, anchor: [String: String])
+    throws -> (text: String, anchor: [String: String])
+  {
+    let note = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let result = choice(requested, reviewed: reviewed, note: note) else {
+      throw ReviewError("Confirm your review and complete the required note.")
+    }
+    var fields = anchor
+    fields["decision"] = result
+    fields["reviewed"] = rawValue
+    fields["note"] = note.isEmpty ? nil : note
+    return (note.isEmpty ? approval : note, fields)
+  }
+
+  func choice(_ requested: String, reviewed: Bool, note: String) -> String? {
+    guard reviewed else { return nil }
+    let blank = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    if requested == "pass" { return blank ? "pass" : "notes" }
+    guard !blank, ["notes", "rework", "uncertain"].contains(requested)
+      || (self == .draft && requested == "check")
+    else { return nil }
+    return requested
+  }
+}
+
 struct DeskEvent: Codable, Identifiable {
   let version: Int
   let library, id, author, item, action, text: String
@@ -132,6 +175,12 @@ struct DeskStore {
         i.blocks.allSatisfy({ valid($0.id) && !$0.text.isEmpty }),
         i.media.allSatisfy({ blob($0.file) && !$0.label.isEmpty })
       else { throw bad }
+      if i.decisionMode != nil {
+        guard i.kind != "story", i.kind != "classification", let questions = i.questions,
+          (1...64).contains(questions.count),
+          questions.allSatisfy({ !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        else { throw bad }
+      }
       if let access = i.reviewAccess {
         guard i.kind != "story", valid(access.asset), valid(access.previous),
           !access.fixed || access.access == .local
@@ -172,6 +221,21 @@ struct DeskStore {
       e.attachments.count <= 8,
       e.attachments.allSatisfy(blob), e.parent.map(valid) ?? true, e.parent != e.id
     else { throw ReviewError("Unrecognized feedback. Your local notes are safe.") }
+    if e.action == "decision", let item = doc.items.first(where: { $0.id == e.item }),
+      let mode = item.decisionMode
+    {
+      let a = e.anchor
+      guard let choice = a["decision"], a["reviewed"] == mode.rawValue,
+        ["pass", "notes", "rework", "uncertain"].contains(choice)
+          || (mode == .draft && choice == "check"),
+        !e.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        (choice == "pass"
+          ? a["note"] == nil && e.text == mode.approval
+          : a["note"]?.utf8.elementsEqual(e.text.utf8) == true),
+        (a["block"] == nil && a["quote"] == nil)
+          || item.blocks.contains(where: { $0.id == a["block"] && a["quote"]?.utf8.elementsEqual($0.text.utf8) == true })
+      else { throw ReviewError("Confirm the decision, note and original passage.") }
+    }
     if let proposed = e.anchor["proposedAccess"] {
       guard let current = doc.items.first(where: { $0.id == e.item })?.reviewAccess,
         !current.fixed, e.action == "note", ReviewAccess.Level(rawValue: proposed) != nil,

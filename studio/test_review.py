@@ -71,7 +71,9 @@ def fixture(folder):
             dict(
                 id="colors",
                 title="Palette",
-                reviewAccess=dict(asset="palette", access="unclassified", previous="v1", fixed=False),
+                reviewAccess=dict(
+                    asset="palette", access="unclassified", previous="v1", fixed=False
+                ),
                 kind="asset",
                 show="Exhibit",
                 media=[
@@ -138,6 +140,86 @@ class ReviewTest(unittest.TestCase):
             text="Try again",
             attachments=[],
         )
+
+    def test_scoped_decisions_and_legacy_forms(self):
+        spec = self.folder / "example.json"
+        raw = r.read(spec)
+        item = dict(
+            id="draft",
+            title="Draft",
+            kind="direction",
+            questions=[dict(id="story", text="Story and direction")],
+            blocks=[dict(id="A", text="A door opens.")],
+            decisionMode="draft-v1",
+        )
+        raw["items"].append(item)
+        spec.write_bytes(r.encode(raw))
+        doc = r.publish(self.root, spec)
+        row = doc["items"][-1]
+        self.assertEqual(row["decisionMode"], "draft-v1")
+        event = dict(self.event, action="decision", item="draft", text="Check pacing")
+        anchor = event["anchor"] = dict(decision="pass", reviewed="draft-v1")
+        with self.assertRaises(ValueError):
+            r.event_check(event, doc)
+        r.event_check(dict(event, text="Approve for draft"), doc)
+        for choice in ("notes", "check", "uncertain", "rework"):
+            anchor.update(decision=choice)
+            anchor.pop("note", None)
+            with self.assertRaises(ValueError):
+                r.event_check(event, doc)
+            with self.assertRaises(ValueError):
+                r.event_check(dict(event, text="  ", anchor=dict(anchor, note="  ")), doc)
+            anchor.update(note=event["text"], block="A", quote="A door opens.")
+            r.event_check(event, doc)
+        for bad in (
+            dict(quote="A door closes."),
+            dict(reviewed=""),
+            dict(decision="release"),
+        ):
+            with self.assertRaises(ValueError):
+                r.event_check(dict(event, anchor=dict(anchor, **bad)), doc)
+        with self.assertRaises(ValueError):
+            r.event_check(
+                dict(event, text="Café", anchor=dict(anchor, note="Cafe\u0301")), doc
+            )
+        row["decisionMode"] = "stage-v1"
+        stage = dict(
+            event,
+            text="Approve this stage",
+            anchor=dict(decision="pass", reviewed="stage-v1"),
+        )
+        r.event_check(stage, doc)
+        with self.assertRaises(ValueError):
+            r.event_check(dict(stage, text="Approve for draft"), doc)
+        with self.assertRaises(ValueError):
+            r.event_check(
+                dict(stage, anchor=dict(stage["anchor"], note=stage["text"])), doc
+            )
+        anchor.update(decision="check", reviewed="stage-v1")
+        with self.assertRaises(ValueError):
+            r.event_check(event, doc)
+        anchor["decision"] = "notes"
+        r.put(self.root / "production.json", r.encode(doc), replace=True)
+        r.put(self.root / "event-id1.json", r.encode(event))
+        self.assertEqual(r.ingest(self.root, self.inbox), 1)
+        report = self.inbox / "example"
+        self.assertEqual(
+            r.read(report / "queue.json")["events"][0]["decision"], "notes"
+        )
+        self.assertIn("decision · notes", (report / "index.html").read_text())
+        row["decisionMode"] = None
+        with self.assertRaises(ValueError):
+            r.validate(doc)
+        row["decisionMode"] = "unrecognized"
+        with self.assertRaises(ValueError):
+            r.validate(doc)
+        row["decisionMode"], row["kind"] = "draft-v1", "story"
+        with self.assertRaises(ValueError):
+            r.validate(doc)
+        del row["decisionMode"]
+        anchor.update(decision="pass")
+        with self.assertRaises(ValueError):
+            r.event_check(event, doc)
 
     def test_permission_snapshot_and_proposal(self):
         spec = self.folder / "example.json"
@@ -275,7 +357,11 @@ class WorkListTests(unittest.TestCase):
             r.put(path, r.encode(spec), replace=True)
             current = r.publish(lib, path)
             self.assertEqual(current["items"], old)
-            for item, state in [("words-1", "action"), ("missing", "history"), ("words-2", "other")]:
+            for item, state in [
+                ("words-1", "action"),
+                ("missing", "history"),
+                ("words-2", "other"),
+            ]:
                 spec["work"] = [dict(item=item, state=state, label="Read")]
                 r.put(path, r.encode(spec), replace=True)
                 with self.assertRaises(ValueError):

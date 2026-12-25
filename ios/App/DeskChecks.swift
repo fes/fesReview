@@ -94,6 +94,79 @@
           guard let reading = d.items.first(where: { $0.id == "words-2" }),
             reading.readingCopy == "The harbor bell rang.\n\nWe turned around."
           else { throw ReviewError("Reading copy differs from the current script.") }
+          let example = """
+            {"version":1,"id":"fixture","title":"Scope","items":[{
+              "id":"d","subject":"d","revision":1,"title":"Sample","kind":"direction",
+              "show":"","season":"","episode":"","details":"","refs":[],"media":[],
+              "blocks":[{"id":"L1","text":"Café bell."}],"decisionMode":"draft-v1",
+              "questions":[{"id":"story","text":"Story and staging"}]}]}
+            """
+          let sample = try DeskStore.manifest(Data(example.utf8))
+          for invalid in ["null", #""unknown""#] {
+            let bad = example.replacingOccurrences(of: #""draft-v1""#, with: invalid)
+            guard (try? DeskStore.manifest(Data(bad.utf8))) == nil else {
+              throw ReviewError("Accepted an invalid decision mode.")
+            }
+          }
+          guard let mode = sample.items.first?.decisionMode,
+            mode.choice("pass", reviewed: false, note: "") == nil,
+            mode.choice("pass", reviewed: true, note: "Time it") == "notes",
+            mode.choice("pass", reviewed: true, note: "") == "pass",
+            mode.choice("check", reviewed: true, note: " ") == nil,
+            DeskItem.DecisionMode.stage.choice("check", reviewed: true, note: "No") == nil
+          else { throw ReviewError("Incorrect confirmation or notes requirement.") }
+          func submit(_ requested: String, _ comment: String, _ anchor: [String: String]) throws -> DeskEvent {
+            let value = try mode.submission(requested, reviewed: true, comment: comment, anchor: anchor)
+            let result = DeskEvent(
+              version: 1, library: "fixture", id: "trial", author: "reader", item: "d",
+              action: "decision", text: value.text, revision: 1, parent: nil, created: 1,
+              anchor: value.anchor, attachments: [])
+            return try DeskStore.event(JSONEncoder().encode(result), sample)
+          }
+          let annotated = try submit("pass", "  Keep the bell  ", [:])
+          let retried = try submit("pass", "", annotated.anchor)
+          let selected = try submit("check", "Timing", ["block": "L1", "quote": "Café bell."])
+          var prior = selected.anchor
+          prior["context"] = "retain"
+          let removed = try submit("check", "Timing", DeskItem.DecisionMode.removingPassage(prior))
+          guard annotated.anchor["decision"] == "notes", annotated.text == "Keep the bell",
+            retried.anchor["note"] == nil, retried.text == "Approve for draft",
+            selected.anchor["block"] == "L1", selected.anchor["decision"] == "check",
+            removed.anchor["context"] == "retain",
+            removed.anchor["block"] == nil, removed.anchor["quote"] == nil
+          else { throw ReviewError("The composer changed the decision or passage.") }
+          var event = DeskEvent(
+            version: 1, library: "fixture", id: "test", author: "reader", item: "d",
+            action: "decision", text: "Check timing", revision: 1, parent: nil, created: 1,
+            anchor: ["decision": "check", "reviewed": "draft-v1", "note": "Check timing",
+              "block": "L1", "quote": "Café bell."], attachments: [])
+          func approval(_ text: String, doc: DeskManifest, scope: String, note: String? = nil) throws -> DeskEvent {
+            var anchor = ["decision": "pass", "reviewed": scope]
+            anchor["note"] = note
+            let result = DeskEvent(
+              version: 1, library: "fixture", id: "pass", author: "reader", item: "d",
+              action: "decision", text: text, revision: 1, parent: nil, created: 1,
+              anchor: anchor, attachments: [])
+            return try DeskStore.event(JSONEncoder().encode(result), doc)
+          }
+          let stageDoc = try DeskStore.manifest(Data(
+            example.replacingOccurrences(of: "draft-v1", with: "stage-v1").utf8))
+          guard try approval(mode.approval, doc: sample, scope: "draft-v1").text == "Approve for draft",
+            (try? approval("Check timing", doc: sample, scope: "draft-v1")) == nil,
+            try approval("Approve this stage", doc: stageDoc, scope: "stage-v1").text == "Approve this stage",
+            (try? approval("Approve for draft", doc: stageDoc, scope: "stage-v1")) == nil,
+            (try? approval("Approve this stage", doc: stageDoc, scope: "stage-v1", note: "Wait")) == nil
+          else { throw ReviewError("Plain approval must not carry notes.") }
+          let valid = try JSONEncoder().encode(event)
+          event = try DeskStore.event(valid, sample)
+          let stale = String(decoding: valid, as: UTF8.self)
+            .replacingOccurrences(of: "Café bell.", with: "The bell stopped.")
+          let differentBytes = String(decoding: valid, as: UTF8.self)
+            .replacingOccurrences(of: "Café bell.", with: "Cafe\u{301} bell.")
+          guard event.anchor["decision"] == "check",
+            (try? DeskStore.event(Data(differentBytes.utf8), sample)) == nil,
+            (try? DeskStore.event(Data(stale.utf8), sample)) == nil
+          else { throw ReviewError("Check the decision scope and original passage.") }
           let scene = DeskModel()
           scene.load(file(shape.media[0].file))
           guard scene.layers.count == 1 else { throw ReviewError(scene.message ?? "Missing mesh.") }

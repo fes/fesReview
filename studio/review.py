@@ -174,6 +174,13 @@ def validate(doc):
             and len({q["id"] for q in questions}) == len(questions),
             "Invalid review form",
         )
+        if "decisionMode" in row:
+            need(
+                row["decisionMode"] in ("draft-v1", "stage-v1")
+                and row["kind"] not in ("story", "classification")
+                and questions,
+                "Invalid decision scope",
+            )
         blocks = row["blocks"]
         need(
             all(code(b["id"]) and b["text"].strip() for b in blocks)
@@ -248,7 +255,9 @@ def validate(doc):
         latest = {}
         for row in doc["items"]:
             latest[row["subject"]] = max(latest.get(row["subject"], 0), row["revision"])
-        active = {i["id"] for i in doc["items"] if latest[i["subject"]] == i["revision"]}
+        active = {
+            i["id"] for i in doc["items"] if latest[i["subject"]] == i["revision"]
+        }
         indexed = set()
         need(isinstance(requests, list), "Invalid work list")
         for entry in requests:
@@ -258,15 +267,20 @@ def validate(doc):
                 and entry["item"] not in indexed
                 and entry["state"] in {"action", "waiting", "library", "history"}
                 and (entry["state"] == "history" or entry["item"] in active)
-                and isinstance(entry["label"], str) and len(entry["label"]) <= 320,
+                and isinstance(entry["label"], str)
+                and len(entry["label"]) <= 320,
                 "Invalid assignment or superseded edition",
             )
             indexed.add(entry["item"])
     receipts = doc.get("acknowledgments", {})
-    need(isinstance(receipts, dict) and all(
-        code(k) and isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)
-        for k, v in receipts.items()
-    ), "Invalid receipt summary")
+    need(
+        isinstance(receipts, dict)
+        and all(
+            code(k) and isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)
+            for k, v in receipts.items()
+        ),
+        "Invalid receipt summary",
+    )
     done = set()
     for key, parents in links.items():
         need(set(parents) <= done, "Unknown, cyclic or forward asset dependency")
@@ -314,6 +328,8 @@ def publish(root, spec):
         )
         if "reviewAccess" in x:
             row["reviewAccess"] = x["reviewAccess"]
+        if "decisionMode" in x:
+            row["decisionMode"] = x["decisionMode"]
         if "questions" in x:
             row["questions"] = x["questions"]
         for m in x.get("media", []):
@@ -376,7 +392,31 @@ def event_check(event, doc):
             and anchor.get("accessPrevious") == permission["previous"],
             "Invalid review access proposal",
         )
-    if event["action"] == "decision" and row.get("questions"):
+    if event["action"] == "decision" and "decisionMode" in row:
+        mode = row["decisionMode"]
+        choice = anchor.get("decision")
+        approval = "Approve for draft" if mode == "draft-v1" else "Approve this stage"
+        need(
+            anchor.get("reviewed") == mode
+            and (
+                choice in ("pass", "notes", "rework", "uncertain")
+                or (choice == "check" and mode == "draft-v1")
+            )
+            and (
+                ("note" not in anchor and event["text"] == approval)
+                if choice == "pass"
+                else anchor.get("note") == event["text"]
+            )
+            and (
+                ("block" not in anchor and "quote" not in anchor)
+                or any(
+                    b["id"] == anchor.get("block") and b["text"] == anchor.get("quote")
+                    for b in row["blocks"]
+                )
+            ),
+            "Confirm the scope, note and original passage",
+        )
+    elif event["action"] == "decision" and row.get("questions"):
         need(
             anchor.get("decision") in ("pass", "rework", "uncertain")
             and all(
@@ -491,6 +531,9 @@ def report(inbox, doc, ids):
         )
         esc = html.escape
         label = f"{row['title']} · R{row['revision']} · {e['action']}"
+        if e["action"] == "decision" and "decisionMode" in row:
+            label += " · " + anchor["decision"]
+            queue[-1]["decision"] = anchor["decision"]
         if "proposedAccess" in anchor:
             label += " · Proposed AI review " + anchor["proposedAccess"]
         if changed:

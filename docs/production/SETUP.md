@@ -164,3 +164,27 @@ Open Productions at launch. Files returns to standalone projects. Connect a writ
 To control assignments, supply the complete optional top-level `work` list with every publish. Each entry contains an existing `item` ID, a short `label` and a `state` of `action`, `waiting`, `library` or `history`. Only current editions can be active. An empty list clears assignments. Omitted items remain in history. Libraries that never supplied a list retain legacy pending behavior. A local decision removes that item from this device's work list. The producer controls the next assignment and all formal decisions.
 
 If Files only offers individual files, use **Open production.json**. Sync rereads that file when the provider permits. Reopen the latest index if its bookmark stops resolving. Select the matching media by the displayed filename prefix when prompted. In this mode use **Export feedback** to save pending event files and attachments into the same private folder. The receiver can summarize verified receipts in an optional `acknowledgments` object mapping event IDs to exact SHA-256 digests. A matching receipt confirms delivery. Connecting the writable folder restores automatic two-way sync.
+
+### Short decisions
+
+A publisher may opt an item into a short form by setting `decisionMode` to
+`draft-v1` or `stage-v1` and supplying a nonempty `questions` list. Use a fresh
+item ID and edition. These entries describe the scope of one personal review.
+Omit the mode for individual written answers, blind readings and specialist
+forms. Classification items and blind stories cannot use short forms.
+Upgrade the receiver and devices together before publishing short forms.
+Old clients cannot submit a valid scope confirmation.
+
+Choose **Decide** and confirm that you personally reviewed the listed points.
+Approval needs no typing. Notes, changes and holds require a short typed or
+dictated explanation. Draft forms also offer **Check in draft** beside a
+passage or in the menu. This allows the next draft while reserving a creative
+question for playback. Use a hold for safety, factual, rights or other blocking
+issues. A recording can accompany the text. Receipts confirm delivery only.
+
+The decision anchor carries `reviewed` equal to the mode and a `decision` of
+`pass`, `notes`, `check` (draft only), `rework` or `uncertain`. For every choice
+except plain approval, `note` must match the event text. A plain approval omits
+`note` and uses exactly `Approve for draft` or `Approve this stage` for its mode. Preserve the exact
+`block` and `quote` together when selected. The producer checks the current
+assignment, reviewer identity and scope before recording any decision.

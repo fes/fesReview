@@ -161,11 +161,15 @@ A proposed change is a note with `proposedAccess`, `accessAsset` and `accessPrev
 
 Open Productions at launch. Files returns to standalone projects. Connect a writable review folder once. My Work lists current assignments across the shows in that library. Select a show for current materials. The Library menu includes All, Current, My work, Waiting and History. Search includes passages and feedback summaries. Use separate libraries for distinct audiences.
 
+When a form moves to History it disappears from Continue reviewing. Open the current request in My Work, even if the title and revision are unchanged. Previous forms retain their notes and queued feedback. They no longer accept new decisions.
+
 To control assignments, supply the complete optional top-level `work` list with every publish. Each entry contains an existing `item` ID, a short `label` and a `state` of `action`, `waiting`, `library` or `history`. Only current editions can be active. An empty list clears assignments. Omitted items remain in history. Libraries that never supplied a list retain legacy pending behavior. A local decision removes that item from this device's work list. The producer controls the next assignment and all formal decisions.
 
 If Files only offers individual files, use **Open production.json**. Sync rereads that file when the provider permits. Reopen the latest index if its bookmark stops resolving. Select the matching media by the displayed filename prefix when prompted. In this mode use **Export feedback** to save pending event files and attachments into the same private folder. The receiver can summarize verified receipts in an optional `acknowledgments` object mapping event IDs to exact SHA-256 digests. A matching receipt confirms delivery. Connecting the writable folder restores automatic two-way sync.
 
 ### Short decisions
+
+Submit once. The app returns to the list after saving your decision on this device. The request leaves My Work and its Library label shows the delivery status. In index-only mode, use **Export feedback**, then sync after the receiver processes the files. A receipt confirms delivery only. To clarify a saved decision, open it in the Library and add a note. A new assignment has its own decision.
 
 A publisher may opt an item into a short form by setting `decisionMode` to
 `draft-v1` or `stage-v1` and supplying a nonempty `questions` list. Use a fresh

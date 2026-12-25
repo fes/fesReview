@@ -3,11 +3,73 @@
   import SwiftUI
 
   extension ProductionDesk {
+    private func checkArchivedForms(_ sample: DeskManifest) throws {
+      let current = sample.items[0]
+      let old = DeskItem(
+        id: "old", subject: "old", title: current.title, kind: current.kind,
+        show: current.show, season: current.season, episode: current.episode, details: "",
+        revision: current.revision, refs: [], blocks: current.blocks, questions: current.questions,
+        decisionMode: nil, media: [], reviewAccess: nil)
+      let history = DeskRequest(item: old.id, label: "Previous", state: .history)
+      let active = DeskRequest(item: current.id, label: "Review", state: .action)
+      func library(_ work: [DeskRequest]?) -> DeskManifest {
+        DeskManifest(work: work, acknowledgments: nil, version: 1, id: sample.id,
+          title: sample.title, items: [old, current])
+      }
+      let updated = library([history, active])
+      guard library(nil).resumable(old.id) == old, !library(nil).archivedForm(old),
+        updated.resumable(old.id) == nil, updated.archivedForm(old),
+        updated.resumable(current.id) == current, !updated.archivedForm(current),
+        updated.assigned([], author: "reader") == [current],
+        library([active]).archivedForm(old), library([]).archivedForm(current)
+      else { throw ReviewError("An archived decision was offered as current work.") }
+      let queued = DeskEvent(
+        version: 1, library: sample.id, id: "pending", author: "reader", item: old.id,
+        action: "decision", text: "Earlier review", revision: old.revision, parent: nil,
+        created: 1, anchor: ["decision": "pass"], attachments: [])
+      let prior = try DeskStore.event(JSONEncoder().encode(queued), updated)
+      guard prior.item == old.id, updated.assigned([prior], author: "reader") == [current]
+      else { throw ReviewError("Earlier feedback was applied to a replacement form.") }
+    }
+
     func checkDesk(_ step: String) async {
       let docs = URL.documentsDirectory
       let source = docs.appendingPathComponent("Exchange")
       do {
-        if step == "index" {
+        if step == "decisions" || step == "decisionReceipt" {
+          for _ in 0..<80 where busy { try await Task.sleep(for: .milliseconds(90)) }
+          let index = docs.appendingPathComponent("decisions.json")
+          if step == "decisions" { await sync(index: index) }
+          guard let d = doc, d.id == "decisions", indexOnly,
+            let row = d.items.first(where: { $0.id == "draft" }),
+            let reference = d.items.first(where: { $0.id == "reference" }),
+            decisionStatus(reference) == "No decision requested"
+          else { throw ReviewError(error ?? "Missing reference or decision.") }
+          let approval = try DeskItem.DecisionMode.draft.submission(
+            "pass", reviewed: true, comment: "", anchor: [:])
+          if step == "decisions" {
+            await open(row)
+            finishDecision(row)
+            guard path.last == row.id, decisionStatus(row) == nil else {
+              throw ReviewError("Exited without a saved decision.")
+            }
+            try add(row, action: "decision", text: approval.text, anchor: approval.anchor)
+            finishDecision(row)
+            guard path.isEmpty, decisionStatus(row) == "Decision saved · Export feedback",
+              outgoing.count == 1
+            else { throw ReviewError("Missing local confirmation or return to list.") }
+          } else {
+            await sync(index: index)
+            guard decisionStatus(row) == "Decision received", outgoing.isEmpty else {
+              throw ReviewError(error ?? "Missing exact receipt after reopening.")
+            }
+          }
+          guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
+            (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
+            try DeskStore.events(root, d).count == 1,
+            d.assigned(notes, author: Self.author).isEmpty
+          else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }
+        } else if step == "index" {
           await sync(index: source.appendingPathComponent("production.json"))
           guard let d = doc, indexOnly,
             d.assigned(notes, author: Self.author).map(\.id) == ["words-2"],
@@ -102,6 +164,7 @@
               "questions":[{"id":"story","text":"Story and staging"}]}]}
             """
           let sample = try DeskStore.manifest(Data(example.utf8))
+          try checkArchivedForms(sample)
           for invalid in ["null", #""unknown""#] {
             let bad = example.replacingOccurrences(of: #""draft-v1""#, with: invalid)
             guard (try? DeskStore.manifest(Data(bad.utf8))) == nil else {

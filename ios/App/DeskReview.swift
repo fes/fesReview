@@ -13,6 +13,7 @@ struct DeskReview: View {
   @State private var decision = ""
   @State private var reviewed = false
   private var scoped: Bool { action == "decision" && item.decisionMode != nil }
+  @State private var decisionSaved = false
   private var trimmed: String { comment.trimmingCharacters(in: .whitespacesAndNewlines) }
   private func decisionTitle(_ choice: String) -> String {
     switch choice {
@@ -139,7 +140,10 @@ struct DeskReview: View {
             Button("Mark up", systemImage: "pencil.tip.crop.circle") { capture() }
             Spacer()
           }
-          if item.kind != "classification" {
+          if let status = desk.decisionStatus(item) {
+            Text(status).font(.caption.bold())
+              .foregroundStyle(.secondary)
+          } else if item.kind != "classification" {
             Menu {
               if let mode = item.decisionMode {
                 Button(decisionTitle("pass")) { start("decision", "pass") }
@@ -183,7 +187,13 @@ struct DeskReview: View {
           .toolbar { Button("Done") { reading = false } }
         }
       }
-      .sheet(isPresented: $compose, onDismiss: cleanVoice) { composer }
+      .sheet(isPresented: $compose, onDismiss: {
+        cleanVoice()
+        if decisionSaved {
+          decisionSaved = false
+          desk.finishDecision(item)
+        }
+      }) { composer }
       .fullScreenCover(item: $editing, onDismiss: { if attachment != nil { compose = true } }) {
         frame in
         ImageMarkup(edit: frame) { shapes in
@@ -223,7 +233,8 @@ struct DeskReview: View {
   }
 
   private var script: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    let canCheck = item.decisionMode == .draft && desk.decisionStatus(item) == nil
+    return VStack(alignment: .leading, spacing: 12) {
       if !hidden && (item.kind == "story" || item.kind == "direction") {
         Button("Reading copy", systemImage: "text.book.closed") {
           stage.pause()
@@ -251,7 +262,7 @@ struct DeskReview: View {
             HStack {
               if item.kind != "story" { Text(b.id).foregroundStyle(.secondary) }
               Spacer()
-              if item.decisionMode == .draft {
+              if canCheck {
                 Button("Check in draft") {
                   block = b.id
                   start("decision", "check")
@@ -625,7 +636,7 @@ struct DeskReview: View {
   func save() {
     do {
       var submission = draftAnchor
-      guard canSave else { return }
+      guard compose, canSave, !decisionSaved else { return }
       var text = comment.isEmpty ? "Voice feedback" : comment
       if scoped, let mode = item.decisionMode {
         (text, submission) = try mode.submission(
@@ -667,6 +678,7 @@ struct DeskReview: View {
       try desk.add(
         item, action: action, text: text,
         anchor: submission, parent: parent, attachments: files)
+      decisionSaved = scoped
       compose = false
     } catch { self.error = error.localizedDescription }
   }

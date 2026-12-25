@@ -110,6 +110,17 @@ struct DeskManifest: Codable {
   var requests: [String: DeskRequest] {
     Dictionary(uniqueKeysWithValues: (work ?? []).map { ($0.item, $0) })
   }
+  func isArchived(_ item: DeskItem) -> Bool {
+    guard let work else { return false }
+    return (work.first { $0.item == item.id }?.state ?? .history) == .history
+  }
+  func resumable(_ id: String) -> DeskItem? {
+    guard let item = items.first(where: { $0.id == id }), !isArchived(item) else { return nil }
+    return item
+  }
+  func archivedForm(_ item: DeskItem) -> Bool {
+    (item.questions?.isEmpty == false || item.decisionMode != nil) && isArchived(item)
+  }
   func assigned(_ notes: [DeskEvent], author: String) -> [DeskItem] {
     let decided = Set(notes.filter { $0.action == "decision" && $0.author == author }.map(\.item))
     let active = requests
@@ -621,6 +632,30 @@ final class ProductionDesk: ObservableObject {
       if !quiet { self.error = error.localizedDescription }
     }
   }
+  // Scope decisions to this exact assignment and reviewer. Other editions can share a title.
+  func decisionStatus(_ row: DeskItem) -> String? {
+    guard let doc else { return nil }
+    if doc.archivedForm(row) { return "Previous form · See My Work" }
+    if let work = doc.work, row.kind == "story" || row.kind == "direction" || row.decisionMode != nil,
+      work.first(where: { $0.item == row.id })?.state != .action
+    { return "No decision requested" }
+    guard row.decisionMode != nil,
+      let event = notes.first(where: {
+        $0.library == doc.id && $0.author == Self.author && $0.action == "decision"
+          && $0.item == row.id && $0.revision == row.revision
+      })
+    else { return nil }
+    if FileManager.default.fileExists(atPath: file("receipt-\(event.id).json").path) {
+      return "Decision received"
+    }
+    return indexOnly ? "Decision saved · Export feedback" : "Decision saved · Awaiting receipt"
+  }
+
+  func finishDecision(_ row: DeskItem) {
+    guard row.decisionMode != nil, path.last == row.id, decisionStatus(row) != nil else { return }
+    path.removeLast()
+  }
+
   func add(
     _ row: DeskItem, action: String, text: String, anchor: [String: String], parent: String? = nil,
     attachments: [String] = []
@@ -628,6 +663,10 @@ final class ProductionDesk: ObservableObject {
     guard let doc, doc.items.contains(row),
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { throw ReviewError("Enter feedback for this item.") }
+    // A sync can retire a form while the composer is open. Keep existing events readable.
+    if action == "decision", let reason = decisionStatus(row) {
+      throw ReviewError(reason)
+    }
     let e = DeskEvent(
       version: 1, library: doc.id, id: UUID().uuidString, author: Self.author, item: row.id,
       action: action, text: text,

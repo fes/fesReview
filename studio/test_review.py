@@ -139,6 +139,45 @@ class ReviewTest(unittest.TestCase):
             attachments=[],
         )
 
+    def test_scoped_decisions_and_legacy_forms(self):
+        spec = self.folder / "example.json"
+        raw = r.read(spec)
+        item = dict(id="draft", title="Draft", kind="direction",
+                    questions=[dict(id="story", text="Story and direction")],
+                    blocks=[dict(id="A", text="A door opens.")], decisionMode="draft-v1")
+        raw["items"].append(item)
+        spec.write_bytes(r.encode(raw))
+        doc = r.publish(self.root, spec)
+        row = doc["items"][-1]
+        self.assertEqual(row["decisionMode"], "draft-v1")
+        event = dict(self.event, action="decision", item="draft", text="Check pacing")
+        anchor = event["anchor"] = dict(decision="pass", reviewed="draft-v1")
+        r.event_check(event, doc)
+        for choice in ("notes", "check", "uncertain", "rework"):
+            anchor.update(decision=choice)
+            anchor.pop("note", None)
+            with self.assertRaises(ValueError):
+                r.event_check(event, doc)
+            anchor.update(note=event["text"], block="A", quote="A door opens.")
+            r.event_check(event, doc)
+        for bad in (dict(quote="A door closes."), dict(reviewed=""), dict(decision="release")):
+            with self.assertRaises(ValueError):
+                r.event_check(dict(event, anchor=dict(anchor, **bad)), doc)
+        row["decisionMode"] = "stage-v1"
+        anchor.update(decision="check", reviewed="stage-v1")
+        with self.assertRaises(ValueError):
+            r.event_check(event, doc)
+        row["decisionMode"] = "unrecognized"
+        with self.assertRaises(ValueError):
+            r.validate(doc)
+        row["decisionMode"], row["kind"] = "draft-v1", "story"
+        with self.assertRaises(ValueError):
+            r.validate(doc)
+        del row["decisionMode"]
+        anchor.update(decision="pass")
+        with self.assertRaises(ValueError):
+            r.event_check(event, doc)
+
     def test_permission_snapshot_and_proposal(self):
         spec = self.folder / "example.json"
         doc = r.read(spec)

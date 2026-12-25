@@ -94,6 +94,26 @@
           guard let reading = d.items.first(where: { $0.id == "words-2" }),
             reading.readingCopy == "The harbor bell rang.\n\nWe turned around."
           else { throw ReviewError("Reading copy differs from the current script.") }
+          let example = """
+            {"version":1,"id":"fixture","title":"Scope","items":[{
+              "id":"d","subject":"d","revision":1,"title":"Sample","kind":"direction",
+              "show":"","season":"","episode":"","details":"","refs":[],"media":[],
+              "blocks":[{"id":"L1","text":"The bell rang."}],"decisionMode":"draft-v1",
+              "questions":[{"id":"story","text":"Story and staging"}]}]}
+            """
+          let sample = try DeskStore.manifest(Data(example.utf8))
+          var event = DeskEvent(
+            version: 1, library: "fixture", id: "test", author: "reader", item: "d",
+            action: "decision", text: "Check timing", revision: 1, parent: nil, created: 1,
+            anchor: ["decision": "check", "reviewed": "draft-v1", "note": "Check timing",
+              "block": "L1", "quote": "The bell rang."], attachments: [])
+          let valid = try JSONEncoder().encode(event)
+          event = try DeskStore.event(valid, sample)
+          let stale = String(decoding: valid, as: UTF8.self)
+            .replacingOccurrences(of: "The bell rang.", with: "The bell stopped.")
+          guard event.anchor["decision"] == "check",
+            (try? DeskStore.event(Data(stale.utf8), sample)) == nil
+          else { throw ReviewError("Check the decision scope and original passage.") }
           let scene = DeskModel()
           scene.load(file(shape.media[0].file))
           guard scene.layers.count == 1 else { throw ReviewError(scene.message ?? "Missing mesh.") }

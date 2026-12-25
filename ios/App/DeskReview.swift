@@ -11,6 +11,32 @@ struct DeskReview: View {
   @State private var suggestion = ""
   @State private var action = "note"
   @State private var decision = ""
+  @State private var reviewed = false
+  private var scoped: Bool { action == "decision" && item.decisionMode != nil }
+  private var trimmed: String { comment.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private func decisionTitle(_ choice: String) -> String {
+    switch choice {
+    case "pass": item.decisionMode == .draft ? "Approve for draft" : "Approve this stage"
+    case "notes": "Approve with notes"
+    case "check": "Check in draft"
+    case "rework": "Request changes"
+    default: "Hold for review"
+    }
+  }
+  private var notePrompt: String {
+    switch decision {
+    case "pass": "Optional production notes"
+    case "check": "What should we check when you see the draft?"
+    case "notes": "What should the team keep in mind?"
+    case "rework": "What needs to change before work continues?"
+    default: "What still needs a decision?"
+    }
+  }
+  private var canSave: Bool {
+    if voice != nil { return false }
+    if scoped { return reviewed && (decision == "pass" || !trimmed.isEmpty) }
+    return clip != nil || !trimmed.isEmpty
+  }
   @State private var answers = [String: String]()
   @State private var setup = ""
   @State private var parent: String?
@@ -113,9 +139,19 @@ struct DeskReview: View {
           }
           if item.kind != "classification" {
             Menu {
-              Button("Pass") { start("decision", "Pass") }
-              Button("Rework") { start("decision", "Rework") }
-              Button("Uncertain") { start("decision", "Uncertain") }
+              if let mode = item.decisionMode {
+                Button(decisionTitle("pass")) { start("decision", "pass") }
+                Button(decisionTitle("notes")) { start("decision", "notes") }
+                if mode == .draft {
+                  Button(decisionTitle("check")) { start("decision", "check") }
+                }
+                Button(decisionTitle("rework")) { start("decision", "rework") }
+                Button(decisionTitle("uncertain")) { start("decision", "uncertain") }
+              } else {
+                Button("Pass") { start("decision", "Pass") }
+                Button("Rework") { start("decision", "Rework") }
+                Button("Uncertain") { start("decision", "Uncertain") }
+              }
             } label: {
               Label("Decide", systemImage: "checkmark.circle")
             }
@@ -213,6 +249,12 @@ struct DeskReview: View {
             HStack {
               if item.kind != "story" { Text(b.id).foregroundStyle(.secondary) }
               Spacer()
+              if item.decisionMode == .draft {
+                Button("Check in draft") {
+                  block = b.id
+                  start("decision", "check")
+                }
+              }
               Button(block == b.id ? "Selected" : "Annotate", systemImage: "text.bubble") {
                 block = b.id
                 start()
@@ -318,6 +360,9 @@ struct DeskReview: View {
       if let value = e.anchor["proposedAccess"], let level = ReviewAccess.Level(rawValue: value) {
         Text("Proposed AI review · " + level.label).font(.subheadline.bold())
       }
+      if item.decisionMode != nil, e.action == "decision", let choice = e.anchor["decision"],
+        e.text != decisionTitle(choice)
+      { Text(decisionTitle(choice)).font(.headline) }
       Text(e.text).textSelection(.enabled)
       if let suggestion = e.anchor["suggestion"] {
         Text("Suggested · " + suggestion).foregroundStyle(.mint)
@@ -402,7 +447,8 @@ struct DeskReview: View {
     answers = [:]
     setup = block
     action = kind
-    comment = decision == "rework" ? "" : initial
+    reviewed = false
+    comment = scoped || decision == "rework" ? "" : initial
     parent = reply
     suggestion = ""
     draftAnchor = [:]
@@ -441,16 +487,43 @@ struct DeskReview: View {
       } catch { self.error = error.localizedDescription }
     }
   }
+  private var scopeExplanation: String {
+    switch decision {
+    case "check":
+      "Proceed to a draft. This creative question stays open until you review the result. Request changes for safety or factual concerns."
+    case "rework", "uncertain":
+      "Keep this stage on hold until the team addresses your note."
+    default:
+      item.decisionMode == .draft
+        ? "The script and direction are ready for a draft. Spending and release require separate approval."
+        : "This decision covers only the current stage and revision."
+    }
+  }
+
   var composer: some View {
     NavigationStack {
       Form {
         if let quote = draftAnchor["quote"] {
           Section("Passage") {
             Text(quote)
-            TextField("Suggested wording", text: $suggestion, axis: .vertical)
+            if scoped {
+              Button("Remove passage") {
+                draftAnchor.removeValue(forKey: "block")
+                draftAnchor.removeValue(forKey: "quote")
+              }
+            }
+            if !scoped { TextField("Suggested wording", text: $suggestion, axis: .vertical) }
           }
         }
-        if action == "decision" {
+        if scoped {
+          Section(decisionTitle(decision)) {
+            Text(scopeExplanation).font(.subheadline)
+            ForEach(item.questions ?? []) { question in
+              Label(question.text, systemImage: "circle.small.filled").font(.subheadline)
+            }
+            Toggle("I personally reviewed these points", isOn: $reviewed)
+          }
+        } else if action == "decision" {
           if decision == "rework" && !item.blocks.isEmpty {
             Section("Correction") {
               Picker("Problem", selection: $block) {
@@ -481,8 +554,13 @@ struct DeskReview: View {
         {
           Text("Proposed AI review · " + level.label + ". Enter your reason below.")
         }
-        Section(action == "decision" ? decision.capitalized : action.capitalized) {
-          TextField("What should happen here?", text: $comment, axis: .vertical).lineLimit(3...12)
+        Section(scoped ? "Notes" : (action == "decision" ? decision.capitalized : action.capitalized)) {
+          TextField(scoped ? notePrompt : "What should happen here?", text: $comment, axis: .vertical)
+            .lineLimit(3...12)
+          if scoped && decision != "pass" {
+            Text("Type or dictate a short note. Recordings are optional attachments.")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
           Button(
             voice != nil ? "Stop recording" : (clip == nil ? "Record voice" : "Record again"),
             systemImage: voice == nil ? "mic" : "stop.fill"
@@ -497,9 +575,7 @@ struct DeskReview: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { compose = false } }
         ToolbarItem(placement: .confirmationAction) {
-          Button("Save") { save() }.disabled(
-            voice != nil
-              || (clip == nil && comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+          Button(scoped ? "Submit decision" : "Save") { save() }.disabled(!canSave)
         }
       }
       .alert("Feedback", isPresented: .constant(error != nil)) {
@@ -547,7 +623,15 @@ struct DeskReview: View {
   }
   func save() {
     do {
-      if action == "decision" {
+      guard canSave else { return }
+      var text = comment.isEmpty ? "Voice feedback" : comment
+      if scoped, let mode = item.decisionMode {
+        let choice = decision == "pass" && !trimmed.isEmpty ? "notes" : decision
+        draftAnchor["decision"] = choice
+        draftAnchor["reviewed"] = mode.rawValue
+        text = trimmed.isEmpty ? decisionTitle(choice) : trimmed
+        if !trimmed.isEmpty { draftAnchor["note"] = trimmed }
+      } else if action == "decision" {
         draftAnchor["decision"] = decision
         for q in item.questions ?? [] {
           guard let answer = answers[q.id],
@@ -582,7 +666,7 @@ struct DeskReview: View {
       if let clip { files.append(try desk.save(Data(contentsOf: clip), ext: "m4a")) }
       if !suggestion.isEmpty { draftAnchor["suggestion"] = suggestion }
       try desk.add(
-        item, action: action, text: comment.isEmpty ? "Voice feedback" : comment,
+        item, action: action, text: text,
         anchor: draftAnchor, parent: parent, attachments: files)
       compose = false
     } catch { self.error = error.localizedDescription }

@@ -111,27 +111,49 @@ struct DeskReview: View {
         }
       }.padding(.vertical, 6)
     }
-    if let checked = step.checked {
-      let when = Date(timeIntervalSince1970: Double(checked)).formatted(date: .abbreviated, time: .shortened)
-      Text((step.ok == true ? "Handoff ready on the Mac · " : "Recheck failed · ") + when)
-        .font(.subheadline.bold())
-      Text(step.ok == true ? step.kind.handoff : "Ask production to check the launcher and private logs.")
-        .font(.caption)
+    if step.ok == false {
+      Text("The Mac couldn’t refresh this revision. Retry the check or contact production.")
+        .font(.subheadline)
     }
-    if let key = step.key, desk.paired {
+  }
+
+  @ViewBuilder private func checkControl(_ step: DeskStep) -> some View {
+    if step.canRequestCheck, let key = step.key, desk.paired {
       if desk.requestedCheck(item, key: key) {
         Label("Check requested · Sync for the result", systemImage: "clock").font(.subheadline)
       } else {
-        Button(step.checked == nil ? step.kind.title : "Recheck on Mac", systemImage: "desktopcomputer") {
+        Button(step.ok == false ? "Retry Mac check" : step.kind.title, systemImage: "desktopcomputer") {
           do { try desk.recheck(item, key: key) } catch { self.error = error.localizedDescription }
-        }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
-        Text("The Mac will check this revision and prepare a private handoff. No approval is recorded.")
-          .font(.caption).foregroundStyle(.secondary)
+        }.buttonStyle(.bordered)
+        Text("Checks status only. It can’t approve this step.").font(.caption).foregroundStyle(.secondary)
       }
-    } else {
-      Text(step.key == nil ? "Production needs to restore processing on the Mac."
-        : "Connect a paired Auto-Send file to request a check.").font(.caption)
+    } else if step.canRequestCheck {
+      Text("Pair Auto-Send to request a check.").font(.caption)
+    } else if step.key == nil && step.ok != true {
+      Text("Production must restore processing on the Mac.").font(.caption)
     }
+  }
+
+  @ViewBuilder private func productionTools(_ step: DeskStep?) -> some View {
+    if let checked = step?.checked ?? activity?.checked {
+      let when = Date(timeIntervalSince1970: Double(checked))
+      Text("Last check · \(when.formatted(date: .abbreviated, time: .shortened))")
+        .font(.caption).foregroundStyle(.secondary)
+    }
+    if let step, step.ok != false { checkControl(step) }
+    if let key = desk.doc?.followUps?[item.id] {
+      if desk.hasFollowUp(item, key: key) {
+        Label("Priority requested", systemImage: "clock")
+      } else if desk.paired {
+        Button(productionPhase == .queued ? "Move up queue" : "Flag for production", systemImage: "flag") {
+          do { try desk.prioritize(item, key: key) }
+          catch { self.error = error.localizedDescription }
+        }.buttonStyle(.bordered)
+      } else {
+        Text("Pair Auto-Send to request priority.").font(.caption)
+      }
+    }
+    handoff
   }
 
   private var handoff: some View {
@@ -163,52 +185,38 @@ struct DeskReview: View {
           Color.clear.frame(height: 1).id("desk-top")
           if let request = desk.doc?.requests[item.id], request.state == .waiting {
             VStack(alignment: .leading, spacing: 6) {
-              Label(productionPhase.rawValue, systemImage: productionPhase.icon).font(.subheadline.bold())
-              if let activity {
-                let date = Date(timeIntervalSince1970: Double(activity.checked))
-                Text("Last reported \(date.formatted(date: .abbreviated, time: .shortened))")
-                  .font(.caption).foregroundStyle(.secondary)
-              }
+              let step = desk.doc?.steps?[item.id]
+              Label(step?.heading ?? productionPhase.rawValue,
+                    systemImage: step?.needsHuman == true && step?.ok != false ? "person.badge.clock" : productionPhase.icon)
+                .font(.headline)
               Text(request.label).font(.body)
-              if let step = desk.doc?.steps?[item.id] { nextStep(step) }
-              if productionPhase == .stale {
-                Text("Sync to check the latest status. Production hasn’t confirmed whether this is still active.")
-                  .font(.caption)
-              } else if productionPhase == .running || productionPhase == .checking {
-                Text("Sync for the result. No decision is due.").font(.caption)
-              } else if let key = desk.doc?.followUps?[item.id] {
-                if desk.hasFollowUp(item, key: key) {
-                  Label(productionPhase == .queued
-                    ? "Queue request saved · Sync to confirm"
-                    : "Flag saved · Sync to confirm. Production still needs to act.", systemImage: "clock")
-                } else if desk.paired {
-                  Button(productionPhase == .queued ? "Move up queue" : "Flag for production", systemImage: "flag") {
-                    do { try desk.prioritize(item, key: key) }
-                    catch { self.error = error.localizedDescription }
-                  }.buttonStyle(.bordered)
-                  Text(productionPhase == .queued
-                    ? "Request an earlier turn for this check. Sync to confirm priority."
-                    : "Move this issue up the operator’s list. A person still needs to take the next step.")
-                    .font(.caption).foregroundStyle(.secondary)
-                } else if desk.indexOnly {
-                  Text("Pair this device in Connection to prioritize this issue.").font(.caption)
-                } else {
-                  Text("Use Note for guidance. Priority requests need a paired Auto-Send file.").font(.caption)
-                }
-              } else if desk.doc?.steps?[item.id] == nil {
-                Text(productionPhase == .stalled
-                  ? "Production must resolve this blocker. A flag or note alone won’t start the work."
-                  : "Use Note to send guidance to production.")
-                  .font(.caption).foregroundStyle(.secondary)
+              if let step {
+                nextStep(step)
+                if step.ok == false { checkControl(step) }
               }
-              if productionPhase != .running && productionPhase != .checking { handoff }
+              if productionPhase == .stale {
+                Text("Sync to check whether work is still running.").font(.caption)
+              } else if productionPhase == .running || productionPhase == .checking {
+                Text("Sync for the result.").font(.caption)
+              } else if let step, step.needsHuman {
+                DisclosureGroup("Production details") {
+                  VStack(alignment: .leading, spacing: 8) { productionTools(step) }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+                }.font(.subheadline)
+              } else {
+                productionTools(step)
+              }
             }.frame(maxWidth: .infinity, alignment: .leading).padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
           } else if let request = desk.doc?.requests[item.id], request.state == .action,
             desk.decisionStatus(item) != nil {
             Text("Decision saved · Sync to check whether production advanced.").font(.caption)
             handoff
           }
-          if item.kind != "story" { accessPanel }
+          if item.kind != "story" {
+            if activity != nil {
+              DisclosureGroup("AI data access") { accessPanel }.font(.subheadline)
+            } else { accessPanel }
+          }
           if !item.details.isEmpty { Text(item.details).foregroundStyle(.secondary) }
           if !item.blocks.isEmpty { script }
           if let media {
@@ -245,7 +253,7 @@ struct DeskReview: View {
       .navigationBarTitleDisplayMode(.inline)
       .safeAreaInset(edge: .bottom) {
         HStack {
-          Button("Note", systemImage: "square.and.pencil") { start() }
+          Button(activity == nil ? "Note" : "Send note to production", systemImage: "square.and.pencil") { start() }
           Spacer()
           if photo != nil || isModel || (motion && item.kind != "audio") {
             Button("Mark up", systemImage: "pencil.tip.crop.circle") { capture() }
@@ -541,11 +549,11 @@ struct DeskReview: View {
     VStack(alignment: .leading, spacing: 8) {
       let current = item.reviewAccess
       Label(
-        "AI review · " + (current?.access.label ?? "Unclassified"),
+        "AI data access · " + (current?.access.label ?? "Unclassified"),
         systemImage: current?.fixed == true ? "lock.fill" : "shield"
       )
       .font(.headline)
-      Text("This snapshot covers AI review only. Changes require producer confirmation.")
+      Text("The producer confirms changes to what AI may access.")
         .font(.footnote).foregroundStyle(.secondary)
       if let current, !current.fixed {
         Menu("Propose a change") {
@@ -629,6 +637,11 @@ struct DeskReview: View {
   var composer: some View {
     NavigationStack {
       Form {
+        if action == "note", desk.doc?.steps?[item.id]?.needsHuman == true,
+          draftAnchor["proposedAccess"] == nil {
+          Text("This note gives production guidance. It can’t sign off or override a review.")
+            .font(.subheadline).foregroundStyle(.secondary)
+        }
         if let quote = draftAnchor["quote"] {
           Section("Passage") {
             Text(quote)

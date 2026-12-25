@@ -522,7 +522,10 @@ struct DeskHome: View {
             if work.state == .waiting, let activity = desk.doc?.activity?[item.id] {
               let state = phase(item)
               let date = Date(timeIntervalSince1970: Double(activity.since))
-              Label("\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))", systemImage: state.icon).font(.caption.bold())
+              let step = desk.doc?.steps?[item.id]
+              let title = step?.heading ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
+              Label(title, systemImage: step?.needsHuman == true && step?.ok != false ? "person.badge.clock" : state.icon)
+                .font(.caption.bold())
                 .foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
             }
             Text(work.label).font(.caption.bold()).foregroundStyle(

@@ -168,6 +168,19 @@ struct DeskStep: Codable {
   let claims: [String: [String]]?
   let checked: Int?
   let ok: Bool?
+
+  // Rechecking cannot stand in for a person. A new blocker receives a fresh step.
+  var needsHuman: Bool { kind != .inspect }
+  var canRequestCheck: Bool { key != nil && !(needsHuman && ok == true) }
+  var heading: String {
+    if ok == false { return "Mac check failed" }
+    switch kind {
+    case .research: return "Researcher sign-off required"
+    case .recordings: return "Production must select recordings"
+    case .listen: return "Independent listening required"
+    case .inspect: return "Production issue"
+    }
+  }
 }
 
 struct DeskManifest: Codable {
@@ -1095,7 +1108,8 @@ extension ProductionDesk {
   }
   func recheck(_ row: DeskItem, key: String) throws {
     guard paired, doc?.requests[row.id]?.state == .waiting,
-      doc?.activity?[row.id]?.state == .stalled, doc?.steps?[row.id]?.key == key,
+      doc?.activity?[row.id]?.state == .stalled, let step = doc?.steps?[row.id],
+      step.canRequestCheck, step.key == key,
       !requestedCheck(row, key: key) else { throw ReviewError("Sync to check this request.") }
     try add(row, action: "note", text: "Recheck this edition and prepare the next handoff",
       anchor: ["recheckV1": key])

@@ -243,6 +243,14 @@
             await sync()
             guard doc?.workerSeen == 999, doc?.steps?[reference.id]?.claims?["C001"] == [reference.blocks[0].id],
               (try? recheck(reference, key: priority)) == nil else { throw ReviewError("Bad step binding.") }
+            for kind in [DeskStep.Kind.research, .recordings, .listen, .inspect] {
+              let done = DeskStep(kind: kind, key: check, claims: nil, checked: 1000, ok: true)
+              let failed = DeskStep(kind: kind, key: check, claims: nil, checked: 1000, ok: false)
+              guard done.canRequestCheck == (kind == .inspect), failed.canRequestCheck,
+                failed.heading == "Mac check failed",
+                kind != .research || done.heading == "Researcher sign-off required"
+              else { throw ReviewError("A completed check must not offer another human sign-off check.") }
+            }
             try recheck(reference, key: check)
             guard requestedCheck(reference, key: check), (try? recheck(reference, key: check)) == nil,
               (try? recheck(row, key: check)) == nil else { throw ReviewError("Duplicate check.") }

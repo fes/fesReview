@@ -148,12 +148,27 @@
             let event = try Data(contentsOf: file("event-\(note.id).json"))
             let acknowledged = DeskManifest(work: held.work,
               acknowledgments: (paired.acknowledgments ?? [:]).merging([note.id: DeskStore.hash(event)]) { _, new in new },
-              processingDevices: paired.processingDevices, pairingResults: held.pairingResults, version: paired.version,
+              processingDevices: paired.processingDevices, pairingAdmins: held.pairingAdmins, pairingResults: held.pairingResults, version: paired.version,
               id: paired.id, title: paired.title, items: paired.items)
             try JSONEncoder().encode(acknowledged).write(to: index)
             await sync(quiet: true)
             await sync(quiet: true)
             guard pending == 0, pollSeconds == 90 else { throw ReviewError("Receipt did not restore idle polling.") }
+            var cleared = acknowledged
+            cleared.pairingResults = nil
+            try JSONEncoder().encode(cleared).write(to: index)
+            await sync()
+            guard !pairingPending, autoLink?.pairing?.result == "paired"
+            else { throw ReviewError("Terminal pairing was replayed.") }
+            await requestPairing(peer, library: d.id)
+            cleared.pairingAdmins = nil
+            try JSONEncoder().encode(cleared).write(to: index)
+            await sync()
+            let document = try JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any]
+            guard !canPair, autoLink?.pairing == nil, let encoded = document?["body"] as? String,
+              let bytes = Data(base64Encoded: encoded),
+              let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              body["pairing"] == nil else { throw ReviewError("Revoked pairing was resent.") }
             notes = []
             await sync()
             guard notes.count == 2, pending == 0 else {

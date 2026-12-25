@@ -109,7 +109,7 @@ struct DeskReview: View {
                     do { try desk.prioritize(item, key: key) }
                     catch { self.error = error.localizedDescription }
                   }.buttonStyle(.bordered)
-                  Text("Moves this issue up the production queue. All review requirements stay in place.")
+                  Text("Ask production to move this issue up the queue. Sync to check for confirmation.")
                     .font(.caption).foregroundStyle(.secondary)
                 } else {
                   Text("Pair this device in Connection to prioritize this issue.").font(.caption)

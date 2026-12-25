@@ -396,7 +396,7 @@ struct DeskHome: View {
       }
   }
   private func pairingMessage(_ request: FeedbackLink.Pairing, _ doc: DeskManifest) -> String {
-    switch doc.pairingResults?[request.id] {
+    switch request.result ?? doc.pairingResults?[request.id] {
     case "paired": return "Device paired. Sync on the other device."
     case "declined": return "Pairing declined. Check the ID and feedback file with the operator."
     default: return Date().timeIntervalSince1970 - request.created > 600

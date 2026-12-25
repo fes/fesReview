@@ -473,6 +473,14 @@ final class ProductionDesk: ObservableObject {
     if expected == nil { path = [] }
     if doc?.id != current.id { sendIssue = nil }
     doc = current
+    if var link = autoLink, let request = link.pairing {
+      if !canPair { link.pairing = nil }
+      else if request.result == nil, let result = current.pairingResults?[request.id],
+        ["paired", "declined"].contains(result) { link.pairing?.result = result }
+      if link.pairing == nil || request.result != link.pairing?.result {
+        UserDefaults.standard.set(try JSONEncoder().encode(link), forKey: "send." + current.id)
+      }
+    }
     UserDefaults.standard.set(current.id, forKey: "desk.library")
     notes = try DeskStore.events(root, current)
     verifiedIndex = bytes
@@ -601,7 +609,11 @@ final class ProductionDesk: ObservableObject {
           throw ReviewError("Choose production.json. Device feedback files are selected in Auto-Send.")
         }
         try await readIndex(index)
-        try await sendFeedback()
+        do { try await sendFeedback() }
+        catch {
+          sendIssue = "Auto-Send paused · Retry Sync or export feedback"
+          throw error
+        }
         return
       }
       if folder == nil, drive == nil, let existing,
@@ -778,8 +790,9 @@ struct FeedbackLink: Codable {
   struct Pairing: Codable {
     let id, code: String
     let created: TimeInterval
+    var result: String? = nil
     func pending(in doc: DeskManifest) -> Bool {
-      let result = doc.pairingResults?[id]
+      let result = self.result ?? doc.pairingResults?[id]
       return Date().timeIntervalSince1970 - created < 600 && result != "paired" && result != "declined"
     }
     static func normalize(_ raw: String) -> String? {
@@ -830,9 +843,14 @@ struct FeedbackLink: Codable {
       target = try URL(resolvingBookmarkData: link.bookmark, options: .withoutUI,
                        relativeTo: nil, bookmarkDataIsStale: &stale)
     } else { throw ReviewError("Choose your device’s feedback file.") }
-    let pairing = link?.pairing.flatMap {
-      $0.pending(in: doc) ? $0 : nil
+    var attempt = link?.pairing
+    if let link, doc.processingDevices?.contains(link.identifier) != true ||
+      doc.pairingAdmins?.contains(link.identifier) != true { attempt = nil }
+    if let current = attempt, current.result == nil,
+      let result = doc.pairingResults?[current.id], ["paired", "declined"].contains(result) {
+      attempt?.result = result
     }
+    let pairing = attempt.flatMap { $0.pending(in: doc) ? $0 : nil }
     let signing = try key(doc.id)
     let publicKey = signing.publicKey.derRepresentation
     let code = String(DeskStore.hash(publicKey).prefix(20)).uppercased()
@@ -902,7 +920,7 @@ struct FeedbackLink: Codable {
           var refreshed = target
           refreshed.removeAllCachedResourceValues()
           return FeedbackLink(bookmark: try refreshed.bookmarkData(options: .minimalBookmark,
-            includingResourceValuesForKeys: nil, relativeTo: nil), slot: packet.slot, code: code, pairing: link?.pairing)
+            includingResourceValuesForKeys: nil, relativeTo: nil), slot: packet.slot, code: code, pairing: attempt)
         }
       }
       if let failure { throw failure }

@@ -239,3 +239,13 @@ A compatible receiver may include a recording comparison or first-listen assignm
 On the production Mac open the displayed path with Finder’s Go to Folder. A fresh listener uses only the player, listens once in full and completes the form that appears after playback. Give the downloaded review to production for validation. No invitations are sent. Recording comparison leaves selections, paid generation and approval with production. Private audio stays on the Mac.
 
 The optional assignment inside a stalled step contains a version-bound token, state and numbered timing information. A paired device sends an ordinary signed note with the sole anchor `assignmentV1` set to that token. Only the current receiver can issue the package. Older clients can continue reading the waiting item.
+
+### Review audio on a paired device
+
+When a publisher explicitly enables mobile review for an edition, open **My Work → Production tasks** and select the episode. The Mac instructions above apply to assignments without a mobile offer. Tap **Choose review audio** and select the exact ZIP or WAV shown in Files. Leave ZIP files intact. The app verifies and caches the audio on that device. An assignment with no available takes needs no file.
+
+- **Review takes** lets you hear a recording before choosing it, request a replacement or request all missing readings. You can resume saved choices on this device. Enter a reason and submit the complete set once.
+- **Set up first listen** opens a clean player with a temporary return PIN. Hand the device to a fresh listener after opening the player. Keep the app in the foreground with sound on. The listener completes the mix, records first impressions, locates the observation and submits. Use the PIN to return. It controls the handoff within the app only.
+- Leave Auto-Send connected and Sync for the production result. A receipt confirms delivery only. A request for recordings does not spend credits.
+
+The optional assignment field `mobile` identifies the exact media and questions for one edition. A signed note carries its token in `audioV1` and a JSON string in `response`. The receiving studio must validate the signer, current assignment, evidence and response before applying it. Share only material explicitly cleared for this exchange.

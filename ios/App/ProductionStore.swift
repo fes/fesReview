@@ -143,6 +143,47 @@ struct DeskActivity: Codable {
   }
 }
 
+struct AudioDeskOffer: Codable {
+  struct Line: Codable, Identifiable {
+    let number: Int
+    let role, text: String
+    let take: String?
+    let flags: Int
+    var id: Int { number }
+  }
+
+  let token, sha256: String
+  let lines: [Line]
+  let questions: [String: String]
+  let frames, fps: Int
+  var outcome: String?
+  var listen: Bool { lines.isEmpty }
+  var filename: String {
+    (listen ? "Listen-" : "Takes-") + String(token.prefix(12)).uppercased() + (listen ? ".wav" : ".zip")
+  }
+  var required: [String] { listen ? [sha256] : lines.compactMap(\.take) }
+
+  func valid(_ job: DeskAssignment) -> Bool {
+    func digest(_ s: String) -> Bool { DeskStore.blob(s + ".wav") }
+    guard job.state == .ready, digest(token),
+      outcome == nil || ["recorded","rework","held","requested","selected","blocked"].contains(outcome),
+      questions.count <= 16, questions.allSatisfy({ DeskStore.valid($0.key) && (1...500).contains($0.value.count) })
+      else { return false }
+    if listen {
+      return job.cues.isEmpty && digest(sha256) && (1...240).contains(fps)
+        && (2...100_000_000).contains(frames)
+    }
+    guard frames == 0, fps == 0, questions.isEmpty,
+      lines.map(\.number) == job.cues.map(\.number),
+      required.isEmpty ? sha256.isEmpty : digest(sha256) else { return false }
+    return zip(lines, job.cues).allSatisfy { line, cue in
+      line.role.count <= 160 && line.text.count <= 5000 && (0...1000).contains(line.flags)
+        && (line.take.map(digest) ?? true)
+        && ((cue.state == .fits || cue.state == .timing) == (line.take != nil))
+    }
+  }
+}
+
 struct DeskAssignment: Codable {
   struct Cue: Codable, Identifiable {
     enum State: String, Codable { case fits, timing, source, unchecked }
@@ -164,8 +205,9 @@ struct DeskAssignment: Codable {
   let state: State
   let cues: [Cue]
   var code: String? = nil
+  var mobile: AudioDeskOffer? = nil
   func valid(for kind: DeskStep.Kind) -> Bool {
-    guard token.utf8.count == 64, token.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }),
+    guard mobile?.valid(self) != false, token.utf8.count == 64, token.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }),
       code == (state == .ready ? String(token.prefix(12)).uppercased() : nil),
       kind == .listen || kind == .recordings,
       (kind == .listen) == cues.isEmpty, cues.count <= 5000 else { return false }
@@ -213,6 +255,12 @@ struct DeskStep: Codable {
   var canRequestCheck: Bool { assignment == nil && key != nil && !(needsHuman && ok == true) }
   var heading: String {
     if let assignment {
+      if let offer = assignment.mobile {
+        if offer.outcome == "blocked" { return "Production needs to check the return" }
+        if offer.outcome != nil { return "Review received by production" }
+        if offer.listen { return "Start a private first listen" }
+        return offer.required.isEmpty ? "Request recordings" : "Audition and choose takes"
+      }
       if kind == .listen {
         return assignment.state == .ready ? "First listen ready on Mac" : "Assign a listener"
       }
@@ -1241,6 +1289,21 @@ extension ProductionDesk {
       self.error = error.localizedDescription
     }
   }
+  func audioSubmitted(_ row: DeskItem, token: String) -> Bool {
+    notes.contains { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision
+      && $0.action == "note" && $0.anchor["audioV1"] == token }
+  }
+  func returnAudio(_ row: DeskItem, offer: AudioDeskOffer, fields: [String: String]) throws {
+    guard paired, doc?.requests[row.id]?.state == .waiting,
+      let current = doc?.steps?[row.id]?.assignment?.mobile, current.token == offer.token,
+      current.outcome == nil, !audioSubmitted(row, token: offer.token)
+    else { throw ReviewError("This assignment changed or was submitted. Sync to see its status.") }
+    let data = try JSONEncoder().encode(fields)
+    guard data.count < 64_000 else { throw ReviewError("Please shorten the feedback.") }
+    try add(row, action: "note", text: offer.listen ? "First listen submitted" : "Recording choices submitted",
+      anchor: ["audioV1": offer.token, "response": String(decoding: data, as: UTF8.self)])
+  }
+
   func requestedAssignment(_ row: DeskItem, _ assignment: DeskAssignment) -> Bool {
     notes.contains { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
       $0.author == Self.author && $0.action == "note" && $0.anchor == ["assignmentV1": assignment.token] }

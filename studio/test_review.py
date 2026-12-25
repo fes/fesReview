@@ -345,6 +345,22 @@ if __name__ == "__main__":
 
 
 class WorkListTests(unittest.TestCase):
+    def test_mobile_assignments_are_bounded(self):
+        audio = dict(token="c"*64, sha256="a"*64, frames=200, fps=24, lines=[], questions={})
+        job = dict(state="ready", cues=[], mobile=audio)
+        r.validate_mobile(job)
+        for bad in [dict(audio, file="../audio"), dict(audio, sha256=""), dict(audio, frames=0),
+                    dict(audio, questions={"../x":"test"}), dict(audio, fps=0), dict(audio, outcome="pass")]:
+            with self.assertRaises(ValueError):
+                r.validate_mobile(dict(job, mobile=bad))
+        line = dict(number=1, role="Voice", text="Hello", flags=1, take="b"*64)
+        voices = dict(job, cues=[dict(number=1, state="fits")],
+                      mobile=dict(audio, fps=0, frames=0, lines=[line]))
+        r.validate_mobile(voices)
+        for bad in [dict(line, take="../x"), dict(line, number=3), dict(line, flags=-1)]:
+            with self.assertRaises(ValueError):
+                r.validate_mobile(dict(voices, mobile=dict(voices["mobile"], lines=[bad])))
+
     def test_handoff_accepts_only_published_claim_lines(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

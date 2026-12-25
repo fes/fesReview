@@ -123,6 +123,37 @@ def media(path):
     return digest(path) + path.suffix.lower()
 
 
+def validate_mobile(job):
+    data = job["mobile"]
+    def sha(s):
+        return isinstance(s, str) and re.fullmatch("[0-9a-f]{64}", s)
+    need(job["state"] == "ready" and isinstance(data, dict)
+         and set(data) <= {"token", "sha256", "frames", "fps", "lines", "questions", "outcome"}
+         and sha(data.get("token")) and isinstance(data.get("lines"), list)
+         and isinstance(data.get("questions"), dict) and len(data["questions"]) <= 16
+         and all(code(k) and isinstance(v, str) and 0 < len(v) <= 500 for k,v in data["questions"].items())
+         and data.get("outcome") in (None, "recorded", "rework", "held", "selected", "requested", "blocked")
+         and type(data.get("frames")) is int and type(data.get("fps")) is int,
+         "Invalid mobile review")
+    if not job["cues"]:
+        need(not data["lines"] and sha(data.get("sha256")) and 1 < data["frames"] <= 100000000
+             and 1 <= data["fps"] <= 240, "Invalid listening assignment")
+        return
+    need(len(data["lines"]) == len(job["cues"]) and data["frames"] == data["fps"] == 0
+         and not data["questions"], "Check recording lines")
+    for line, cue in zip(data["lines"], job["cues"]):
+        need(isinstance(line, dict) and isinstance(cue, dict) and set(line) <=
+             {"number","role","text","take","flags"} and type(line.get("number")) is int
+             and line["number"] == cue.get("number")
+             and isinstance(line.get("role"), str) and len(line["role"]) <= 160
+             and isinstance(line.get("text"), str) and len(line["text"]) <= 5000
+             and type(line.get("flags")) is int and 0 <= line["flags"] <= 1000
+             and (sha(line.get("take")) if cue.get("state") in ("timing","fits") else "take" not in line),
+             "Invalid recording candidate")
+    need(sha(data.get("sha256")) if any("take" in line for line in data["lines"])
+         else data.get("sha256") == "", "Missing take package")
+
+
 def validate(doc):
     need(
         doc["version"] == 1 and code(doc["id"]) and doc["title"].strip(),
@@ -309,13 +340,15 @@ def validate(doc):
         if "assignment" in step:
             job = step["assignment"]
             need(isinstance(job, dict) and "key" in step and step["kind"] in ("listen", "recordings")
-                 and set(job) <= {"state", "token", "cues", "code"}
+                 and set(job) <= {"state", "token", "cues", "code", "mobile"}
                  and job.get("state") in ("available", "ready")
                  and isinstance(job.get("token"), str) and re.fullmatch("[0-9a-f]{64}", job["token"])
                  and (job.get("code") == job["token"][:12].upper() if job["state"] == "ready"
                       else "code" not in job)
                  and isinstance(job.get("cues"), list) and len(job["cues"]) <= 5000
                  and bool(job["cues"]) == (step["kind"] == "recordings"), "Invalid assignment")
+            if "mobile" in job:
+                validate_mobile(job)
             last = 0
             for cue in job["cues"]:
                 need(isinstance(cue, dict) and set(cue) <= {"number", "state", "overMS"}

@@ -319,10 +319,33 @@
             guard takes.valid(for: .recordings), !takes.valid(for: .listen) else {
               throw ReviewError("Wrong recording list.")
             }
+            let audioFixture = Data("synthetic audio".utf8)
+            let media = root.appendingPathComponent("sample.wav")
+            try audioFixture.write(to: media)
+            let listening = AudioDeskOffer(token: check, sha256: DeskStore.hash(audioFixture),
+              lines: [], questions: ["clue": "Was anything missing?"], frames: 240, fps: 24)
+            var enabled = DeskAssignment(token: priority, state: .ready, cues: [],
+              code: String(priority.prefix(12)).uppercased())
+            enabled.mobile = listening
+            action.assignment = enabled
+            updated.steps = [reference.id: action]
+            try JSONEncoder().encode(updated).write(to: index)
+            await sync()
+            try ReviewAudioFiles.load(listening, from: media, root: root)
+            try ReviewAudioFiles.check(file(listening.sha256 + ".wav"), sha: listening.sha256)
+            guard enabled.valid(for: .listen), !listening.valid(takes),
+              (try? ReviewAudioFiles.check(media, sha: priority)) == nil,
+              (try? returnAudio(row, offer: listening, fields: [:])) == nil
+            else { throw ReviewError("Incorrect audio scope.") }
+            try returnAudio(reference, offer: listening, fields: ["reviewer": "Synthetic"])
+            guard audioSubmitted(reference, token: check),
+              (try? returnAudio(reference, offer: listening, fields: [:])) == nil else {
+              throw ReviewError("Repeated listening response.")
+            }
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
-            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 4),
+            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 5),
             d.assigned(notes, author: Self.author).isEmpty
           else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }
         } else if step == "index" {

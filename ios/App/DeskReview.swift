@@ -1,10 +1,14 @@
 import AVFoundation
+import ZIPFoundation
+import CryptoKit
+import UniformTypeIdentifiers
 import SceneKit
 import SwiftUI
 
 struct DeskReview: View {
   @ObservedObject var desk: ProductionDesk
   let item: DeskItem
+  @State private var audioRoom: AudioDeskOffer?
   @State private var activityTime = Date()
   private var activity: DeskActivity? { desk.doc?.activity?[item.id] }
   private var productionPhase: DeskActivity.Display { activity?.display(at: activityTime) ?? .unknown }
@@ -87,7 +91,7 @@ struct DeskReview: View {
   }
 
   @ViewBuilder private func assignmentControls(_ job: DeskAssignment, listen: Bool) -> some View {
-    if !listen {
+    if !listen && job.mobile == nil {
       DisclosureGroup("Recording candidates · \(job.cues.count) cues") {
         LazyVStack(alignment: .leading, spacing: 8) {
           ForEach(job.cues.sorted { ($0.state == .fits ? 1 : 0, $0.number) <
@@ -100,7 +104,17 @@ struct DeskReview: View {
         }.padding(.vertical, 6)
       }
     }
-    if let code = job.code {
+    if let offer = job.mobile {
+      if let outcome = offer.outcome {
+        Text(outcome == "blocked" ? "Production must check this return before you retry." : "Production received your feedback.")
+      } else if desk.audioSubmitted(item, token: offer.token) {
+        Label("Saved · Sync to check production", systemImage: "checkmark.circle")
+      } else if desk.paired {
+        Button(offer.listen ? "Set up first listen" : offer.required.isEmpty ? "Request readings" : "Review takes",
+               systemImage: offer.listen ? "headphones" : "waveform") { audioRoom = offer }
+          .buttonStyle(.borderedProminent)
+      } else { Text("Pair Auto-Send to return this review.") }
+    } else if let code = job.code {
       let path = "~/Library/Application Support/fesReview/Assignments/\(code)/index.html"
       Text("On the production Mac, use Finder → Go → Go to Folder. Open this file.")
       Text(path).font(.footnote.monospaced()).textSelection(.enabled)
@@ -337,6 +351,9 @@ struct DeskReview: View {
           ProgressView("Preparing…").padding().background(
             .regularMaterial, in: RoundedRectangle(cornerRadius: 14))
         }
+      }
+      .fullScreenCover(item: $audioRoom) { offer in
+        DeskAudioRoom(desk: desk, item: item, offer: offer, directory: desk.root)
       }
       .sheet(isPresented: $reading) {
         NavigationStack {
@@ -931,5 +948,398 @@ private struct ReadingCopy: UIViewRepresentable {
 
   func updateUIView(_ view: UITextView, context: Context) {
     if view.text != text { view.text = text }
+  }
+}
+
+extension AudioDeskOffer: Identifiable { var id: String { token } }
+
+// Only the signed assignment determines what can be cached. Never unpack a
+// provider-supplied filename into the application directory.
+enum ReviewAudioFiles {
+  static func check(_ url: URL, sha: String) throws {
+    let source = try Review.regularFile(url)
+    let file = try FileHandle(forReadingFrom: source)
+    defer { try? file.close() }
+    var hasher = SHA256(), count = 0
+    while let bytes = try file.read(upToCount: 524288), !bytes.isEmpty {
+      count += bytes.count
+      guard count <= 512_000_000 else { throw ReviewError("Review audio is too large.") }
+      hasher.update(data: bytes)
+    }
+    guard count > 0, hasher.finalize().map({ String(format: "%02x", $0) }).joined() == sha
+    else { throw ReviewError("This file doesn’t match the current assignment. Choose the file shown in the app.") }
+  }
+
+  static func load(_ offer: AudioDeskOffer, from url: URL, root: URL) throws {
+    try coordinatedRead(url) { input in
+      let tmp = root.appendingPathComponent(".import-" + UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: tmp) }
+      let source = try Review.regularFile(input)
+      guard let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+        size > 0, size <= 512_000_000 else { throw ReviewError("Invalid review file size.") }
+      try FileManager.default.copyItem(at: source, to: tmp)
+      try check(tmp, sha: offer.sha256)
+      if offer.listen {
+        let dest = root.appendingPathComponent(offer.sha256 + ".wav")
+        if FileManager.default.fileExists(atPath: dest.path) {
+          _ = try FileManager.default.replaceItemAt(dest, withItemAt: tmp)
+        } else { try FileManager.default.moveItem(at: tmp, to: dest) }
+        return
+      }
+      let archive = try Archive(url: tmp, accessMode: .read)
+      var expected = Set(offer.required)
+      var budget = 512_000_000
+      for entry in archive {
+        let sha = String(entry.path.dropLast(4))
+        guard entry.type == .file, entry.path == sha + ".wav", DeskStore.blob(entry.path),
+          expected.remove(sha) != nil, entry.uncompressedSize <= UInt64(min(budget, 32_000_000))
+        else { throw ReviewError("Unexpected recording in this package.") }
+        var bytes = Data()
+        let crc = try archive.extract(entry) { part in
+          guard bytes.count + part.count <= Int(entry.uncompressedSize) else {
+            throw ReviewError("Incorrect recording size.")
+          }
+          bytes.append(part)
+        }
+        guard crc == entry.checksum, DeskStore.hash(bytes) == sha else {
+          throw ReviewError("This take changed. Sync for a current copy.")
+        }
+        budget -= bytes.count
+        try bytes.write(to: root.appendingPathComponent(sha + ".wav"), options: .atomic)
+      }
+      guard expected.isEmpty else { throw ReviewError("This package is missing recordings.") }
+    }
+  }
+}
+
+@MainActor
+private final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
+  @Published var playing = false
+  @Published var position = 0.0
+  @Published var duration = 0.0
+  @Published var completed = Set<String>()
+  @Published var issue: String?
+  var player: AVAudioPlayer?
+  var active: String?
+  private var watch: Task<Void, Never>?
+  private var uninterrupted = false
+
+  func stop() {
+    watch?.cancel()
+    player?.stop()
+    player = nil
+    active = nil
+    playing = false
+    position = 0
+    uninterrupted = false
+  }
+
+  func toggle(_ key: String, url: URL, start: Double = 0) {
+    if active == key && playing { pause(); return }
+    do {
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.playback)
+      try session.setActive(true)
+      guard session.outputVolume > 0 else { throw ReviewError("Turn the volume up before listening.") }
+      if active != key || player == nil {
+        stop()
+        let audio = try AVAudioPlayer(contentsOf: url)
+        guard audio.duration > 0 else { throw ReviewError("Empty recording.") }
+        audio.delegate = self
+        player = audio
+        duration = audio.duration
+        active = key
+        uninterrupted = start == 0
+        audio.currentTime = start
+      }
+      guard let audio = player, audio.play() else { throw ReviewError("Unable to play this recording.") }
+      playing = true
+      watch?.cancel()
+      watch = Task { [weak self] in
+        while !Task.isCancelled {
+          try? await Task.sleep(for: .milliseconds(250))
+          guard !Task.isCancelled, let self, self.playing, let audio = self.player else { return }
+          if session.outputVolume == 0 {
+            self.stop()
+            self.issue = "Sound was muted. A complete listen with sound is required."
+            return
+          }
+          if !audio.isPlaying { self.pause(); return }
+          self.position = audio.currentTime
+        }
+      }
+    } catch { stop(); issue = error.localizedDescription }
+  }
+  func pause() {
+    watch?.cancel()
+    player?.pause()
+    playing = false
+  }
+  nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+    Task { @MainActor [weak self] in
+      guard let self, self.player === player, let key = self.active else { return }
+      if flag && self.uninterrupted && AVAudioSession.sharedInstance().outputVolume > 0 {
+        self.completed.insert(key)
+      }
+      self.stop()
+    }
+  }
+}
+
+private struct DeskAudioRoom: View {
+  @ObservedObject var desk: ProductionDesk
+  let item: DeskItem
+  let offer: AudioDeskOffer
+  let directory: URL
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.scenePhase) private var phase
+  @StateObject private var player = DeskAudition()
+  @State private var picking = false
+  @State private var loading = true
+  @State private var ready = false
+  @State private var blind = false
+  @State private var submitted = false
+  @State private var pin = ""
+  @State private var unlock = ""
+  @State private var fields = [String: String]()
+  @State private var rated = false
+  @State private var attested = false
+  @State private var frame = 0.0
+  @State private var setup = 0.0
+  @State private var correction = ""
+  @State private var decision = "edit"
+  @State private var choices = [String: String]()
+  @State private var reason = ""
+  @State private var confirm = false
+  @State private var onlyOpen = false
+
+  private var draft: URL { directory.appendingPathComponent("choices-" + offer.token + ".json") }
+  private func file(_ sha: String) -> URL { directory.appendingPathComponent(sha + ".wav") }
+  private var heard: Bool { player.completed.contains(offer.sha256) }
+  private var needsFix: Bool { ["0","1","2"].contains(fields["score"] ?? "") }
+  private func nonempty(_ text: String?) -> Bool { !(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  private var answered: Bool {
+    (["reviewer","retelling","heard","evidence","score"] + Array(offer.questions.keys))
+      .allSatisfy { nonempty(fields[$0]) } && attested && heard
+  }
+  private func field(_ key: String, _ prompt: String) -> some View {
+    VStack(alignment: .leading) {
+      Text(prompt).font(.subheadline.bold())
+      TextField("Your answer", text: Binding(get: { fields[key] ?? "" }, set: { fields[key] = $0 }),
+                axis: .vertical).textFieldStyle(.roundedBorder)
+    }
+  }
+  private func clock(_ secs: Double) -> String { String(format: "%d:%02d", Int(secs)/60, Int(secs)%60) }
+
+  var body: some View {
+    NavigationStack {
+      List {
+        if loading {
+          ProgressView("Checking review files…")
+        } else if !ready {
+          Section("Choose once in Files") {
+            Text("Open My Reviews in Drive and choose the file below. It stays available offline on this device.")
+            Text(offer.filename).font(.body.monospaced()).textSelection(.enabled)
+            Button("Choose review audio", systemImage: "folder") { picking = true }
+          }
+        } else if !offer.listen {
+          recordingList
+        } else if !blind {
+          Section("Hand this device to a fresh listener") {
+            Text("Choose someone who hasn’t heard or been briefed on this episode. Enter a temporary return PIN, then give them the device after the clean player opens.")
+            SecureField("Return PIN · at least 4 digits", text: $pin).keyboardType(.numberPad)
+            Button("Open private player") { blind = true }
+              .disabled(pin.count < 4 || !pin.allSatisfy(\.isNumber))
+          }
+        } else {
+          if submitted {
+            Section { Label("Saved. Please return the device.", systemImage: "checkmark.circle") }
+          } else { firstListen }
+          Section("Return to owner") {
+            SecureField("Owner PIN", text: $unlock).keyboardType(.numberPad)
+            Button(submitted ? "Return to My Work" : "End session without submitting") {
+              if unlock == pin { player.stop(); dismiss() } else { unlock = ""; player.issue = "Check the return PIN." }
+            }
+          }
+        }
+      }
+      .navigationTitle(blind ? "First listen" : offer.listen ? "Private listening" : "Recordings")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        if !blind { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+      }
+    }
+    .interactiveDismissDisabled()
+    .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
+      if case .success(let url) = result { Task { await verify(url) } }
+      if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
+        player.issue = error.localizedDescription
+      }
+    }
+    .task { await verify(nil) }
+    .alert("Audio review", isPresented: .constant(player.issue != nil)) {
+      Button("OK") { player.issue = nil }
+    } message: { Text(player.issue ?? "") }
+    .confirmationDialog("Submit recording choices for this edition?", isPresented: $confirm) {
+      Button("Submit choices") { sendChoices() }
+    } message: { Text("Selected takes go to production for validation. Replacement requests do not spend credits.") }
+    .onChange(of: phase) { _, phase in if phase != .active { player.pause() } }
+    .onDisappear { player.stop() }
+  }
+
+  private func verify(_ input: URL?) async {
+    loading = true
+    let current = offer, dir = directory
+    do {
+      try await Task.detached {
+        if let input { try ReviewAudioFiles.load(current, from: input, root: dir) }
+        for sha in Set(current.required) {
+          try ReviewAudioFiles.check(dir.appendingPathComponent(sha + ".wav"), sha: sha)
+        }
+      }.value
+      if !current.listen, let data = try? Data(contentsOf: draft),
+         let stored = try? JSONDecoder().decode([String: String].self, from: data) {
+        choices = stored.filter { key, value in current.lines.contains {
+          String($0.number) == key && (value == "replace" || (value == "use" && $0.take != nil))
+        }}
+      }
+      ready = true
+    } catch {
+      ready = false
+      if input != nil { player.issue = error.localizedDescription }
+    }
+    loading = false
+  }
+
+  @ViewBuilder private var firstListen: some View {
+    if !heard {
+      Section("Listen once with sound") {
+        Text("You’ll be asked what happened after the recording ends.")
+        Button(player.playing ? "Pause" : player.active == nil ? "Play" : "Resume",
+               systemImage: player.playing ? "pause.fill" : "play.fill") {
+          player.toggle(offer.sha256, url: file(offer.sha256))
+        }.buttonStyle(.borderedProminent)
+        ProgressView(value: min(player.position, max(1, player.duration)), total: max(1, player.duration))
+        Text(clock(player.position) + " / " + clock(player.duration)).monospacedDigit()
+      }
+    } else if !rated {
+      Section("First impressions") {
+        field("reviewer", "Your name or private reviewer ID")
+        field("retelling", "What happened, why, and what changed by the end?")
+        field("heard", "What helped you follow the story? What was unclear?")
+        ForEach(offer.questions.keys.sorted(), id: \.self) { key in field(key, offer.questions[key]!) }
+        field("evidence", "Where did you lose the thread or understand the ending?")
+        Picker("Easy to follow?", selection: Binding(get: { fields["score"] ?? "" }, set: { fields["score"] = $0 })) {
+          Text("Choose").tag("")
+          Text("Clear the first time").tag("3")
+          Text("One small gap").tag("2")
+          Text("Several gaps").tag("1")
+          Text("Lost the story").tag("0")
+          Text("Unsure").tag("?")
+        }
+        Toggle("I’m a new listener. I heard it all with sound and had no briefing.", isOn: $attested)
+        Button("Save impressions and locate the moment") { rated = true }.disabled(!answered)
+      }
+    } else {
+      Section("Locate your observation") {
+        Text("Story moment · " + clock(frame / Double(offer.fps)))
+        Slider(value: $frame, in: 0...Double(offer.frames - 1), step: 1)
+        Button(player.playing ? "Stop replay" : "Replay from here") {
+          if player.playing { player.stop() } else {
+            player.stop()
+            player.toggle(offer.sha256, url: file(offer.sha256), start: frame / Double(offer.fps))
+          }
+        }
+        if player.playing {
+          Button("Mark current moment · " + clock(player.position)) {
+            frame = min(Double(offer.frames - 1), floor(player.position * Double(offer.fps)))
+          }
+        }
+        if needsFix {
+          Text("Earliest missing clue · " + clock(setup / Double(offer.fps)))
+          Slider(value: $setup, in: 0...max(1, frame), step: 1)
+          Picker("Change", selection: $decision) {
+            Text("Timing or mix").tag("edit")
+            Text("Spoken line").tag("voice")
+          }
+          TextField("What would have helped?", text: $correction, axis: .vertical)
+        }
+        Button("Submit first listen") {
+          var result = fields
+          result["frame"] = String(Int(frame))
+          result["confirmed"] = "complete-first-listen"
+          if needsFix {
+            result["setup"] = String(Int(setup))
+            result["correction"] = correction
+            result["action"] = decision
+          }
+          do {
+            try desk.returnAudio(item, offer: offer, fields: result)
+            player.stop()
+            submitted = true
+          } catch { player.issue = error.localizedDescription }
+        }.buttonStyle(.borderedProminent).disabled(!answered || (needsFix && (!nonempty(correction) || setup > frame)))
+      }
+    }
+  }
+
+  private func choose(_ number: Int, _ value: String) {
+    let key = String(number)
+    choices[key] = choices[key] == value ? nil : value
+    saveChoices()
+  }
+  private func saveChoices() {
+    do { try JSONEncoder().encode(choices).write(to: draft, options: [.atomic, .completeFileProtection]) }
+    catch { player.issue = "Couldn’t save these choices on this device." }
+  }
+  private func sendChoices() {
+    var result = choices
+    result["reason"] = reason
+    result["confirmed"] = "listened-to-selected"
+    do {
+      try desk.returnAudio(item, offer: offer, fields: result)
+      try? FileManager.default.removeItem(at: draft)
+      dismiss()
+    } catch { player.issue = error.localizedDescription }
+  }
+  @ViewBuilder private var recordingList: some View {
+    Section("Choices · \(choices.count) of \(offer.lines.count)") {
+      Text("Hear each take before choosing it. Your choices are saved on this device. Requests for new readings do not start paid recording.")
+      Toggle("Show remaining only", isOn: $onlyOpen)
+      if offer.lines.contains(where: { $0.take == nil }) {
+        Button("Request all missing readings") {
+          for line in offer.lines where line.take == nil { choices[String(line.number)] = "replace" }
+          saveChoices()
+        }
+      }
+      TextField("Reason for selections or directions for pickups", text: $reason, axis: .vertical)
+      Button("Review and submit choices") { player.stop(); confirm = true }
+        .disabled(choices.count != offer.lines.count || !nonempty(reason))
+    }
+    ForEach(offer.lines) { line in
+      let chosen = choices[String(line.number)]
+      if !onlyOpen || chosen == nil {
+        Section("Cue \(line.number) · \(line.role)") {
+          Text(line.text)
+          if let cue = desk.doc?.steps?[item.id]?.assignment?.cues.first(where: { $0.number == line.number }) {
+            Text(cue.label).font(.caption).foregroundStyle(.secondary)
+          }
+          if let take = line.take {
+            if line.flags > 0 { Text("Check for clarity, noise and distortion. Technical review flagged this take.").font(.caption) }
+            let key = String(line.number)
+            HStack {
+              Button(player.active == key && player.playing ? "Pause" : "Play", systemImage: "play.fill") {
+                player.toggle(key, url: file(take))
+              }
+              Button(chosen == "use" ? "Selected ✓" : "Use take") { choose(line.number, "use") }
+                .disabled(!player.completed.contains(key) && chosen != "use")
+            }.buttonStyle(.bordered)
+          }
+          Button(chosen == "replace" ? "New reading requested ✓" : "Request new reading") {
+            choose(line.number, "replace")
+          }.buttonStyle(.borderless)
+        }
+      }
+    }
   }
 }

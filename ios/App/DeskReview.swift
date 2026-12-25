@@ -34,7 +34,9 @@ struct DeskReview: View {
   }
   private var canSave: Bool {
     if voice != nil { return false }
-    if scoped { return reviewed && (decision == "pass" || !trimmed.isEmpty) }
+    if scoped {
+      return item.decisionMode?.choice(decision, reviewed: reviewed, note: trimmed) != nil
+    }
     return clip != nil || !trimmed.isEmpty
   }
   @State private var answers = [String: String]()
@@ -627,7 +629,7 @@ struct DeskReview: View {
       guard canSave else { return }
       var text = comment.isEmpty ? "Voice feedback" : comment
       if scoped, let mode = item.decisionMode {
-        let choice = decision == "pass" && !trimmed.isEmpty ? "notes" : decision
+        guard let choice = mode.choice(decision, reviewed: reviewed, note: trimmed) else { return }
         submission["decision"] = choice
         submission["reviewed"] = mode.rawValue
         text = trimmed.isEmpty ? decisionTitle(choice) : trimmed

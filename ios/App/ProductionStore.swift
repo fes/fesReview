@@ -48,6 +48,27 @@ struct DeskItem: Codable, Identifiable, Equatable {
     }
   }
 }
+// An omitted mode preserves legacy forms. Explicit null is a malformed scope.
+private extension KeyedDecodingContainer {
+  func decodeIfPresent(_ type: DeskItem.DecisionMode.Type, forKey key: Key) throws
+    -> DeskItem.DecisionMode?
+  {
+    contains(key) ? try decode(type, forKey: key) : nil
+  }
+}
+
+extension DeskItem.DecisionMode {
+  func choice(_ requested: String, reviewed: Bool, note: String) -> String? {
+    guard reviewed else { return nil }
+    let blank = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    if requested == "pass" { return blank ? "pass" : "notes" }
+    guard !blank, ["notes", "rework", "uncertain"].contains(requested)
+      || (self == .draft && requested == "check")
+    else { return nil }
+    return requested
+  }
+}
+
 struct DeskEvent: Codable, Identifiable {
   let version: Int
   let library, id, author, item, action, text: String

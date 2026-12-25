@@ -182,6 +182,16 @@ class ReviewTest(unittest.TestCase):
         anchor.update(decision="check", reviewed="stage-v1")
         with self.assertRaises(ValueError):
             r.event_check(event, doc)
+        anchor["decision"] = "notes"
+        r.put(self.root / "production.json", r.encode(doc), replace=True)
+        r.put(self.root / "event-id1.json", r.encode(event))
+        self.assertEqual(r.ingest(self.root, self.inbox), 1)
+        report = self.inbox / "example"
+        self.assertEqual(r.read(report / "queue.json")["events"][0]["decision"], "notes")
+        self.assertIn("decision · notes", (report / "index.html").read_text())
+        row["decisionMode"] = None
+        with self.assertRaises(ValueError):
+            r.validate(doc)
         row["decisionMode"] = "unrecognized"
         with self.assertRaises(ValueError):
             r.validate(doc)

@@ -102,6 +102,19 @@
               "questions":[{"id":"story","text":"Story and staging"}]}]}
             """
           let sample = try DeskStore.manifest(Data(example.utf8))
+          for invalid in ["null", #""unknown""#] {
+            let bad = example.replacingOccurrences(of: #""draft-v1""#, with: invalid)
+            guard (try? DeskStore.manifest(Data(bad.utf8))) == nil else {
+              throw ReviewError("Accepted an invalid decision mode.")
+            }
+          }
+          guard let mode = sample.items.first?.decisionMode,
+            mode.choice("pass", reviewed: false, note: "") == nil,
+            mode.choice("pass", reviewed: true, note: "Time it") == "notes",
+            mode.choice("pass", reviewed: true, note: "") == "pass",
+            mode.choice("check", reviewed: true, note: " ") == nil,
+            DeskItem.DecisionMode.stage.choice("check", reviewed: true, note: "No") == nil
+          else { throw ReviewError("Incorrect confirmation or notes requirement.") }
           var event = DeskEvent(
             version: 1, library: "fixture", id: "test", author: "reader", item: "d",
             action: "decision", text: "Check timing", revision: 1, parent: nil, created: 1,

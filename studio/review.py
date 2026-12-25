@@ -272,6 +272,20 @@ def validate(doc):
                 "Invalid assignment or superseded edition",
             )
             indexed.add(entry["item"])
+    activity = doc.get("activity", {})
+    waiting = {w["item"] for w in doc.get("work", []) if w["state"] == "waiting"}
+    need(isinstance(activity, dict), "Invalid production activity")
+    for item, update in activity.items():
+        need(
+            item in waiting
+            and isinstance(update, dict)
+            and set(update) == {"state", "since", "checked"}
+            and update["state"] in ("queued", "running", "stalled", "checking")
+            and type(update["since"]) is int
+            and type(update["checked"]) is int
+            and 0 < update["since"] <= update["checked"] < 100_000_000_000,
+            "Invalid production activity",
+        )
     receipts = doc.get("acknowledgments", {})
     need(
         isinstance(receipts, dict)
@@ -307,6 +321,8 @@ def publish(root, spec):
         doc["items"].extend(old["items"])
     if "work" in raw:
         doc["work"] = raw["work"]
+        if "activity" in raw:
+            doc["activity"] = raw["activity"]
     elif old and "work" in old:
         raise ValueError("Include the complete work list on refresh")
     if old and old.get("acknowledgments"):

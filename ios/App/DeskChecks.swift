@@ -105,6 +105,20 @@
             guard decisionStatus(reference) == nil else { throw ReviewError("Expected active item.") }
             var held = try await changeState(.waiting)
             let priority = String(repeating: "b", count: 64)
+            let running = DeskActivity(state: .running, since: 900, checked: 1000)
+            held.activity = [reference.id: running]
+            let live = try DeskStore.manifest(JSONEncoder().encode(held))
+            let sampleTime = Date(timeIntervalSince1970: 1000)
+            guard live.activity?[reference.id]?.display(at: sampleTime) == .running,
+              running.display(at: sampleTime.addingTimeInterval(300)) == .stale,
+              DeskActivity(state: .queued, since: 900, checked: 1000).display(at: sampleTime) == .queued,
+              DeskActivity(state: .queued, since: 900, checked: 1000).display(at: sampleTime.addingTimeInterval(601)) == .stale,
+              DeskActivity(state: .stalled, since: 900, checked: 1000).display(at: sampleTime.addingTimeInterval(601)) == .stalled
+            else { throw ReviewError("Activity did not expire as expected.") }
+            var unsafe = held
+            unsafe.activity = [row.id: running]
+            guard (try? DeskStore.manifest(JSONEncoder().encode(unsafe))) == nil
+            else { throw ReviewError("Activity overlapped a decision.") }
             held.followUps = [reference.id: priority]
             held.pairingAdmins = [link.identifier]
             try JSONEncoder().encode(held).write(to: index)

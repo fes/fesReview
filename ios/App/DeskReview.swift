@@ -5,6 +5,9 @@ import SwiftUI
 struct DeskReview: View {
   @ObservedObject var desk: ProductionDesk
   let item: DeskItem
+  @State private var activityTime = Date()
+  private var activity: DeskActivity? { desk.doc?.activity?[item.id] }
+  private var productionPhase: DeskActivity.Display { activity?.display(at: activityTime) ?? .unknown }
   @State private var block = ""
   @State private var jump = 0
   @State private var comment = ""
@@ -99,17 +102,31 @@ struct DeskReview: View {
           Color.clear.frame(height: 1).id("desk-top")
           if let request = desk.doc?.requests[item.id], request.state == .waiting {
             VStack(alignment: .leading, spacing: 6) {
-              Label("Waiting on production", systemImage: "hourglass").font(.subheadline.bold())
+              Label(productionPhase.rawValue, systemImage: productionPhase.icon).font(.subheadline.bold())
+              if let activity {
+                let date = Date(timeIntervalSince1970: Double(activity.checked))
+                Text("Last reported \(date.formatted(date: .abbreviated, time: .shortened))")
+                  .font(.caption).foregroundStyle(.secondary)
+              }
               Text(request.label).font(.body)
-              if let key = desk.doc?.followUps?[item.id] {
+              if productionPhase == .stale {
+                Text("Sync to check the latest status. Production hasn’t confirmed whether this is still active.")
+                  .font(.caption)
+              } else if productionPhase == .running || productionPhase == .checking {
+                Text("Sync for the result. No decision is due.").font(.caption)
+              } else if let key = desk.doc?.followUps?[item.id] {
                 if desk.hasFollowUp(item, key: key) {
-                  Label("Priority request saved · Sync for updates", systemImage: "clock")
+                  Label(productionPhase == .queued
+                    ? "Queue request saved · Sync to confirm"
+                    : "Flag saved · Sync to confirm. Production still needs to act.", systemImage: "clock")
                 } else if desk.paired {
-                  Button("Prioritize follow-up", systemImage: "flag") {
+                  Button(productionPhase == .queued ? "Move up queue" : "Flag for production", systemImage: "flag") {
                     do { try desk.prioritize(item, key: key) }
                     catch { self.error = error.localizedDescription }
                   }.buttonStyle(.bordered)
-                  Text("Ask production to move this issue up the queue. Sync to check for confirmation.")
+                  Text(productionPhase == .queued
+                    ? "Request an earlier turn for this check. Sync to confirm priority."
+                    : "Move this issue up the operator’s list. A person still needs to take the next step.")
                     .font(.caption).foregroundStyle(.secondary)
                 } else if desk.indexOnly {
                   Text("Pair this device in Connection to prioritize this issue.").font(.caption)
@@ -117,7 +134,9 @@ struct DeskReview: View {
                   Text("Use Note for guidance. Priority requests need a paired Auto-Send file.").font(.caption)
                 }
               } else {
-                Text("Use Note to send guidance while production handles this step.")
+                Text(productionPhase == .stalled
+                  ? "Production must resolve this blocker. A flag or note alone won’t start the work."
+                  : "Use Note to send guidance to production.")
                   .font(.caption).foregroundStyle(.secondary)
               }
             }.frame(maxWidth: .infinity, alignment: .leading).padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
@@ -166,8 +185,9 @@ struct DeskReview: View {
             Spacer()
           }
           if let status = desk.decisionStatus(item) {
-            Text(status).font(.caption.bold())
-              .foregroundStyle(.secondary)
+            if activity == nil {
+              Text(status).font(.caption.bold()).foregroundStyle(.secondary)
+            }
           } else if item.kind != "classification" {
             Menu {
               if let mode = item.decisionMode {
@@ -244,6 +264,7 @@ struct DeskReview: View {
       } message: {
         Text(error ?? "")
       }
+      .activityClock(desk.doc, time: $activityTime)
       .onDisappear {
         stage.pause()
         playback?.stop()

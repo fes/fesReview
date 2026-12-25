@@ -345,6 +345,34 @@ if __name__ == "__main__":
 
 
 class WorkListTests(unittest.TestCase):
+    def test_activity_is_optional_and_waiting_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            r.demo(root)
+            path, lib = root / "example.json", root / "Exchange"
+            spec = r.read(path)
+            spec["items"] = []
+            spec["work"] = [dict(item="words-2", state="waiting", label="Check")]
+            for state in ("queued", "running", "checking", "stalled"):
+                update = dict(state=state, since=10, checked=20)
+                spec["activity"] = {"words-2": update}
+                r.put(path, r.encode(spec), replace=True)
+                doc = r.publish(lib, path)
+                self.assertEqual(doc["activity"], spec["activity"])
+            for invalid in (
+                {"words-1": update}, {"words-2": dict(update, since=21)},
+                {"words-2": dict(update, state="approved")},
+                {"words-2": dict(update, since=True)},
+                {"words-2": dict(update, path="private")},
+            ):
+                with self.assertRaises(ValueError):
+                    r.validate(dict(doc, activity=invalid))
+            with self.assertRaises(ValueError):
+                r.validate(dict(doc, work=[dict(spec["work"][0], state="action")]))
+            del spec["activity"]
+            r.put(path, r.encode(spec), replace=True)
+            self.assertNotIn("activity", r.publish(lib, path))
+
     def test_assignment_refresh_preserves_editions(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

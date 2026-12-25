@@ -19,6 +19,42 @@ struct DeskHome: View {
   @State private var exporting = false
   @State private var show = ""
   @State private var category = "All"
+  @State private var activityTime = Date()
+  private func phase(_ item: DeskItem) -> DeskActivity.Display {
+    desk.doc?.activity?[item.id]?.display(at: activityTime) ?? .unknown
+  }
+  private var phases: [DeskActivity.Display] {
+    guard desk.doc?.activity?.isEmpty == false else { return [.unknown] }
+    return DeskActivity.Display.allCases
+  }
+  @ViewBuilder private var productionSummary: some View {
+    if desk.doc?.activity?.isEmpty == false {
+      let counts = Dictionary(grouping: waiting, by: phase)
+      Section("Production activity") {
+        HStack(alignment: .top, spacing: 4) {
+          ForEach([DeskActivity.Display.queued, .running, .stalled], id: \.self) { state in
+            let count = counts[state]?.count ?? 0
+            Button { browse("", state.rawValue) } label: {
+              VStack(spacing: 4) {
+                Text(String(count)).font(.title3.bold().monospacedDigit())
+                Text(state.rawValue).font(.caption.bold()).multilineTextAlignment(.center)
+              }.frame(maxWidth: .infinity)
+            }.buttonStyle(.borderless).disabled(count == 0)
+              .foregroundStyle(count == 0 ? Color.secondary : state == .stalled ? .orange : Color.accent)
+              .accessibilityLabel("\(count) \(state.rawValue)")
+          }
+        }
+        ForEach([DeskActivity.Display.checking, .stale, .unknown], id: \.self) { state in
+          if let rows = counts[state] {
+            Button { browse("", state.rawValue) } label: {
+              Label("\(state.rawValue) · \(rows.count)", systemImage: state.icon)
+                .font(.subheadline)
+            }
+          }
+        }
+      }.listRowBackground(Color.panel)
+    }
+  }
   private var shows: [String] { Set(items.map(\.show).filter { !$0.isEmpty }).sorted() }
   private var requests: [String: DeskRequest] { desk.doc?.requests ?? [:] }
   private var indexed: Bool { desk.doc?.work != nil }
@@ -53,6 +89,8 @@ struct DeskHome: View {
       if !show.isEmpty && item.show != show { return false }
       let state = lookup[item.id]?.state ?? .history
       if category == "My work" && !active.contains(item.id) { return false }
+      if let scope = DeskActivity.Display(rawValue: category),
+        state != .waiting || phase(item) != scope { return false }
       if category == "Waiting" && state != .waiting { return false }
       if category == "History" && state != .history { return false }
       if category == "Current" && state == .history { return false }
@@ -86,8 +124,12 @@ struct DeskHome: View {
                 let count = Set(members.filter { !$0.episode.isEmpty }.map(\.path)).count
                 let programs = count == 1 ? "1 program" : "\(count) programs"
                 let assigned = pending.filter { $0.show == name }.count
-                let held = waiting.filter { $0.show == name }.count
-                Text("\(programs) · \(assigned) to review" + (held == 0 ? "" : " · \(held) waiting"))
+                let held = waiting.filter { $0.show == name }
+                let breakdown = phases.compactMap { state -> String? in
+                  let n = held.filter { phase($0) == state }.count
+                  return n == 0 ? nil : " · \(n) " + (state == .unknown ? "waiting" : state.rawValue.lowercased())
+                }.joined()
+                Text("\(programs) · \(assigned) to review" + breakdown)
                   .font(.caption).foregroundStyle(.white.opacity(0.72))
               }
               Spacer()
@@ -110,7 +152,7 @@ struct DeskHome: View {
       Spacer()
       if indexed {
         Menu {
-          ForEach(["All", "My work", "Current", "Waiting", "History"], id: \.self) { name in
+          ForEach(["All", "My work", "Current", "Waiting", "History"] + phases.filter { $0 != .unknown }.map(\.rawValue), id: \.self) { name in
             Button(name) { category = name }
           }
         } label: {
@@ -149,6 +191,7 @@ struct DeskHome: View {
           List {
             if tab == 0 {
               seriesRows
+              productionSummary
               if let id = UserDefaults.standard.string(forKey: "last." + doc.id),
                 let item = doc.resumable(id),
                 item.decisionMode == nil || desk.decisionStatus(item) == nil
@@ -172,10 +215,13 @@ struct DeskHome: View {
                 Section("Ready to verify") { ForEach(follow) { entry($0) } }.listRowBackground(
                   Color.panel)
               }
-              if !waiting.isEmpty {
-                Section("Waiting on production · \(waiting.count)") {
-                  ForEach(waiting) { row($0) }
-                }.listRowBackground(Color.panel)
+              let grouped = Dictionary(grouping: waiting, by: phase)
+              ForEach(phases, id: \.self) { state in
+                if let rows = grouped[state] {
+                  Section("\(state.rawValue) · \(rows.count)") {
+                    ForEach(rows) { row($0) }
+                  }.listRowBackground(Color.panel)
+                }
               }
               if indexed {
                 Button("Previous reviews", systemImage: "clock.arrow.circlepath") {
@@ -242,6 +288,7 @@ struct DeskHome: View {
           }
         }
     }
+    .activityClock(desk.doc, time: $activityTime)
     .onChange(of: desk.doc?.id) { _, _ in
       connection = false
       pairingCode = ""
@@ -448,6 +495,12 @@ struct DeskHome: View {
             Label(status, systemImage: "checkmark.circle").font(.caption.bold())
               .foregroundStyle(.secondary)
           } else if let work = desk.doc?.work?.first(where: { $0.item == item.id }) {
+            if work.state == .waiting, let activity = desk.doc?.activity?[item.id] {
+              let state = phase(item)
+              let date = Date(timeIntervalSince1970: Double(activity.since))
+              Label("\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))", systemImage: state.icon).font(.caption.bold())
+                .foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
+            }
             Text(work.label).font(.caption.bold()).foregroundStyle(
               work.state == .action ? Color.accent : Color.white.opacity(0.75))
           } else if indexed {
@@ -502,4 +555,19 @@ private struct DeskExport: UIViewControllerRepresentable {
     UIDocumentPickerViewController(forExporting: files, asCopy: true)
   }
   func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+}
+
+// Recalculate cached running states at their deadlines, even when sync is offline.
+extension View {
+  func activityClock(_ doc: DeskManifest?, time: Binding<Date>) -> some View {
+    let deadlines = Set(doc?.activity?.values.compactMap(\.expires) ?? []).sorted()
+    return task(id: deadlines) {
+      time.wrappedValue = Date()
+      for date in deadlines where date > Date() {
+        do { try await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)), clock: .continuous) }
+        catch { return }
+        time.wrappedValue = Date()
+      }
+    }
+  }
 }

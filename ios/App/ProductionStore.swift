@@ -104,10 +104,50 @@ struct DeskRequest: Codable, Identifiable {
   let state: State
   var id: String { item }
 }
+// A production snapshot is informational. Only DeskRequest controls review authority.
+struct DeskActivity: Codable {
+  enum State: String, Codable { case queued, running, stalled, checking }
+  enum Display: String, CaseIterable {
+    case queued = "Queued", running = "In progress", stalled = "Stalled"
+    case checking = "Checking results", stale = "Update overdue", unknown = "Waiting on production"
+
+    var icon: String {
+      switch self {
+      case .queued: "clock"
+      case .running: "gearshape.2"
+      case .stalled: "exclamationmark.triangle"
+      case .checking: "checklist"
+      case .stale: "clock.badge.exclamationmark"
+      case .unknown: "hourglass"
+      }
+    }
+  }
+  let state: State
+  let since, checked: Int
+
+  var expires: Date? {
+    guard state != .stalled else { return nil }
+    return Date(timeIntervalSince1970: Double(checked) + (state == .running ? 300 : 600))
+  }
+
+  func display(at now: Date) -> Display {
+    if let expires, now >= expires || now.timeIntervalSince1970 < Double(checked) - 60 {
+      return .stale
+    }
+    switch state {
+    case .running: return .running
+    case .queued: return .queued
+    case .stalled: return .stalled
+    case .checking: return .checking
+    }
+  }
+}
+
 struct DeskManifest: Codable {
   let work: [DeskRequest]?
   let acknowledgments: [String: String]?
   var processingDevices: [String]? = nil
+  var activity: [String: DeskActivity]? = nil
   var followUps: [String: String]? = nil
   var pairingAdmins: [String]? = nil
   var pairingResults: [String: String]? = nil
@@ -224,6 +264,11 @@ struct DeskStore {
       else { throw bad }
     }
     let requests = doc.requests
+    for (item, update) in doc.activity ?? [:] {
+      guard requests[item]?.state == .waiting, update.since > 0,
+        update.since <= update.checked, update.checked < 100_000_000_000
+      else { throw bad }
+    }
     for (item, key) in doc.followUps ?? [:] {
       guard requests[item]?.state == .waiting, key.count == 64,
         key.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })

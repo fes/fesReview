@@ -193,7 +193,7 @@ struct DeskHome: View {
             Button { connection = true } label: {
               Label(desk.syncSummary, systemImage: desk.paired ? "checkmark.shield" : "link")
                 .font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
-                .foregroundStyle(desk.pending > 0 || desk.sendIssue != nil ||
+                .foregroundStyle(desk.pending > 0 || desk.indexIssue != nil || desk.sendIssue != nil ||
                   (desk.indexOnly && !desk.paired) ? Color.orange : Color.secondary)
             }.accessibilityHint("Show connection and pairing settings")
             Spacer(minLength: 0)
@@ -415,9 +415,13 @@ struct DeskHome: View {
     Form {
       if let doc = desk.doc {
         Section(doc.title) {
-          Text(desk.sendIssue ?? desk.status)
+          Text(desk.sendIssue ?? desk.indexIssue ?? desk.status)
+          if desk.indexIssue != nil && desk.indexOnly {
+            Button("Open library") { openingIndex = true }
+          }
           if desk.pending > 0 {
-            Text("\(desk.pending) pending").foregroundStyle(.orange)
+            Text("\(desk.pending) saved on this device without a confirmed receipt. No need to submit again.")
+              .foregroundStyle(.orange)
             Button("Export pending feedback") { exporting = true }
           }
           if desk.indexOnly {

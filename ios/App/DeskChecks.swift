@@ -191,8 +191,36 @@
             }
             guard !busy, status == "Feedback file checked", sendIssue == nil, pending == 1
             else { throw ReviewError("Immediate Auto-Send never completed.") }
+            let sentBytes = try Data(contentsOf: output)
+            let pendingFiles = outgoing
+            let wrapped = NSError(domain: "Synthetic", code: 2, userInfo: [
+              NSUnderlyingErrorKey: NSError(domain: NSCocoaErrorDomain, code: 4097)])
+            guard Self.interruptedProvider(wrapped),
+              !Self.interruptedProvider(ReviewError("Conflicting version")),
+              !Self.interruptedProvider(NSError(domain: NSCocoaErrorDomain, code: 4102))
+            else { throw ReviewError("Retried a non-transport error.") }
+            simulateReadInterruptions = 3
+            await sync()
+            guard simulateReadInterruptions == 1, indexIssue != nil, sendIssue == nil,
+              error?.contains("production.json") == true, syncSummary.contains("1 unconfirmed"),
+              outgoing == pendingFiles, try Data(contentsOf: output) == sentBytes
+            else { throw ReviewError("Missing receipt mistaken for failed delivery.") }
+            error = nil
+            await sync(quiet: true)
+            guard simulateReadInterruptions == 0, indexIssue == nil, sendIssue == nil,
+              pending == 1, try Data(contentsOf: output) == sentBytes
+            else { throw ReviewError("Library retry changed a saved submission.") }
+            simulateSendInterruptions = 3
+            await sync()
+            guard simulateSendInterruptions == 1, indexIssue == nil, sendIssue != nil,
+              error?.contains("Change feedback file") == true, outgoing == pendingFiles,
+              try Data(contentsOf: output) == sentBytes
+            else { throw ReviewError("A feedback failure was not recoverable.") }
+            error = nil
             status = "Retry"
             await sync(quiet: true)
+            guard simulateSendInterruptions == 0, try Data(contentsOf: output) == sentBytes
+            else { throw ReviewError("A retry duplicated delivery.") }
             guard pending == 1, pollSeconds == 45, status == "Feedback file checked",
               sendIssue == nil, let note = notes.first(where: { $0.action == "note" })
             else { throw ReviewError("Paired retry skipped an outstanding note.") }
@@ -251,6 +279,7 @@
                 kind != .research || done.heading == "Researcher sign-off required"
               else { throw ReviewError("A completed check must not offer another human sign-off check.") }
             }
+            simulateReadInterruptions = 2
             try recheck(reference, key: check)
             guard requestedCheck(reference, key: check), (try? recheck(reference, key: check)) == nil,
               (try? recheck(row, key: check)) == nil else { throw ReviewError("Duplicate check.") }
@@ -258,7 +287,18 @@
               try await Task.sleep(for: .milliseconds(50))
               if !busy && status == "Feedback file checked" { break }
             }
-            guard pending == 1, !busy, sendIssue == nil else { throw ReviewError("Recheck failed.") }
+            guard pending == 1, !busy, sendIssue == nil, indexIssue != nil,
+              let envelope = try JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any],
+              let body = envelope["body"] as? String, let bytes = Data(base64Encoded: body),
+              let batch = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              let sentEvents = batch["events"] as? [String], sentEvents.count == 1,
+              let only = outgoing.first, try Data(contentsOf: only).base64EncodedString() == sentEvents[0],
+              batch["pairing"] == nil
+            else { throw ReviewError("Paired delivery failed during a library outage.") }
+            await sync()
+            guard indexIssue == nil, sendIssue == nil, pending == 1 else {
+              throw ReviewError("A refresh incorrectly cleared a pending event.")
+            }
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,

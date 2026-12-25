@@ -492,6 +492,35 @@ final class ProductionDesk: ObservableObject {
   @Published var missing: DeskItem?
   @Published var busy = false
   @Published var sendIssue: String?
+  @Published private(set) var indexIssue: String?
+  #if REVIEW_SMOKE && targetEnvironment(simulator)
+  var simulateReadInterruptions = 0
+  var simulateSendInterruptions = 0
+  #endif
+
+  // Retry only a dropped Files helper connection. Authentication, data conflicts,
+  // changed libraries and malformed documents must retain their original errors.
+  static func interruptedProvider(_ error: Error) -> Bool {
+    var current: NSError? = error as NSError
+    for _ in 0..<5 {
+      guard let value = current else { break }
+      if value.domain == NSCocoaErrorDomain, [4097, 4099, 4101].contains(value.code) {
+        return true
+      }
+      current = value.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    return false
+  }
+
+  private func retryProvider<T>(_ operation: () async throws -> T) async throws -> T {
+    do { return try await operation() }
+    catch {
+      guard Self.interruptedProvider(error) else { throw error }
+      try await Task.sleep(for: .milliseconds(900))
+      try Task.checkCancellation()
+      return try await operation()
+    }
+  }
   var indexOnly: Bool {
     guard let id = doc?.id else { return false }
     return UserDefaults.standard.data(forKey: "index." + id) != nil
@@ -508,7 +537,7 @@ final class ProductionDesk: ObservableObject {
   private var sendingGeneration = UUID()
   private var unchangedChecks = 0
   private var canIdle: Bool {
-    guard indexOnly, pending == 0, sendIssue == nil, !pairingPending else { return false }
+    guard indexOnly, pending == 0, sendIssue == nil, indexIssue == nil, !pairingPending else { return false }
     guard let link = autoLink else { return true }
     return doc?.processingDevices?.contains(link.identifier) == true
   }
@@ -561,10 +590,12 @@ final class ProductionDesk: ObservableObject {
           }
         }
         let key = "index." + doc.id
-        let bookmark = try url.bookmarkData(
-          options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        // A valid saved bookmark doesn't need another round trip to Files.
+        let refresh = expected == nil || stale || UserDefaults.standard.data(forKey: key) == nil
+        let bookmark = refresh ? try url.bookmarkData(
+          options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) : nil
         if stored != data { try data.write(to: dest, options: .atomic) }
-        UserDefaults.standard.set(bookmark, forKey: key)
+        if let bookmark { UserDefaults.standard.set(bookmark, forKey: key) }
         for e in try DeskStore.events(dir, doc) where e.author == ProductionDesk.author {
           if let hash = doc.acknowledgments?[e.id],
             try DeskStore.hash(DeskStore.bytes(dir.appendingPathComponent("event-\(e.id).json")))
@@ -580,6 +611,7 @@ final class ProductionDesk: ObservableObject {
         return (doc, data)
       }
     }.value
+    indexIssue = nil
     guard let (current, bytes) = result else { return false }
     if expected == nil { path = [] }
     if doc?.id != current.id { sendIssue = nil }
@@ -669,6 +701,7 @@ final class ProductionDesk: ObservableObject {
     DeskCredential.clear(doc.id)
     UserDefaults.standard.removeObject(forKey: "index." + doc.id)
     UserDefaults.standard.removeObject(forKey: "folder." + doc.id)
+    indexIssue = nil
     status = "Offline · disconnected"
   }
   func select(_ id: String) {
@@ -682,6 +715,7 @@ final class ProductionDesk: ObservableObject {
       unchangedChecks = 0
       path = []
       doc = d
+      indexIssue = nil
       sendIssue = nil
       notes = feedback
       UserDefaults.standard.set(id, forKey: "desk.library")
@@ -703,6 +737,73 @@ final class ProductionDesk: ObservableObject {
       path.append(item.id)
     }
   }
+  private func syncFiles(index: URL?, bookmark: Data?, existing: String?, quiet: Bool) async {
+    let changed: Bool
+    do {
+      changed = try await retryProvider {
+        #if REVIEW_SMOKE && targetEnvironment(simulator)
+        if simulateReadInterruptions > 0 {
+          simulateReadInterruptions -= 1
+          throw NSError(domain: NSCocoaErrorDomain, code: 4097)
+        }
+        #endif
+        if let index {
+          guard !index.lastPathComponent.hasSuffix("-feedback.json") else {
+            throw ReviewError("Choose production.json. Device feedback files are selected in Auto-Send.")
+          }
+          return try await readIndex(index)
+        }
+        guard let bookmark, let existing else { throw ReviewError("Open the library again.") }
+        var stale = false
+        let url = try URL(resolvingBookmarkData: bookmark, options: .withoutUI,
+          relativeTo: nil, bookmarkDataIsStale: &stale)
+        return try await readIndex(url, expected: existing, stale: stale, reuse: quiet && canIdle)
+      }
+    } catch {
+      unchangedChecks = 0
+      if error is CancellationError { return }
+      let interrupted = Self.interruptedProvider(error)
+      var message = interrupted
+        ? "Files couldn’t refresh the library or check receipts. Use Open library to reselect production.json, then tap Sync."
+        : error.localizedDescription
+      if index == nil {
+        // A separate, already paired return file can still accept the exact saved events.
+        // Never fall back after an integrity failure or send a cached pairing request.
+        if interrupted, existing == doc?.id, paired, pending > 0, !pairingPending,
+          !Task.isCancelled {
+          do {
+            try await sendFeedback()
+            message = "Feedback file checked. Receipts are unavailable. Use Open library to reselect production.json."
+          } catch {
+            if error is CancellationError { return }
+            sendIssue = Self.interruptedProvider(error)
+              ? "Files couldn’t reach the feedback file. Your feedback is saved. Reconnect this device’s feedback file in Connection."
+              : error.localizedDescription
+          }
+        }
+        indexIssue = message
+        status = "Library refresh failed"
+      }
+      if !quiet { self.error = index == nil ? (sendIssue ?? message) : message }
+      return
+    }
+    let idle = quiet && index == nil && !changed && canIdle
+    unchangedChecks = idle ? min(3, unchangedChecks + 1) : 0
+    if idle {
+      status = autoLink == nil ? "Index unchanged · Manual export" : "Up to date · Auto-Send"
+      return
+    }
+    do { try await sendFeedback() }
+    catch {
+      if error is CancellationError { return }
+      let message = Self.interruptedProvider(error)
+        ? "Files couldn’t confirm delivery. Your feedback is saved. Tap the sync status, choose Change feedback file and reselect this device’s feedback file."
+        : error.localizedDescription
+      sendIssue = message
+      if !quiet { self.error = message }
+    }
+  }
+
   func sync(
     folder: URL? = nil, index: URL? = nil, request: String? = nil, quiet: Bool = false,
     drive: DeskDrive? = nil
@@ -714,30 +815,13 @@ final class ProductionDesk: ObservableObject {
       let existing = doc?.id
       if !quiet || index != nil || folder != nil || drive != nil { unchangedChecks = 0 }
       if let index {
-        guard !index.lastPathComponent.hasSuffix("-feedback.json") else {
-          throw ReviewError("Choose production.json. Device feedback files are selected in Auto-Send.")
-        }
-        try await readIndex(index)
-        do { try await sendFeedback() }
-        catch {
-          sendIssue = "Auto-Send paused · Retry Sync or export feedback"
-          throw error
-        }
+        await syncFiles(index: index, bookmark: nil, existing: existing, quiet: quiet)
         return
       }
       if folder == nil, drive == nil, let existing,
         let data = UserDefaults.standard.data(forKey: "index." + existing)
       {
-        var stale = false
-        let url = try URL(
-          resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil,
-          bookmarkDataIsStale: &stale)
-        let changed = try await readIndex(url, expected: existing, stale: stale, reuse: quiet && canIdle)
-        let idle = quiet && !changed && canIdle
-        unchangedChecks = idle ? min(3, unchangedChecks + 1) : 0
-        // Retain explicit provider verification on manual refresh and all retries.
-        if !idle { try await sendFeedback() }
-        else { status = autoLink == nil ? "Index unchanged · Manual export" : "Up to date · Auto-Send" }
+        await syncFiles(index: nil, bookmark: data, existing: existing, quiet: quiet)
         return
       }
       if folder == nil,
@@ -763,6 +847,7 @@ final class ProductionDesk: ObservableObject {
       if folder == nil, let existing,
         UserDefaults.standard.data(forKey: "folder." + existing) == nil
       {
+        indexIssue = nil
         status = "Offline · disconnected"
         if !quiet { self.error = "Reconnect this library to sync." }
         return
@@ -820,7 +905,6 @@ final class ProductionDesk: ObservableObject {
       status = "Folder checked"
     } catch {
       unchangedChecks = 0
-      if autoLink != nil && index == nil && folder == nil && drive == nil { sendIssue = "Auto-Send paused · Retry Sync or export feedback" }
       if index == nil && folder == nil && drive == nil { status = "Offline · retry sync" }
       if !quiet { self.error = error.localizedDescription }
     }
@@ -955,9 +1039,9 @@ struct FeedbackLink: Codable {
   static func send(_ doc: DeskManifest, from folder: URL, author: String,
                    selecting url: URL? = nil, link: FeedbackLink? = nil) throws -> FeedbackLink {
     let target: URL
+    var stale = false
     if let url { target = url }
     else if let link {
-      var stale = false
       target = try URL(resolvingBookmarkData: link.bookmark, options: .withoutUI,
                        relativeTo: nil, bookmarkDataIsStale: &stale)
     } else { throw ReviewError("Choose your device’s feedback file.") }
@@ -1033,6 +1117,9 @@ struct FeedbackLink: Codable {
             try handle.synchronize()
             guard try Data(contentsOf: value) == raw else { throw ReviewError("Could not verify the write.") }
           }
+          if url == nil, !stale, let link {
+            return FeedbackLink(bookmark: link.bookmark, slot: packet.slot, code: code, pairing: attempt)
+          }
           var refreshed = target
           refreshed.removeAllCachedResourceValues()
           return FeedbackLink(bookmark: try refreshed.bookmarkData(options: .minimalBookmark,
@@ -1078,7 +1165,11 @@ extension ProductionDesk {
   }
   var syncSummary: String {
     let count = pending
-    if sendIssue != nil { return count > 0 ? "Send paused · \(count) pending" : "Auto-Send paused · Retry" }
+    if indexOnly && indexIssue != nil {
+      let issue = sendIssue == nil ? "Refresh paused" : "Sync paused"
+      return count > 0 ? "\(issue) · \(count) unconfirmed" : "\(issue) · Retry"
+    }
+    if sendIssue != nil { return count > 0 ? "Send paused · \(count) unconfirmed" : "Auto-Send paused · Retry" }
     if status.hasPrefix("Offline") { return count > 0 ? "Offline · \(count) pending" : status }
     if pending > 0 { return indexOnly && autoLink == nil ? "\(pending) to export" : "\(pending) awaiting receipt" }
     if !indexOnly { return status }
@@ -1129,9 +1220,20 @@ extension ProductionDesk {
     guard selected != nil || link != nil else { return }
     let generation = sendingGeneration
     let dir = root, author = Self.author
-    var saved = try await Task.detached {
-      try FeedbackLink.send(d, from: dir, author: author, selecting: selected, link: selected == nil ? link : nil)
-    }.value
+    var saved = try await retryProvider {
+      guard generation == sendingGeneration, doc?.id == d.id, indexOnly else {
+        throw CancellationError()
+      }
+      #if REVIEW_SMOKE && targetEnvironment(simulator)
+      if simulateSendInterruptions > 0 {
+        simulateSendInterruptions -= 1
+        throw NSError(domain: NSCocoaErrorDomain, code: 4099)
+      }
+      #endif
+      return try await Task.detached {
+        try FeedbackLink.send(d, from: dir, author: author, selecting: selected, link: selected == nil ? link : nil)
+      }.value
+    }
     guard generation == sendingGeneration, doc?.id == d.id, indexOnly else { return }
     let stopped = "stoppedPair." + d.id + "." + saved.identifier
     if selected != nil, let data = UserDefaults.standard.data(forKey: stopped),

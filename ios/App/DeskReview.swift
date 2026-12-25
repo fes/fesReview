@@ -629,11 +629,8 @@ struct DeskReview: View {
       guard canSave else { return }
       var text = comment.isEmpty ? "Voice feedback" : comment
       if scoped, let mode = item.decisionMode {
-        guard let choice = mode.choice(decision, reviewed: reviewed, note: trimmed) else { return }
-        submission["decision"] = choice
-        submission["reviewed"] = mode.rawValue
-        text = trimmed.isEmpty ? decisionTitle(choice) : trimmed
-        if !trimmed.isEmpty { submission["note"] = trimmed }
+        (text, submission) = try mode.submission(
+          decision, reviewed: reviewed, comment: comment, anchor: draftAnchor)
       } else if action == "decision" {
         submission["decision"] = decision
         for q in item.questions ?? [] {

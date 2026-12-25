@@ -115,6 +115,23 @@
             mode.choice("check", reviewed: true, note: " ") == nil,
             DeskItem.DecisionMode.stage.choice("check", reviewed: true, note: "No") == nil
           else { throw ReviewError("Incorrect confirmation or notes requirement.") }
+          func submit(_ requested: String, _ comment: String, _ anchor: [String: String]) throws -> DeskEvent {
+            let value = try mode.submission(requested, reviewed: true, comment: comment, anchor: anchor)
+            let result = DeskEvent(
+              version: 1, library: "fixture", id: "trial", author: "reader", item: "d",
+              action: "decision", text: value.text, revision: 1, parent: nil, created: 1,
+              anchor: value.anchor, attachments: [])
+            return try DeskStore.event(JSONEncoder().encode(result), sample)
+          }
+          let annotated = try submit("pass", "  Keep the bell  ", [:])
+          let retried = try submit("pass", "", annotated.anchor)
+          let selected = try submit("check", "Timing", ["block": "L1", "quote": "Café bell."])
+          let removed = try submit("check", "Timing", [:])
+          guard annotated.anchor["decision"] == "notes", annotated.text == "Keep the bell",
+            retried.anchor["note"] == nil, retried.text == "Approve for draft",
+            selected.anchor["block"] == "L1", selected.anchor["decision"] == "check",
+            removed.anchor["block"] == nil, removed.anchor["quote"] == nil
+          else { throw ReviewError("The composer changed the decision or passage.") }
           var event = DeskEvent(
             version: 1, library: "fixture", id: "test", author: "reader", item: "d",
             action: "decision", text: "Check timing", revision: 1, parent: nil, created: 1,

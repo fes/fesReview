@@ -60,6 +60,20 @@ private extension KeyedDecodingContainer {
 extension DeskItem.DecisionMode {
   var approval: String { self == .draft ? "Approve for draft" : "Approve this stage" }
 
+  func submission(_ requested: String, reviewed: Bool, comment: String, anchor: [String: String])
+    throws -> (text: String, anchor: [String: String])
+  {
+    let note = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let result = choice(requested, reviewed: reviewed, note: note) else {
+      throw ReviewError("Confirm your review and complete the required note.")
+    }
+    var fields = anchor
+    fields["decision"] = result
+    fields["reviewed"] = rawValue
+    fields["note"] = note.isEmpty ? nil : note
+    return (note.isEmpty ? approval : note, fields)
+  }
+
   func choice(_ requested: String, reviewed: Bool, note: String) -> String? {
     guard reviewed else { return nil }
     let blank = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

@@ -286,6 +286,37 @@ def validate(doc):
             and 0 < update["since"] <= update["checked"] < 100_000_000_000,
             "Invalid production activity",
         )
+    for field in ("reported", "workerSeen"):
+        if field in doc:
+            need(type(doc[field]) is int and 0 < doc[field] < 100_000_000_000, "Invalid report time")
+    steps = doc.get("steps", {})
+    need(isinstance(steps, dict), "Invalid next steps")
+    items = {i["id"]: i for i in doc["items"]}
+    for item, step in steps.items():
+        need(
+            item in activity and activity[item]["state"] == "stalled"
+            and items[item]["kind"] == "direction"
+            and isinstance(step, dict)
+            and set(step) <= {"kind", "key", "claims", "ok", "checked"}
+            and step.get("kind") in ("research", "listen", "recordings", "inspect")
+            and ("key" not in step or (isinstance(step["key"], str)
+                and re.fullmatch("[0-9a-f]{64}", step["key"])))
+            and ("ok" in step) == ("checked" in step)
+            and ("ok" not in step or (type(step["ok"]) is bool and
+                type(step["checked"]) is int and 0 < step["checked"] < 100_000_000_000)),
+            "Invalid production handoff",
+        )
+        if "claims" in step:
+            lines = {b["id"] for b in items[item]["blocks"]}
+            claims = step["claims"]
+            need(
+                step["kind"] == "research" and isinstance(claims, dict)
+                and len(claims) <= 1000 and all(
+                    re.fullmatch("C[0-9]{1,8}", k) and isinstance(ids, list)
+                    and len(ids) <= len(lines) and all(isinstance(i, str) and i in lines for i in ids)
+                    for k, ids in claims.items()
+                ), "Unknown claim passage",
+            )
     receipts = doc.get("acknowledgments", {})
     need(
         isinstance(receipts, dict)
@@ -321,8 +352,9 @@ def publish(root, spec):
         doc["items"].extend(old["items"])
     if "work" in raw:
         doc["work"] = raw["work"]
-        if "activity" in raw:
-            doc["activity"] = raw["activity"]
+        for field in ("activity", "steps", "reported", "workerSeen"):
+            if field in raw:
+                doc[field] = raw[field]
     elif old and "work" in old:
         raise ValueError("Include the complete work list on refresh")
     if old and old.get("acknowledgments"):

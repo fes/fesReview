@@ -232,10 +232,29 @@
             guard try await readIndex(index, expected: d.id, stale: true, reuse: true) else {
               throw ReviewError("Stale bookmark was skipped.")
             }
+            let check = String(repeating: "f", count: 64)
+            var updated = cleared
+            updated.activity = [reference.id: DeskActivity(state: .stalled, since: 900, checked: 1000)]
+            updated.steps = [reference.id: DeskStep(kind: .research, key: check,
+              claims: ["C001": [reference.blocks[0].id]], checked: nil, ok: nil)]
+            updated.workerSeen = 999
+            updated.reported = 1000
+            try JSONEncoder().encode(updated).write(to: index)
+            await sync()
+            guard doc?.workerSeen == 999, doc?.steps?[reference.id]?.claims?["C001"] == [reference.blocks[0].id],
+              (try? recheck(reference, key: priority)) == nil else { throw ReviewError("Bad step binding.") }
+            try recheck(reference, key: check)
+            guard requestedCheck(reference, key: check), (try? recheck(reference, key: check)) == nil,
+              (try? recheck(row, key: check)) == nil else { throw ReviewError("Duplicate check.") }
+            for _ in 0..<100 {
+              try await Task.sleep(for: .milliseconds(50))
+              if !busy && status == "Feedback file checked" { break }
+            }
+            guard pending == 1, !busy, sendIssue == nil else { throw ReviewError("Recheck failed.") }
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
-            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 2),
+            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 3),
             d.assigned(notes, author: Self.author).isEmpty
           else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }
         } else if step == "index" {

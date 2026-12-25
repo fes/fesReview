@@ -86,6 +86,67 @@ struct DeskReview: View {
     return UIImage(contentsOfFile: desk.file(media.file).path)
   }
 
+  @ViewBuilder private func nextStep(_ step: DeskStep) -> some View {
+    if let claims = step.claims, !claims.isEmpty {
+      DisclosureGroup("View flagged claims (\(claims.count))") {
+        ForEach(claims.keys.sorted(), id: \.self) { name in
+          VStack(alignment: .leading, spacing: 6) {
+            Text(name).font(.caption.bold()).foregroundStyle(.secondary)
+            let ids = claims[name] ?? []
+            if ids.isEmpty { Text("Check the original on the production computer.") }
+            ForEach(ids, id: \.self) { id in
+              if let passage = item.blocks.first(where: { $0.id == id }) {
+                Button {
+                  block = id
+                  jump += 1
+                } label: {
+                  VStack(alignment: .leading, spacing: 3) {
+                    Text(passage.text).font(.subheadline).foregroundStyle(.primary)
+                    Label("Go to \(id)", systemImage: "arrow.down").font(.caption.bold())
+                  }
+                }.buttonStyle(.borderless)
+              }
+            }
+          }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+        }
+      }.padding(.vertical, 6)
+    }
+    if let checked = step.checked {
+      let when = Date(timeIntervalSince1970: Double(checked)).formatted(date: .abbreviated, time: .shortened)
+      Text((step.ok == true ? "Handoff ready on the Mac · " : "Recheck failed · ") + when)
+        .font(.subheadline.bold())
+      Text(step.ok == true ? step.kind.handoff : "Ask production to check the launcher and private logs.")
+        .font(.caption)
+    }
+    if let key = step.key, desk.paired {
+      if desk.requestedCheck(item, key: key) {
+        Label("Check requested · Sync for the result", systemImage: "clock").font(.subheadline)
+      } else {
+        Button(step.checked == nil ? step.kind.title : "Recheck on Mac", systemImage: "desktopcomputer") {
+          do { try desk.recheck(item, key: key) } catch { self.error = error.localizedDescription }
+        }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+        Text("The Mac will check this revision and prepare a private handoff. No approval is recorded.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+    } else {
+      Text(step.key == nil ? "Production needs to restore processing on the Mac."
+        : "Connect a paired Auto-Send file to request a check.").font(.caption)
+    }
+  }
+
+  private var handoff: some View {
+    Button("Copy handoff for operator", systemImage: "doc.on.doc") {
+      let route = desk.doc?.steps?[item.id]?.kind.handoff ?? "Inspect the assignment, returns and production diagnostics."
+      UIPasteboard.general.setItems([["public.utf8-plain-text":
+        "\(item.path) · R\(item.revision) · \(route)"]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
+      copiedHandoff = true
+    }.font(.subheadline).accessibilityHint("Copy an episode reference and next step on this device")
+    .alert("Handoff copied", isPresented: $copiedHandoff) {
+      Button("OK", role: .cancel) {}
+    } message: { Text("Paste the reference into your production session. Nothing was sent automatically.") }
+  }
+
+  @State private var copiedHandoff = false
   var body: some View {
     ScrollViewReader { proxy in
       ScrollView {
@@ -109,6 +170,7 @@ struct DeskReview: View {
                   .font(.caption).foregroundStyle(.secondary)
               }
               Text(request.label).font(.body)
+              if let step = desk.doc?.steps?[item.id] { nextStep(step) }
               if productionPhase == .stale {
                 Text("Sync to check the latest status. Production hasn’t confirmed whether this is still active.")
                   .font(.caption)
@@ -133,13 +195,18 @@ struct DeskReview: View {
                 } else {
                   Text("Use Note for guidance. Priority requests need a paired Auto-Send file.").font(.caption)
                 }
-              } else {
+              } else if desk.doc?.steps?[item.id] == nil {
                 Text(productionPhase == .stalled
                   ? "Production must resolve this blocker. A flag or note alone won’t start the work."
                   : "Use Note to send guidance to production.")
                   .font(.caption).foregroundStyle(.secondary)
               }
+              if productionPhase != .running && productionPhase != .checking { handoff }
             }.frame(maxWidth: .infinity, alignment: .leading).padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
+          } else if let request = desk.doc?.requests[item.id], request.state == .action,
+            desk.decisionStatus(item) != nil {
+            Text("Decision saved · Sync to check whether production advanced.").font(.caption)
+            handoff
           }
           if item.kind != "story" { accessPanel }
           if !item.details.isEmpty { Text(item.details).foregroundStyle(.secondary) }

@@ -44,6 +44,18 @@ struct DeskHome: View {
               .accessibilityLabel("\(count) \(state.rawValue)")
           }
         }
+        if let reported = desk.doc?.reported {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("Service report · " + Date(timeIntervalSince1970: Double(reported))
+              .formatted(date: .abbreviated, time: .shortened))
+            if let seen = desk.doc?.workerSeen {
+              Text("Worker last seen · " + Date(timeIntervalSince1970: Double(seen))
+                .formatted(date: .abbreviated, time: .shortened))
+            } else {
+              Text("No worker activity recorded yet")
+            }
+          }.font(.caption).foregroundStyle(.secondary)
+        }
         ForEach([DeskActivity.Display.checking, .stale, .unknown], id: \.self) { state in
           if let rows = counts[state] {
             Button { browse("", state.rawValue) } label: {
@@ -58,6 +70,13 @@ struct DeskHome: View {
   private var shows: [String] { Set(items.map(\.show).filter { !$0.isEmpty }).sorted() }
   private var requests: [String: DeskRequest] { desk.doc?.requests ?? [:] }
   private var indexed: Bool { desk.doc?.work != nil }
+  private var submitted: [DeskItem] {
+    let lookup = requests
+    let outstanding = Set(pending.map(\.id))
+    return latest.filter {
+      lookup[$0.id]?.state == .action && $0.decisionMode != nil && !outstanding.contains($0.id)
+    }
+  }
   private var waiting: [DeskItem] {
     let lookup = requests
     return latest.filter { lookup[$0.id]?.state == .waiting }
@@ -205,6 +224,11 @@ struct DeskHome: View {
                   Button("Browse AI review permissions") { tab = 1 }
                 }
               }.listRowBackground(Color.panel)
+              if !submitted.isEmpty {
+                Section("Submitted · Awaiting production update") {
+                  ForEach(submitted) { row($0) }
+                }.listRowBackground(Color.panel)
+              }
               let follow = desk.notes.filter { event in
                 event.action == "ready"
                   && !desk.notes.contains(where: { reply in

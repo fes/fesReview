@@ -143,11 +143,41 @@ struct DeskActivity: Codable {
   }
 }
 
+struct DeskStep: Codable {
+  enum Kind: String, Codable {
+    case research, recordings, listen, inspect
+    var title: String {
+      switch self {
+      case .research: "Prepare research review"
+      case .recordings: "Prepare recording checklist"
+      case .listen: "Check listening package"
+      case .inspect: "Run production diagnostics"
+      }
+    }
+    var handoff: String {
+      switch self {
+      case .research: "A researcher must check the original sources and record the findings."
+      case .recordings: "Production must select current takes before the audio check."
+      case .listen: "An independent listener must play the full mix in the private player."
+      case .inspect: "The operator must inspect the production report and resolve the first unmet prerequisite."
+      }
+    }
+  }
+  let kind: Kind
+  let key: String?
+  let claims: [String: [String]]?
+  let checked: Int?
+  let ok: Bool?
+}
+
 struct DeskManifest: Codable {
   let work: [DeskRequest]?
   let acknowledgments: [String: String]?
   var processingDevices: [String]? = nil
   var activity: [String: DeskActivity]? = nil
+  var steps: [String: DeskStep]? = nil
+  var reported: Int? = nil
+  var workerSeen: Int? = nil
   var followUps: [String: String]? = nil
   var pairingAdmins: [String]? = nil
   var pairingResults: [String: String]? = nil
@@ -268,6 +298,26 @@ struct DeskStore {
       guard requests[item]?.state == .waiting, update.since > 0,
         update.since <= update.checked, update.checked < 100_000_000_000
       else { throw bad }
+    }
+    for date in [doc.reported, doc.workerSeen].compactMap({ $0 }) {
+      guard date > 0, date < 100_000_000_000 else { throw bad }
+    }
+    for (item, step) in doc.steps ?? [:] {
+      guard doc.activity?[item]?.state == .stalled,
+        let row = doc.items.first(where: { $0.id == item }), row.kind == "direction",
+        (step.checked == nil) == (step.ok == nil) else { throw bad }
+      if let checked = step.checked, !(1..<100_000_000_000).contains(checked) { throw bad }
+      if let key = step.key, key.range(of: "^[0-9a-f]{64}$", options: .regularExpression) == nil {
+        throw bad
+      }
+      if let claims = step.claims {
+        let lines = Set(row.blocks.map(\.id))
+        guard step.kind == .research, claims.count <= 1000,
+          claims.allSatisfy({ name, ids in
+            name.range(of: "^C[0-9]{1,8}$", options: .regularExpression) != nil
+              && ids.count <= lines.count && Set(ids).isSubset(of: lines)
+          }) else { throw bad }
+      }
     }
     for (item, key) in doc.followUps ?? [:] {
       guard requests[item]?.state == .waiting, key.count == 64,
@@ -450,7 +500,9 @@ final class ProductionDesk: ObservableObject {
     return doc?.processingDevices?.contains(link.identifier) == true
   }
   var pollSeconds: Int {
-    guard canIdle else { return 45 }
+    guard canIdle, doc?.activity?.values.contains(where: {
+      $0.display(at: Date()) == .running
+    }) != true else { return 45 }
     return [45, 90, 180, 300][unchangedChecks]
   }
   func pollWhileActive() async {
@@ -1036,6 +1088,17 @@ extension ProductionDesk {
       sendIssue = "Pairing pending · Retry Sync"
       self.error = error.localizedDescription
     }
+  }
+  func requestedCheck(_ row: DeskItem, key: String) -> Bool {
+    notes.contains { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
+      $0.author == Self.author && $0.action == "note" && $0.anchor == ["recheckV1": key] }
+  }
+  func recheck(_ row: DeskItem, key: String) throws {
+    guard paired, doc?.requests[row.id]?.state == .waiting,
+      doc?.activity?[row.id]?.state == .stalled, doc?.steps?[row.id]?.key == key,
+      !requestedCheck(row, key: key) else { throw ReviewError("Sync to check this request.") }
+    try add(row, action: "note", text: "Recheck this edition and prepare the next handoff",
+      anchor: ["recheckV1": key])
   }
   func hasFollowUp(_ row: DeskItem, key: String) -> Bool {
     notes.contains { $0.item == row.id && $0.revision == row.revision &&

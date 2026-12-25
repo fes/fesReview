@@ -345,6 +345,27 @@ if __name__ == "__main__":
 
 
 class WorkListTests(unittest.TestCase):
+    def test_handoff_accepts_only_published_claim_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            r.demo(root)
+            doc = r.load(root / "Exchange")
+            item = next(i for i in doc["items"] if i["id"] == "words-2")
+            item["kind"] = "direction"
+            doc["work"] = [dict(state="waiting", item="words-2", label="Review")]
+            doc["activity"] = {"words-2": dict(state="stalled", since=1, checked=2)}
+            step = dict(kind="research", claims={"C001": [item["blocks"][0]["id"]]}, key="a"*64)
+            doc["steps"] = {"words-2": step}
+            r.validate(doc)
+            for invalid in (dict(step, kind="inspect"), dict(step, claims={"C001": ["private"]}),
+                            dict(step, ok=True), dict(step, key="unknown"),
+                            dict(step, extra="secret")):
+                with self.assertRaises(ValueError):
+                    r.validate(dict(doc, steps={"words-2": invalid}))
+            doc["activity"]["words-2"]["state"] = "running"
+            with self.assertRaises(ValueError):
+                r.validate(doc)
+
     def test_activity_is_optional_and_waiting_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

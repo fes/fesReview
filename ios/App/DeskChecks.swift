@@ -152,6 +152,11 @@
             expired.result = "expired"
             guard expired.reconciled(in: held).result == "paired",
               !request.pending(in: held) else { throw ReviewError("Pairing still pending.") }
+            let completed = expired.reconciled(in: held)
+            var conflicting = held
+            conflicting.pairingResults = [request.id: "declined"]
+            guard completed.reconciled(in: conflicting).result == "conflict"
+            else { throw ReviewError("Changed pairing result.") }
             status = "Waiting for save"
             try prioritize(reference, key: priority)
             guard (try? prioritize(reference, key: priority)) == nil,

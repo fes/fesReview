@@ -339,7 +339,7 @@ struct DeskHome: View {
         Section(doc.title) {
           Text(desk.sendIssue ?? desk.status)
           if desk.pending > 0 {
-            Text("\(desk.pending) awaiting receipt").foregroundStyle(.orange)
+            Text("\(desk.pending) pending").foregroundStyle(.orange)
             Button("Export pending feedback") { exporting = true }
           }
           if desk.indexOnly {
@@ -403,6 +403,7 @@ struct DeskHome: View {
   private func pairingMessage(_ request: FeedbackLink.Pairing, _ doc: DeskManifest) -> String {
     switch request.result ?? doc.pairingResults?[request.id] {
     case "paired": return "Device paired. Sync on the other device."
+    case "conflict": return "Conflicting pairing results. Verify both devices with the operator."
     case "declined": return "Pairing declined. Check the ID and feedback file with the operator."
     default: return !request.pending(in: doc)
       ? "Confirmation expired. Check the other device before trying again."

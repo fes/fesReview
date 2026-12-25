@@ -792,14 +792,15 @@ struct FeedbackLink: Codable {
     func reconciled(in doc: DeskManifest) -> Self {
       var copy = self
       if let decision = doc.pairingResults?[id], ["paired", "declined"].contains(decision) {
-        copy.result = decision
+        if let result, result != "expired", result != decision { copy.result = "conflict" }
+        else { copy.result = decision }
       } else if result == nil && !pending(in: doc) { copy.result = "expired" }
       return copy
     }
     func pending(in doc: DeskManifest) -> Bool {
       let result = self.result ?? doc.pairingResults?[id]
       let age = Date().timeIntervalSince1970 - created
-      return (0..<600).contains(age) && !["paired", "declined", "expired"].contains(result ?? "")
+      return (0..<600).contains(age) && !["paired", "declined", "expired", "conflict"].contains(result ?? "")
     }
     static func normalize(_ raw: String) -> String? {
       let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1005,6 +1006,10 @@ extension ProductionDesk {
   }
   func connectFeedback(_ url: URL) async {
     guard !busy else { return }
+    guard !pairingPending else {
+      error = "Sync the current pairing request or wait for it to expire before changing files."
+      return
+    }
     unchangedChecks = 0
     busy = true
     defer { busy = false }

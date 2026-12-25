@@ -239,7 +239,13 @@ struct DeskHome: View {
                 Section("Ready to verify") { ForEach(follow) { entry($0) } }.listRowBackground(
                   Color.panel)
               }
-              let grouped = Dictionary(grouping: waiting, by: phase)
+              let tasks = waiting.filter { doc.steps?[$0.id]?.assignment != nil }
+              if !tasks.isEmpty {
+                Section("Production tasks · \(tasks.count)") {
+                  ForEach(tasks) { row($0) }
+                }.listRowBackground(Color.panel)
+              }
+              let grouped = Dictionary(grouping: waiting.filter { doc.steps?[$0.id]?.assignment == nil }, by: phase)
               ForEach(phases, id: \.self) { state in
                 if let rows = grouped[state] {
                   Section("\(state.rawValue) · \(rows.count)") {
@@ -528,7 +534,8 @@ struct DeskHome: View {
               let date = Date(timeIntervalSince1970: Double(activity.since))
               let step = desk.doc?.steps?[item.id]
               let title = step?.heading ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
-              Label(title, systemImage: step?.needsHuman == true && step?.ok != false ? "person.badge.clock" : state.icon)
+              let requested = step?.assignment.map { $0.state == .available && desk.requestedAssignment(item, $0) } ?? false
+              Label(requested ? "Requested · Waiting for Mac" : title, systemImage: step?.needsHuman == true && step?.ok != false ? "person.badge.clock" : state.icon)
                 .font(.caption.bold())
                 .foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
             }

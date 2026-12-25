@@ -299,10 +299,30 @@
             guard indexIssue == nil, sendIssue == nil, pending == 1 else {
               throw ReviewError("A refresh incorrectly cleared a pending event.")
             }
+            let job = DeskAssignment(token: priority, state: .available, cues: [])
+            var action = DeskStep(kind: .listen, key: check, claims: nil, checked: 1000, ok: true)
+            action.assignment = job
+            updated.steps = [reference.id: action]
+            try JSONEncoder().encode(updated).write(to: index)
+            await sync()
+            guard doc?.steps?[reference.id]?.assignment?.token == priority,
+              !action.canRequestCheck, !job.valid(for: .recordings),
+              (try? createAssignment(reference, token: check)) == nil,
+              (try? createAssignment(row, token: priority)) == nil else {
+              throw ReviewError("Wrong assignment target.")
+            }
+            try createAssignment(reference, token: priority)
+            guard requestedAssignment(reference, job), (try? createAssignment(reference, token: priority)) == nil
+            else { throw ReviewError("Repeated listener assignment.") }
+            let takes = DeskAssignment(token: check, state: .ready,
+              cues: [.init(number: 1, state: .timing, overMS: 42)], code: String(check.prefix(12)).uppercased())
+            guard takes.valid(for: .recordings), !takes.valid(for: .listen) else {
+              throw ReviewError("Wrong recording list.")
+            }
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
-            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 3),
+            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 4),
             d.assigned(notes, author: Self.author).isEmpty
           else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }
         } else if step == "index" {

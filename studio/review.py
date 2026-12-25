@@ -297,7 +297,7 @@ def validate(doc):
             item in activity and activity[item]["state"] == "stalled"
             and items[item]["kind"] == "direction"
             and isinstance(step, dict)
-            and set(step) <= {"kind", "key", "claims", "ok", "checked"}
+            and set(step) <= {"kind", "key", "claims", "ok", "checked", "assignment"}
             and step.get("kind") in ("research", "listen", "recordings", "inspect")
             and ("key" not in step or (isinstance(step["key"], str)
                 and re.fullmatch("[0-9a-f]{64}", step["key"])))
@@ -306,6 +306,24 @@ def validate(doc):
                 type(step["checked"]) is int and 0 < step["checked"] < 100_000_000_000)),
             "Invalid production handoff",
         )
+        if "assignment" in step:
+            job = step["assignment"]
+            need(isinstance(job, dict) and "key" in step and step["kind"] in ("listen", "recordings")
+                 and set(job) <= {"state", "token", "cues", "code"}
+                 and job.get("state") in ("available", "ready")
+                 and isinstance(job.get("token"), str) and re.fullmatch("[0-9a-f]{64}", job["token"])
+                 and (job.get("code") == job["token"][:12].upper() if job["state"] == "ready"
+                      else "code" not in job)
+                 and isinstance(job.get("cues"), list) and len(job["cues"]) <= 5000
+                 and bool(job["cues"]) == (step["kind"] == "recordings"), "Invalid assignment")
+            last = 0
+            for cue in job["cues"]:
+                need(isinstance(cue, dict) and set(cue) <= {"number", "state", "overMS"}
+                     and type(cue.get("number")) is int and last < cue["number"] <= 100000
+                     and cue.get("state") in ("fits", "timing", "source", "unchecked")
+                     and ((type(cue.get("overMS")) is int and 0 < cue["overMS"] <= 86400000)
+                          if cue["state"] == "timing" else "overMS" not in cue), "Invalid cue")
+                last = cue["number"]
         if "claims" in step:
             lines = {b["id"] for b in items[item]["blocks"]}
             claims = step["claims"]

@@ -362,6 +362,16 @@ class WorkListTests(unittest.TestCase):
                             dict(step, extra="secret")):
                 with self.assertRaises(ValueError):
                     r.validate(dict(doc, steps={"words-2": invalid}))
+            job = dict(token="b"*64, state="available", cues=[])
+            handoff = dict(kind="listen", key="a"*64, assignment=job)
+            r.validate(dict(doc, steps={"words-2": handoff}))
+            ready = dict(job, state="ready", code="B"*12,
+                         cues=[dict(number=1, state="timing", overMS=41)])
+            r.validate(dict(doc, steps={"words-2": dict(handoff, kind="recordings", assignment=ready)}))
+            for invalid in [dict(job, state="ready"), dict(job, path="secret"), dict(job, token="bad"),
+                            dict(job, code="B"*12), ready]:
+                with self.assertRaises(ValueError):
+                    r.validate(dict(doc, steps={"words-2": dict(handoff, assignment=invalid)}))
             doc["activity"]["words-2"]["state"] = "running"
             with self.assertRaises(ValueError):
                 r.validate(doc)

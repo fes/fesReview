@@ -86,7 +86,53 @@ struct DeskReview: View {
     return UIImage(contentsOfFile: desk.file(media.file).path)
   }
 
+  @ViewBuilder private func assignmentControls(_ job: DeskAssignment, listen: Bool) -> some View {
+    if !listen {
+      DisclosureGroup("Recording candidates · \(job.cues.count) cues") {
+        LazyVStack(alignment: .leading, spacing: 8) {
+          ForEach(job.cues.sorted { ($0.state == .fits ? 1 : 0, $0.number) <
+            ($1.state == .fits ? 1 : 0, $1.number) }) { cue in
+            HStack {
+              Text("Cue \(cue.number)").bold()
+              Text(cue.label).foregroundStyle(cue.state == .timing ? Color.orange : Color.secondary)
+            }.font(.subheadline)
+          }
+        }.padding(.vertical, 6)
+      }
+    }
+    if let code = job.code {
+      let path = "~/Library/Application Support/fesReview/Assignments/\(code)/index.html"
+      Text("On the production Mac, use Finder → Go → Go to Folder. Open this file.")
+      Text(path).font(.footnote.monospaced()).textSelection(.enabled)
+      Button("Copy Mac path", systemImage: "doc.on.doc") {
+        UIPasteboard.general.setItems([["public.utf8-plain-text": path]],
+          options: [.expirationDate: Date().addingTimeInterval(600)])
+      }.buttonStyle(.bordered)
+      Text(listen
+        ? "Open only the player for a new listener. After full playback they complete the form and download the review for production to import."
+        : "Compare takes in the playback list. Production must confirm the selections before the mix can advance.")
+        .font(.subheadline)
+    } else if desk.requestedAssignment(item, job) {
+      Label("Requested · Sync for the Mac’s confirmation", systemImage: "clock")
+    } else if desk.paired {
+      Button(listen ? "Create listener assignment" : "Prepare playback list",
+             systemImage: listen ? "headphones" : "waveform") {
+        do { try desk.createAssignment(item, token: job.token) }
+        catch { self.error = error.localizedDescription }
+      }.buttonStyle(.borderedProminent)
+      Text(listen
+        ? "Choose someone unfamiliar with the episode. You’ll get a private player on the Mac to hand to them. No invitation is sent."
+        : "The Mac checks available takes and lists missing lines. No take is selected and no credits are spent.")
+        .font(.caption).foregroundStyle(.secondary)
+    } else {
+      Text("Pair Auto-Send to create this assignment.").font(.subheadline)
+    }
+  }
+
   @ViewBuilder private func nextStep(_ step: DeskStep) -> some View {
+    if let job = step.assignment {
+      assignmentControls(job, listen: step.kind == .listen)
+    }
     if let claims = step.claims, !claims.isEmpty {
       DisclosureGroup("View flagged claims (\(claims.count))") {
         ForEach(claims.keys.sorted(), id: \.self) { name in
@@ -111,7 +157,7 @@ struct DeskReview: View {
         }
       }.padding(.vertical, 6)
     }
-    if step.ok == false {
+    if step.ok == false && step.assignment == nil {
       Text("The Mac couldn’t refresh this revision. Retry the check or contact production.")
         .font(.subheadline)
     }
@@ -192,7 +238,7 @@ struct DeskReview: View {
               Text(request.label).font(.body)
               if let step {
                 nextStep(step)
-                if step.ok == false { checkControl(step) }
+                if step.ok == false && step.assignment == nil { checkControl(step) }
               }
               if productionPhase == .stale {
                 Text("Sync to check whether work is still running.").font(.caption)

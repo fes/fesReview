@@ -143,6 +143,43 @@ struct DeskActivity: Codable {
   }
 }
 
+struct DeskAssignment: Codable {
+  struct Cue: Codable, Identifiable {
+    enum State: String, Codable { case fits, timing, source, unchecked }
+    let number: Int
+    let state: State
+    var overMS: Int? = nil
+    var id: Int { number }
+    var label: String {
+      switch state {
+      case .fits: "Fits the slot · Verify performance"
+      case .timing: "\(overMS ?? 0) ms over"
+      case .source: "Find a recording"
+      case .unchecked: "Check archive"
+      }
+    }
+  }
+  enum State: String, Codable { case available, ready }
+  let token: String
+  let state: State
+  let cues: [Cue]
+  var code: String? = nil
+  func valid(for kind: DeskStep.Kind) -> Bool {
+    guard token.utf8.count == 64, token.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }),
+      code == (state == .ready ? String(token.prefix(12)).uppercased() : nil),
+      kind == .listen || kind == .recordings,
+      (kind == .listen) == cues.isEmpty, cues.count <= 5000 else { return false }
+    var last = 0
+    for cue in cues {
+      guard cue.number > last, cue.number <= 100000,
+        cue.state == .timing ? (1...86400000).contains(cue.overMS ?? 0) : cue.overMS == nil
+      else { return false }
+      last = cue.number
+    }
+    return true
+  }
+}
+
 struct DeskStep: Codable {
   enum Kind: String, Codable {
     case research, recordings, listen, inspect
@@ -169,10 +206,18 @@ struct DeskStep: Codable {
   let checked: Int?
   let ok: Bool?
 
+  var assignment: DeskAssignment? = nil
+
   // Rechecking cannot stand in for a person. A new blocker receives a fresh step.
   var needsHuman: Bool { kind != .inspect }
-  var canRequestCheck: Bool { key != nil && !(needsHuman && ok == true) }
+  var canRequestCheck: Bool { assignment == nil && key != nil && !(needsHuman && ok == true) }
   var heading: String {
+    if let assignment {
+      if kind == .listen {
+        return assignment.state == .ready ? "First listen ready on Mac" : "Assign a listener"
+      }
+      return assignment.state == .ready ? "Playback list ready on Mac" : "Review recording candidates"
+    }
     if ok == false { return "Mac check failed" }
     switch kind {
     case .research: return "Researcher sign-off required"
@@ -322,6 +367,9 @@ struct DeskStore {
       if let checked = step.checked, !(1..<100_000_000_000).contains(checked) { throw bad }
       if let key = step.key, key.range(of: "^[0-9a-f]{64}$", options: .regularExpression) == nil {
         throw bad
+      }
+      if let task = step.assignment {
+        guard step.key != nil, task.valid(for: step.kind) else { throw bad }
       }
       if let claims = step.claims {
         let lines = Set(row.blocks.map(\.id))
@@ -1193,6 +1241,22 @@ extension ProductionDesk {
       self.error = error.localizedDescription
     }
   }
+  func requestedAssignment(_ row: DeskItem, _ assignment: DeskAssignment) -> Bool {
+    notes.contains { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
+      $0.author == Self.author && $0.action == "note" && $0.anchor == ["assignmentV1": assignment.token] }
+  }
+
+  func createAssignment(_ row: DeskItem, token: String) throws {
+    guard paired, doc?.requests[row.id]?.state == .waiting,
+      doc?.activity?[row.id]?.state == .stalled,
+      let step = doc?.steps?[row.id], let job = step.assignment, job.state == .available,
+      job.token == token, job.valid(for: step.kind), !requestedAssignment(row, job)
+    else { throw ReviewError("Sync to see the current assignment.") }
+    try add(row, action: "note", text: step.kind == .listen
+      ? "Prepare a private first listen on the Mac" : "Prepare a recording playback list on the Mac",
+      anchor: ["assignmentV1": token])
+  }
+
   func requestedCheck(_ row: DeskItem, key: String) -> Bool {
     notes.contains { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
       $0.author == Self.author && $0.action == "note" && $0.anchor == ["recheckV1": key] }

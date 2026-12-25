@@ -116,6 +116,9 @@ struct DeskReview: View {
                 } else {
                   Text("Use Note for guidance. Priority requests need a paired Auto-Send file.").font(.caption)
                 }
+              } else {
+                Text("Use Note to send guidance while production handles this step.")
+                  .font(.caption).foregroundStyle(.secondary)
               }
             }.frame(maxWidth: .infinity, alignment: .leading).padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
           }

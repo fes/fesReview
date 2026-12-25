@@ -397,6 +397,7 @@ final class ProductionDesk: ObservableObject {
   }
   // Reuse only an index fully validated in this session, including its receipts.
   private var verifiedIndex: Data?
+  private var sendingGeneration = UUID()
   private var unchangedChecks = 0
   private var canIdle: Bool {
     guard indexOnly, pending == 0, sendIssue == nil, !pairingPending else { return false }
@@ -942,6 +943,7 @@ extension ProductionDesk {
     return try? JSONDecoder().decode(FeedbackLink.self, from: data)
   }
   func stopSending() {
+    sendingGeneration = UUID()
     unchangedChecks = 0
     guard let id = doc?.id else { return }
     if let link = autoLink, let request = link.pairing, pairingPending,
@@ -1003,11 +1005,12 @@ extension ProductionDesk {
     guard indexOnly, let d = doc else { return }
     let link = autoLink
     guard selected != nil || link != nil else { return }
+    let generation = sendingGeneration
     let dir = root, author = Self.author
     var saved = try await Task.detached {
       try FeedbackLink.send(d, from: dir, author: author, selecting: selected, link: selected == nil ? link : nil)
     }.value
-    guard doc?.id == d.id, indexOnly else { return }
+    guard generation == sendingGeneration, doc?.id == d.id, indexOnly else { return }
     let stopped = "stoppedPair." + d.id + "." + saved.identifier
     if selected != nil, let data = UserDefaults.standard.data(forKey: stopped),
       var request = try? JSONDecoder().decode(FeedbackLink.Pairing.self, from: data) {

@@ -203,6 +203,13 @@
             await sync()
             guard !canPair, autoLink?.pairing == nil, try outgoingPairing() == nil
             else { throw ReviewError("Revoked pairing was resent.") }
+            let stopping = Task { @MainActor in self.stopSending() }
+            try await sendFeedback()
+            await stopping.value
+            await sync()
+            guard autoLink == nil else { throw ReviewError("A late write restored Auto-Send.") }
+            await connectFeedback(output)
+            guard autoLink != nil else { throw ReviewError("Explicit reconnect failed.") }
             notes = []
             await sync()
             guard notes.count == 2, pending == 0 else {

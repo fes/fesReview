@@ -477,6 +477,7 @@ final class ProductionDesk: ObservableObject {
       if !canPair { link.pairing = nil }
       else if request.result == nil, let result = current.pairingResults?[request.id],
         ["paired", "declined"].contains(result) { link.pairing?.result = result }
+      else if request.result == nil && !request.pending(in: current) { link.pairing?.result = "expired" }
       if link.pairing == nil || request.result != link.pairing?.result {
         UserDefaults.standard.set(try JSONEncoder().encode(link), forKey: "send." + current.id)
       }
@@ -793,7 +794,8 @@ struct FeedbackLink: Codable {
     var result: String? = nil
     func pending(in doc: DeskManifest) -> Bool {
       let result = self.result ?? doc.pairingResults?[id]
-      return Date().timeIntervalSince1970 - created < 600 && result != "paired" && result != "declined"
+      let age = Date().timeIntervalSince1970 - created
+      return (0..<600).contains(age) && !["paired", "declined", "expired"].contains(result ?? "")
     }
     static func normalize(_ raw: String) -> String? {
       let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -850,6 +852,7 @@ struct FeedbackLink: Codable {
       let result = doc.pairingResults?[current.id], ["paired", "declined"].contains(result) {
       attempt?.result = result
     }
+    if let current = attempt, current.result == nil, !current.pending(in: doc) { attempt?.result = "expired" }
     let pairing = attempt.flatMap { $0.pending(in: doc) ? $0 : nil }
     let signing = try key(doc.id)
     let publicKey = signing.publicKey.derRepresentation

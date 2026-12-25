@@ -8,6 +8,7 @@ struct DeskHome: View {
   @State private var picking = false
   @State private var connection = false
   @State private var pairingCode = ""
+  @State private var showPairingID = false
   @State private var confirmation: String?
   @State private var confirmingLibrary = ""
   @State private var openingIndex = false
@@ -338,6 +339,7 @@ struct DeskHome: View {
         Section(doc.title) {
           Text(desk.sendIssue ?? desk.status)
           if desk.pending > 0 {
+            Text("\(desk.pending) awaiting receipt").foregroundStyle(.orange)
             Button("Export pending feedback") { exporting = true }
           }
           if desk.indexOnly {
@@ -354,9 +356,12 @@ struct DeskHome: View {
             Text(desk.paired ? "Paired for workflows" : "Awaiting pairing")
             if !desk.paired {
               Text("Copy this ID to a trusted device. Open Connection there to approve it, then sync here. For your first device, give the ID directly to the operator.")
-              Text(link.code).font(.body.monospaced()).textSelection(.enabled)
-              Button("Copy pairing ID") { UIPasteboard.general.string = link.code }
             }
+            DisclosureGroup("Pairing ID", isExpanded: $showPairingID) {
+              Text(link.code).font(.body.monospaced()).textSelection(.enabled)
+              Button("Copy pairing ID") { UIPasteboard.general.setItems(
+                [[UTType.plainText.identifier: link.code]], options: [.expirationDate: Date().addingTimeInterval(300)]) }
+            }.onAppear { showPairingID = !desk.paired }
           }
           if desk.canPair {
             Section("Pair another device") {
@@ -399,7 +404,7 @@ struct DeskHome: View {
     switch request.result ?? doc.pairingResults?[request.id] {
     case "paired": return "Device paired. Sync on the other device."
     case "declined": return "Pairing declined. Check the ID and feedback file with the operator."
-    default: return Date().timeIntervalSince1970 - request.created > 600
+    default: return !request.pending(in: doc)
       ? "Confirmation expired. Check the other device before trying again."
       : "Waiting for the receiver. Sync to check pairing."
     }

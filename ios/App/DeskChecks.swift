@@ -117,6 +117,22 @@
               (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
               try DeskStore.events(root, d).count == 1
             else { throw ReviewError("Held item accepted an obsolete decision.") }
+            func outgoingPairing() throws -> FeedbackLink.Pairing? {
+              let data = try Data(contentsOf: output)
+              guard let packet = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let encoded = packet["body"] as? String, let bytes = Data(base64Encoded: encoded),
+                let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
+                throw ReviewError("Missing signed feedback batch.")
+              }
+              guard let request = body["pairing"] else { return nil }
+              return try JSONDecoder().decode(FeedbackLink.Pairing.self,
+                from: JSONSerialization.data(withJSONObject: request))
+            }
+            let now = Date().timeIntervalSince1970
+            for created in [now - 601, now + 1000] {
+              guard !FeedbackLink.Pairing(id: "time", code: "id", created: created).pending(in: held)
+              else { throw ReviewError("Pairing outside its time window.") }
+            }
             let peer = String(repeating: "A", count: 20)
             await requestPairing(peer, library: d.id)
             guard autoLink?.pairing?.code == peer, pending == 0 else {
@@ -124,6 +140,11 @@
             }
             guard let request = autoLink?.pairing, pairingPending,
               pollSeconds == 45 else { throw ReviewError("Lost active pairing request.") }
+            guard let sent = try outgoingPairing(), sent.id == request.id,
+              sent.created == request.created, sent.code == peer
+            else { throw ReviewError("Signed batch missing pairing fields.") }
+            await sync()
+            guard try outgoingPairing()?.id == sent.id else { throw ReviewError("Lost pairing on retry.") }
             held.pairingResults = [request.id: "unknown"]
             guard request.pending(in: held) else { throw ReviewError("Unknown pairing result.") }
             held.pairingResults = [request.id: "paired"]
@@ -158,17 +179,14 @@
             cleared.pairingResults = nil
             try JSONEncoder().encode(cleared).write(to: index)
             await sync()
-            guard !pairingPending, autoLink?.pairing?.result == "paired"
+            guard !pairingPending, autoLink?.pairing?.result == "paired", try outgoingPairing() == nil
             else { throw ReviewError("Terminal pairing was replayed.") }
             await requestPairing(peer, library: d.id)
             cleared.pairingAdmins = nil
             try JSONEncoder().encode(cleared).write(to: index)
             await sync()
-            let document = try JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any]
-            guard !canPair, autoLink?.pairing == nil, let encoded = document?["body"] as? String,
-              let bytes = Data(base64Encoded: encoded),
-              let body = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              body["pairing"] == nil else { throw ReviewError("Revoked pairing was resent.") }
+            guard !canPair, autoLink?.pairing == nil, try outgoingPairing() == nil
+            else { throw ReviewError("Revoked pairing was resent.") }
             notes = []
             await sync()
             guard notes.count == 2, pending == 0 else {

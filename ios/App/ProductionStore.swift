@@ -798,9 +798,9 @@ struct FeedbackLink: Codable {
       return copy
     }
     func pending(in doc: DeskManifest) -> Bool {
-      let result = self.result ?? doc.pairingResults?[id]
       let age = Date().timeIntervalSince1970 - created
-      return (0..<600).contains(age) && !["paired", "declined", "expired", "conflict"].contains(result ?? "")
+      return (0..<600).contains(age) && result == nil &&
+        !["paired", "declined"].contains(doc.pairingResults?[id] ?? "")
     }
     static func normalize(_ raw: String) -> String? {
       let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -975,8 +975,15 @@ extension ProductionDesk {
     busy = true
     defer { busy = false }
     do {
-      try await sendFeedback(pairing: .init(id: UUID().uuidString, code: code, created: Date().timeIntervalSince1970))
-    } catch { self.error = error.localizedDescription }
+      var saved = link
+      saved.pairing = .init(id: UUID().uuidString, code: code, created: Date().timeIntervalSince1970)
+      UserDefaults.standard.set(try JSONEncoder().encode(saved), forKey: "send." + library)
+      unchangedChecks = 0
+      try await sendFeedback()
+    } catch {
+      sendIssue = "Pairing pending · Retry Sync"
+      self.error = error.localizedDescription
+    }
   }
   func hasFollowUp(_ row: DeskItem, key: String) -> Bool {
     notes.contains { $0.item == row.id && $0.revision == row.revision &&
@@ -987,13 +994,9 @@ extension ProductionDesk {
       !hasFollowUp(row, key: key) else { throw ReviewError("Sync to check this request.") }
     try add(row, action: "note", text: "Prioritize this production blocker", anchor: ["priorityV1": key])
   }
-  func sendFeedback(to selected: URL? = nil, pairing: FeedbackLink.Pairing? = nil) async throws {
+  func sendFeedback(to selected: URL? = nil) async throws {
     guard indexOnly, let d = doc else { return }
-    let link = autoLink.map { current in
-      var updated = current
-      if let pairing { updated.pairing = pairing }
-      return updated
-    }
+    let link = autoLink
     guard selected != nil || link != nil else { return }
     let dir = root, author = Self.author
     let saved = try await Task.detached {

@@ -134,8 +134,16 @@
               else { throw ReviewError("Pairing outside its time window.") }
             }
             let peer = String(repeating: "A", count: 20)
+            let original = try Data(contentsOf: output)
+            try Data("unavailable".utf8).write(to: output)
             await requestPairing(peer, library: d.id)
-            guard autoLink?.pairing?.code == peer, pending == 0 else {
+            guard let retryID = autoLink?.pairing?.id, sendIssue != nil else {
+              throw ReviewError("Pairing identity lost on failed send.")
+            }
+            error = nil
+            try original.write(to: output)
+            await sync()
+            guard autoLink?.pairing?.id == retryID, autoLink?.pairing?.code == peer, pending == 0 else {
               throw ReviewError("Pairing failed or created a review event.")
             }
             guard let request = autoLink?.pairing, pairingPending,
@@ -145,7 +153,7 @@
             else { throw ReviewError("Signed batch missing pairing fields.") }
             await sync()
             guard try outgoingPairing()?.id == sent.id else { throw ReviewError("Lost pairing on retry.") }
-            held.pairingResults = [request.id: "unknown"]
+            held.pairingResults = [request.id: "expired"]
             guard request.pending(in: held) else { throw ReviewError("Unknown pairing result.") }
             held.pairingResults = [request.id: "paired"]
             var expired = request

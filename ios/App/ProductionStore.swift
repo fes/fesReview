@@ -419,6 +419,9 @@ final class ProductionDesk: ObservableObject {
     let result = try await Task.detached { () throws -> (DeskManifest, Data)? in
       try VideoFolder.scoped(url) {
         let data = try coordinatedRead(url) { try DeskStore.bytes($0) }
+        if let expected, DeskCredential.read(expected) != nil
+          || UserDefaults.standard.data(forKey: "folder." + expected) != nil
+        { throw ReviewError("Disconnect the other library connection first.") }
         if let previous, data == previous, FileManager.default.fileExists(atPath: cached.path),
           try DeskStore.bytes(cached) == data { return nil }
         let doc = try DeskStore.manifest(data)

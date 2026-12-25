@@ -105,6 +105,11 @@
           else {
             throw ReviewError(error ?? "Assignments or index missing.")
           }
+          let key = "folder." + d.id
+          UserDefaults.standard.set(Data([1]), forKey: key)
+          let conflict = try? await readIndex(source.appendingPathComponent("production.json"), expected: d.id)
+          UserDefaults.standard.removeObject(forKey: key)
+          guard conflict == nil else { throw ReviewError("Cached index bypassed a conflicting folder.") }
           let local = file("production.json")
           let age = Date(timeIntervalSince1970: 1234)
           try FileManager.default.setAttributes([.modificationDate: age], ofItemAtPath: local.path)

@@ -88,6 +88,24 @@
             await sync(quiet: true)
             guard pollSeconds == 90, status == "Up to date · Auto-Send"
             else { throw ReviewError("Paired feedback did not become idle.") }
+            func changeState(_ state: DeskRequest.State) async throws -> DeskManifest {
+              let updated = DeskManifest(work: paired.work?.map {
+                $0.item == reference.id ? DeskRequest(item: reference.id, label: "Source", state: state) : $0
+              }, acknowledgments: paired.acknowledgments, processingDevices: paired.processingDevices,
+                version: paired.version, id: paired.id, title: paired.title, items: paired.items)
+              try JSONEncoder().encode(updated).write(to: index)
+              await sync(quiet: true)
+              return updated
+            }
+            _ = try await changeState(.action)
+            await open(reference)
+            guard decisionStatus(reference) == nil else { throw ReviewError("Expected active item.") }
+            let held = try await changeState(.waiting)
+            guard decisionStatus(reference) == "Waiting on production",
+              (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
+              try DeskStore.events(root, d).count == 1
+            else { throw ReviewError("Held item accepted an obsolete decision.") }
+            status = "Waiting for save"
             try add(reference, action: "note", text: "Follow up", anchor: [:])
             // Let the immediate save finish, then retry the same paired, unacknowledged event.
             for _ in 0..<100 {
@@ -102,7 +120,7 @@
               sendIssue == nil, let note = notes.first(where: { $0.action == "note" })
             else { throw ReviewError("Paired retry skipped an outstanding note.") }
             let event = try Data(contentsOf: file("event-\(note.id).json"))
-            let acknowledged = DeskManifest(work: paired.work,
+            let acknowledged = DeskManifest(work: held.work,
               acknowledgments: (paired.acknowledgments ?? [:]).merging([note.id: DeskStore.hash(event)]) { _, new in new },
               processingDevices: paired.processingDevices, version: paired.version,
               id: paired.id, title: paired.title, items: paired.items)

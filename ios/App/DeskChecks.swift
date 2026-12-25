@@ -3,6 +3,35 @@
   import SwiftUI
 
   extension ProductionDesk {
+    private func checkArchivedForms(_ sample: DeskManifest) throws {
+      let current = sample.items[0]
+      let old = DeskItem(
+        id: "old", subject: "old", title: current.title, kind: current.kind,
+        show: current.show, season: current.season, episode: current.episode, details: "",
+        revision: current.revision, refs: [], blocks: current.blocks, questions: current.questions,
+        decisionMode: nil, media: [], reviewAccess: nil)
+      let history = DeskRequest(item: old.id, label: "Previous", state: .history)
+      let active = DeskRequest(item: current.id, label: "Review", state: .action)
+      func library(_ work: [DeskRequest]?) -> DeskManifest {
+        DeskManifest(work: work, acknowledgments: nil, version: 1, id: sample.id,
+          title: sample.title, items: [old, current])
+      }
+      let updated = library([history, active])
+      guard library(nil).resumable(old.id) == old, !library(nil).archivedForm(old),
+        updated.resumable(old.id) == nil, updated.archivedForm(old),
+        updated.resumable(current.id) == current, !updated.archivedForm(current),
+        updated.assigned([], author: "reader") == [current],
+        library([active]).archivedForm(old), library([]).archivedForm(current)
+      else { throw ReviewError("An archived decision was offered as current work.") }
+      let queued = DeskEvent(
+        version: 1, library: sample.id, id: "pending", author: "reader", item: old.id,
+        action: "decision", text: "Earlier review", revision: old.revision, parent: nil,
+        created: 1, anchor: ["decision": "pass"], attachments: [])
+      let prior = try DeskStore.event(JSONEncoder().encode(queued), updated)
+      guard prior.item == old.id, updated.assigned([prior], author: "reader") == [current]
+      else { throw ReviewError("Earlier feedback was applied to a replacement form.") }
+    }
+
     func checkDesk(_ step: String) async {
       let docs = URL.documentsDirectory
       let source = docs.appendingPathComponent("Exchange")
@@ -102,6 +131,7 @@
               "questions":[{"id":"story","text":"Story and staging"}]}]}
             """
           let sample = try DeskStore.manifest(Data(example.utf8))
+          try checkArchivedForms(sample)
           for invalid in ["null", #""unknown""#] {
             let bad = example.replacingOccurrences(of: #""draft-v1""#, with: invalid)
             guard (try? DeskStore.manifest(Data(bad.utf8))) == nil else {

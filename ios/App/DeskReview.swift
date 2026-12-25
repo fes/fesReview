@@ -13,6 +13,7 @@ struct DeskReview: View {
   @State private var decision = ""
   @State private var reviewed = false
   private var scoped: Bool { action == "decision" && item.decisionMode != nil }
+  private var archivedForm: Bool { desk.doc?.archivedForm(item) == true }
   private var trimmed: String { comment.trimmingCharacters(in: .whitespacesAndNewlines) }
   private func decisionTitle(_ choice: String) -> String {
     switch choice {
@@ -139,7 +140,10 @@ struct DeskReview: View {
             Button("Mark up", systemImage: "pencil.tip.crop.circle") { capture() }
             Spacer()
           }
-          if item.kind != "classification" {
+          if archivedForm {
+            Label("Previous form · See My Work", systemImage: "clock.arrow.circlepath")
+              .foregroundStyle(.secondary)
+          } else if item.kind != "classification" {
             Menu {
               if let mode = item.decisionMode {
                 Button(decisionTitle("pass")) { start("decision", "pass") }
@@ -251,7 +255,7 @@ struct DeskReview: View {
             HStack {
               if item.kind != "story" { Text(b.id).foregroundStyle(.secondary) }
               Spacer()
-              if item.decisionMode == .draft {
+              if item.decisionMode == .draft && !archivedForm {
                 Button("Check in draft") {
                   block = b.id
                   start("decision", "check")

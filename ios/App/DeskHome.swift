@@ -148,7 +148,7 @@ struct DeskHome: View {
             if tab == 0 {
               seriesRows
               if let id = UserDefaults.standard.string(forKey: "last." + doc.id),
-                let item = items.first(where: { $0.id == id })
+                let item = doc.resumable(id)
               {
                 Section("Continue reviewing") { row(item) }.listRowBackground(Color.panel)
               }

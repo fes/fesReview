@@ -98,7 +98,7 @@
             {"version":1,"id":"fixture","title":"Scope","items":[{
               "id":"d","subject":"d","revision":1,"title":"Sample","kind":"direction",
               "show":"","season":"","episode":"","details":"","refs":[],"media":[],
-              "blocks":[{"id":"L1","text":"The bell rang."}],"decisionMode":"draft-v1",
+              "blocks":[{"id":"L1","text":"Café bell."}],"decisionMode":"draft-v1",
               "questions":[{"id":"story","text":"Story and staging"}]}]}
             """
           let sample = try DeskStore.manifest(Data(example.utf8))
@@ -106,12 +106,15 @@
             version: 1, library: "fixture", id: "test", author: "reader", item: "d",
             action: "decision", text: "Check timing", revision: 1, parent: nil, created: 1,
             anchor: ["decision": "check", "reviewed": "draft-v1", "note": "Check timing",
-              "block": "L1", "quote": "The bell rang."], attachments: [])
+              "block": "L1", "quote": "Café bell."], attachments: [])
           let valid = try JSONEncoder().encode(event)
           event = try DeskStore.event(valid, sample)
           let stale = String(decoding: valid, as: UTF8.self)
-            .replacingOccurrences(of: "The bell rang.", with: "The bell stopped.")
+            .replacingOccurrences(of: "Café bell.", with: "The bell stopped.")
+          let differentBytes = String(decoding: valid, as: UTF8.self)
+            .replacingOccurrences(of: "Café bell.", with: "Cafe\u{301} bell.")
           guard event.anchor["decision"] == "check",
+            (try? DeskStore.event(Data(differentBytes.utf8), sample)) == nil,
             (try? DeskStore.event(Data(stale.utf8), sample)) == nil
           else { throw ReviewError("Check the decision scope and original passage.") }
           let scene = DeskModel()

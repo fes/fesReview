@@ -188,9 +188,9 @@ struct DeskStore {
         ["pass", "notes", "rework", "uncertain"].contains(choice)
           || (mode == .draft && choice == "check"),
         !e.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-        (choice == "pass" ? a["note"] == nil : a["note"] == e.text),
+        (choice == "pass" ? a["note"] == nil : a["note"]?.utf8.elementsEqual(e.text.utf8) == true),
         (a["block"] == nil && a["quote"] == nil)
-          || item.blocks.contains(where: { $0.id == a["block"] && $0.text == a["quote"] })
+          || item.blocks.contains(where: { $0.id == a["block"] && a["quote"]?.utf8.elementsEqual($0.text.utf8) == true })
       else { throw ReviewError("Confirm the decision, note and original passage.") }
     }
     if let proposed = e.anchor["proposedAccess"] {

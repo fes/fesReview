@@ -623,21 +623,22 @@ struct DeskReview: View {
   }
   func save() {
     do {
+      var submission = draftAnchor
       guard canSave else { return }
       var text = comment.isEmpty ? "Voice feedback" : comment
       if scoped, let mode = item.decisionMode {
         let choice = decision == "pass" && !trimmed.isEmpty ? "notes" : decision
-        draftAnchor["decision"] = choice
-        draftAnchor["reviewed"] = mode.rawValue
+        submission["decision"] = choice
+        submission["reviewed"] = mode.rawValue
         text = trimmed.isEmpty ? decisionTitle(choice) : trimmed
-        if !trimmed.isEmpty { draftAnchor["note"] = trimmed }
+        if !trimmed.isEmpty { submission["note"] = trimmed }
       } else if action == "decision" {
-        draftAnchor["decision"] = decision
+        submission["decision"] = decision
         for q in item.questions ?? [] {
           guard let answer = answers[q.id],
             !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           else { throw ReviewError("Answer each question before submitting.") }
-          draftAnchor["answer." + q.id] = answer
+          submission["answer." + q.id] = answer
         }
         if decision == "rework" && !item.blocks.isEmpty {
           guard let a = item.blocks.firstIndex(where: { $0.id == setup }),
@@ -648,12 +649,12 @@ struct DeskReview: View {
             throw ReviewError(
               "Choose the problem and earlier setup. Describe the gap and a correction.")
           }
-          draftAnchor["setup"] = setup
-          draftAnchor["block"] = block
-          draftAnchor["quote"] = item.blocks[b].text
+          submission["setup"] = setup
+          submission["block"] = block
+          submission["quote"] = item.blocks[b].text
         }
       }
-      if draftAnchor["proposedAccess"] != nil,
+      if submission["proposedAccess"] != nil,
         comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       {
         throw ReviewError("Explain why this classification should change.")
@@ -661,13 +662,13 @@ struct DeskReview: View {
       var files = [String]()
       if let attachment {
         files.append(try desk.save(MarkGeometry.png(attachment, marks: marks), ext: "png"))
-        draftAnchor["marks"] = String(decoding: try JSONEncoder().encode(marks), as: UTF8.self)
+        submission["marks"] = String(decoding: try JSONEncoder().encode(marks), as: UTF8.self)
       }
       if let clip { files.append(try desk.save(Data(contentsOf: clip), ext: "m4a")) }
-      if !suggestion.isEmpty { draftAnchor["suggestion"] = suggestion }
+      if !suggestion.isEmpty { submission["suggestion"] = suggestion }
       try desk.add(
         item, action: action, text: text,
-        anchor: draftAnchor, parent: parent, attachments: files)
+        anchor: submission, parent: parent, attachments: files)
       compose = false
     } catch { self.error = error.localizedDescription }
   }

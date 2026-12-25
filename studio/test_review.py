@@ -71,7 +71,9 @@ def fixture(folder):
             dict(
                 id="colors",
                 title="Palette",
-                reviewAccess=dict(asset="palette", access="unclassified", previous="v1", fixed=False),
+                reviewAccess=dict(
+                    asset="palette", access="unclassified", previous="v1", fixed=False
+                ),
                 kind="asset",
                 show="Exhibit",
                 media=[
@@ -142,9 +144,14 @@ class ReviewTest(unittest.TestCase):
     def test_scoped_decisions_and_legacy_forms(self):
         spec = self.folder / "example.json"
         raw = r.read(spec)
-        item = dict(id="draft", title="Draft", kind="direction",
-                    questions=[dict(id="story", text="Story and direction")],
-                    blocks=[dict(id="A", text="A door opens.")], decisionMode="draft-v1")
+        item = dict(
+            id="draft",
+            title="Draft",
+            kind="direction",
+            questions=[dict(id="story", text="Story and direction")],
+            blocks=[dict(id="A", text="A door opens.")],
+            decisionMode="draft-v1",
+        )
         raw["items"].append(item)
         spec.write_bytes(r.encode(raw))
         doc = r.publish(self.root, spec)
@@ -160,9 +167,17 @@ class ReviewTest(unittest.TestCase):
                 r.event_check(event, doc)
             anchor.update(note=event["text"], block="A", quote="A door opens.")
             r.event_check(event, doc)
-        for bad in (dict(quote="A door closes."), dict(reviewed=""), dict(decision="release")):
+        for bad in (
+            dict(quote="A door closes."),
+            dict(reviewed=""),
+            dict(decision="release"),
+        ):
             with self.assertRaises(ValueError):
                 r.event_check(dict(event, anchor=dict(anchor, **bad)), doc)
+        with self.assertRaises(ValueError):
+            r.event_check(
+                dict(event, text="Café", anchor=dict(anchor, note="Cafe\u0301")), doc
+            )
         row["decisionMode"] = "stage-v1"
         anchor.update(decision="check", reviewed="stage-v1")
         with self.assertRaises(ValueError):
@@ -314,7 +329,11 @@ class WorkListTests(unittest.TestCase):
             r.put(path, r.encode(spec), replace=True)
             current = r.publish(lib, path)
             self.assertEqual(current["items"], old)
-            for item, state in [("words-1", "action"), ("missing", "history"), ("words-2", "other")]:
+            for item, state in [
+                ("words-1", "action"),
+                ("missing", "history"),
+                ("words-2", "other"),
+            ]:
                 spec["work"] = [dict(item=item, state=state, label="Read")]
                 r.put(path, r.encode(spec), replace=True)
                 with self.assertRaises(ValueError):

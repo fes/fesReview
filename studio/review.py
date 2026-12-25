@@ -255,7 +255,9 @@ def validate(doc):
         latest = {}
         for row in doc["items"]:
             latest[row["subject"]] = max(latest.get(row["subject"], 0), row["revision"])
-        active = {i["id"] for i in doc["items"] if latest[i["subject"]] == i["revision"]}
+        active = {
+            i["id"] for i in doc["items"] if latest[i["subject"]] == i["revision"]
+        }
         indexed = set()
         need(isinstance(requests, list), "Invalid work list")
         for entry in requests:
@@ -265,15 +267,20 @@ def validate(doc):
                 and entry["item"] not in indexed
                 and entry["state"] in {"action", "waiting", "library", "history"}
                 and (entry["state"] == "history" or entry["item"] in active)
-                and isinstance(entry["label"], str) and len(entry["label"]) <= 320,
+                and isinstance(entry["label"], str)
+                and len(entry["label"]) <= 320,
                 "Invalid assignment or superseded edition",
             )
             indexed.add(entry["item"])
     receipts = doc.get("acknowledgments", {})
-    need(isinstance(receipts, dict) and all(
-        code(k) and isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)
-        for k, v in receipts.items()
-    ), "Invalid receipt summary")
+    need(
+        isinstance(receipts, dict)
+        and all(
+            code(k) and isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)
+            for k, v in receipts.items()
+        ),
+        "Invalid receipt summary",
+    )
     done = set()
     for key, parents in links.items():
         need(set(parents) <= done, "Unknown, cyclic or forward asset dependency")
@@ -390,12 +397,22 @@ def event_check(event, doc):
         choice = anchor.get("decision")
         need(
             anchor.get("reviewed") == mode
-            and (choice in ("pass", "notes", "rework", "uncertain")
-                 or (choice == "check" and mode == "draft-v1"))
-            and (("note" not in anchor) if choice == "pass" else anchor.get("note") == event["text"])
-            and (("block" not in anchor and "quote" not in anchor)
-                 or any(b["id"] == anchor.get("block") and b["text"] == anchor.get("quote")
-                        for b in row["blocks"])),
+            and (
+                choice in ("pass", "notes", "rework", "uncertain")
+                or (choice == "check" and mode == "draft-v1")
+            )
+            and (
+                ("note" not in anchor)
+                if choice == "pass"
+                else anchor.get("note") == event["text"]
+            )
+            and (
+                ("block" not in anchor and "quote" not in anchor)
+                or any(
+                    b["id"] == anchor.get("block") and b["text"] == anchor.get("quote")
+                    for b in row["blocks"]
+                )
+            ),
             "Confirm the scope, note and original passage",
         )
     elif event["action"] == "decision" and row.get("questions"):

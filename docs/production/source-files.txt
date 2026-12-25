@@ -75,8 +75,10 @@ src/model.rs
 src/package.rs
 src/ui.rs
 studio/drive.py
+studio/folder_sync.py
 studio/review.py
 studio/test_drive.py
+studio/test_folder_sync.py
 studio/test_review.py
 tests/ios_roundtrip.rs
 tests/package.rs

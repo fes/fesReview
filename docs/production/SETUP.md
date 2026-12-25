@@ -66,6 +66,54 @@ Set all three paths outside the checkout. Keep the specification, credentials an
 | `scene`, `cut` | MOV or MP4 views or one self-contained timeline ZIP. Finish the embedded review to return the feedback package. Keep originals available. |
 | `projection` | Two prealigned movies, background and hologram. Check isolated layers, timing, blend and loop transition, then verify the actual display, surface, alignment, brightness and audio on site. |
 
+## Mac control with a synchronized review folder
+
+Use one exchange per authorized audience. Give libraries unique IDs and descriptive names so two devices can cache several without mixing notes. Do not connect a raw production directory. A cloud account or someone with access to the shared directory can read its entire history. Confirm the account and inherited permissions first. Keep confidential sources and any feedback that cannot leave the device out of this workflow. Permission for AI review is separate from permission to put material in cloud storage.
+
+| Location | Contents |
+| --- | --- |
+| Mac private storage | Originals, local exchange, independent review evidence, private inbox, approvals, credentials and backups |
+| Synchronized folder | Published index, referenced review copies, device notes and attachments, verified receipts and explicitly sent editor replies |
+| Phone or tablet | Cached index, downloaded items and durable pending notes |
+
+For Google Drive for desktop, use an existing private parent directory in the approved account. Start with a new synthetic trial. Use a fresh directory for each argument below. Keep the private side outside all synchronized locations. Use absolute physical paths. The receiver has no OAuth credentials and never changes sharing.
+
+```sh
+umask 077
+python3 -B studio/review.py demo "$trial"
+exchange="$trial/Exchange"
+inbox="$trial/Inbox"
+shared="$approved_parent/Review trial"
+python3 -B studio/folder_sync.py publish "$exchange" "$shared" "$inbox"
+python3 -B studio/folder_sync.py watch "$exchange" "$shared" "$inbox"
+```
+
+**Publish** copies only media named by the validated index and writes the index last. Publish new approved revisions explicitly. Upload order can differ from local write order. Check the provider's sync indicator and verify from another device before departing. A local write cannot establish provider delivery.
+
+**Watch** polls every 45 seconds while running. It receives complete feedback, verifies each revision and attachment, and returns a receipt for the exact event. It never publishes new Mac revisions or drafts. Use `receive` for a single pass. Inspect the private `Inbox/<library-id>/index.html`, `queue.json` and `Inbox/sync-status.json`. The last file records a completed local check, including counts for the entire shared history. A missing or old timestamp means the receiver needs attention. If the Mac is asleep or the process is stopped, the reviewer can continue with downloaded items. Confirmation waits for the Mac and the next device sync. For unattended use, run the watcher in the same logged-in user session as the provider. Use a user login job with absolute paths and a private log, after testing folder access from that job. Do not run two receivers on a library.
+
+For a Mac that receives reviews unattended, stop the foreground watcher and generate a private job file after the first successful round trip. Use a stable installed copy of the tools. The command below only prepares a file. The job runs `receive` at login and every minute while the Mac is awake and the user is logged in. It cannot publish new requests. The file contains local paths. Keep it outside shared storage.
+
+```sh
+python3 -B studio/folder_sync.py agent "$exchange" "$shared" "$inbox" > "$trial/receiver.plist"
+plutil -lint "$trial/receiver.plist"
+```
+
+After authorization, install the file under the user's LaunchAgents directory using its unique label and load it with `launchctl bootstrap` in the graphical user domain. Verify an actual return and check the private sync timestamp. To stop the service use `launchctl bootout` in that domain and move the job file out of LaunchAgents. Keep all exchange and inbox files.
+
+macOS can permit an interactive app to access a provider while denying the same script launched at login. Check the job's last exit code and confirm that the private timestamp advances. If access fails, unload the job and run `watch` in an authorized interactive session. Leave that session open and restart it after logout. Avoid granting broad disk access to a script interpreter.
+
+On **each device**, enable Drive in Files and choose **Productions → Connect folder**. Select the shared directory directly containing `production.json`. Choose **Keep offline** for each needed review, then open it in airplane mode. Leave one note on each device. Reconnect and use **Sync** with the app in the foreground. Check the Mac's inbox, then sync both devices again and verify both notes and zero pending. Some providers allow selecting individual files but do not grant directory access. If folder selection or writing fails, stop and use the separately configured direct transport described below. Preserve any unsent work.
+
+To send a specific producer reply, use the existing local `respond` command and explicitly select the returned ID. Have the recipient sync again.
+
+```sh
+reply=$(python3 -B studio/review.py respond "$exchange" "$event" "$item" ready "$message" editor)
+python3 -B studio/folder_sync.py reply "$exchange" "$shared" "$inbox" --event "$reply"
+```
+
+A receipt means the receiver accepted the feedback. Only an authorized studio decision can change a cut or approve a release. Incomplete files and conflicting event IDs remain unresolved. Keep both copies for reconciliation, restore the original by digest and retry. Never roll an index back or replace a published item in place. A withdrawal concerns workflow status and does not remotely erase a cached copy. Use the provider's access controls when a device is lost.
+
 ## Optional direct Google Drive transport
 
 Try the folder workflow first. Some Files providers do not grant directory access. The optional connector needs a private Google Cloud project with the Drive API enabled, a desktop OAuth client and a separate iOS client registered for your signed bundle ID. Use the same project and authorized account in a private trial. The connector uses `drive.file` with a folder it creates. It does not crawl existing folders.

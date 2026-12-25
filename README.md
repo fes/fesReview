@@ -2,6 +2,8 @@
 
 [Set up Productions](docs/production/SETUP.md) to review scripts, assets, models, casting, cuts and projection layers by show, season and episode. On iPhone or iPad, choose **Productions → Connect folder** to open a prepared exchange. Standalone reviews still work.
 
+[Use a Mac with a synchronized review folder](docs/production/SETUP.md#mac-control-with-a-synchronized-review-folder) to review offline on multiple devices and collect verified feedback privately.
+
 A small video review app: pause, find the frame, speak a note, continue.
 
 Rust + egui, macOS first. Uses fesTerm's dark surfaces and cyan accent, a video-first window, one transport strip, and a collapsible notes panel. MCP and Windows support are later milestones.

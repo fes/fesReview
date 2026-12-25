@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 device="${1:?Pass the UDID of a booted iOS simulator}"
 scratch="$(mktemp -d)"
+scratch="$(cd "$scratch" && pwd -P)"
 bundle="com.feslabs.fesReview.smoke-$(uuidgen)"
 simctl="${SIMCTL:-$(xcrun -f simctl)}"
 cleanup() {
@@ -22,7 +23,11 @@ app="$scratch/products/Debug-iphonesimulator/fesReview.app"
 codesign --force --sign - "$app"
 "$simctl" install "$device" "$app"
 docs="$("$simctl" get_app_container "$device" "$bundle" data)/Documents"
-ditto "$scratch/fixture/Exchange" "$docs/Exchange"
+docs="$(cd "$docs" && pwd -P)"
+bridge() {
+    python3 -B studio/folder_sync.py "$1" "$scratch/fixture/Exchange" "$docs/Exchange" "$scratch/inbox" "${@:2}"
+}
+bridge publish
 check_stage() {
     SIMCTL_CHILD_REVIEW_DESK_CHECK="$1" "$simctl" launch "$device" "$bundle"
     for _ in {1..60}; do
@@ -38,12 +43,13 @@ mv "$docs/Exchange/production.json" "$docs/unavailable"
 check_stage offline
 mv "$docs/unavailable" "$docs/Exchange/production.json"
 check_stage retry
-python3 -B studio/review.py receive "$docs/Exchange" "$scratch/inbox"
+bridge receive
 parent=$(python3 -B - "$docs/Exchange" <<'PY'
 from pathlib import Path
 import sys,json
 print(next(e["id"] for p in Path(sys.argv[1]).glob("event-*.json") if (e:=json.loads(p.read_bytes()))["item"]=="words-1"))
 PY
 )
-python3 -B studio/review.py respond "$docs/Exchange" "$parent" words-2 ready "Check new wording" editor
+reply=$(python3 -B studio/review.py respond "$scratch/fixture/Exchange" "$parent" words-2 ready "Check new wording" editor)
+bridge reply --event "$reply"
 check_stage receipt

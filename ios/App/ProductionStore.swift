@@ -116,7 +116,8 @@ struct DeskManifest: Codable {
     return (work.first { $0.item == item.id }?.state ?? .history) == .history
   }
   func resumable(_ id: String) -> DeskItem? {
-    guard let item = items.first(where: { $0.id == id }), !isArchived(item) else { return nil }
+    guard let item = items.first(where: { $0.id == id }), !isArchived(item),
+      requests[id]?.state != .waiting else { return nil }
     return item
   }
   func archivedForm(_ item: DeskItem) -> Bool {
@@ -385,10 +386,44 @@ final class ProductionDesk: ObservableObject {
     }
     return Set(files.flatMap { $0.attachments + ["event-\($0.id).json"] }).sorted().map(file)
   }
-  func readIndex(_ url: URL, expected: String? = nil) async throws {
-    let current = try await Task.detached {
+  // Reuse only an index fully validated in this session, including its receipts.
+  private var verifiedIndex: Data?
+  private var unchangedChecks = 0
+  private var canIdle: Bool {
+    guard indexOnly, pending == 0, sendIssue == nil else { return false }
+    guard let link = autoLink else { return true }
+    return doc?.processingDevices?.contains(link.identifier) == true
+  }
+  var pollSeconds: Int {
+    guard canIdle else { return 45 }
+    return [45, 90, 180, 300][unchangedChecks]
+  }
+  func pollWhileActive() async {
+    unchangedChecks = 0
+    while !Task.isCancelled {
+      await sync(quiet: true)
+      // Wake sooner when a save, reconnect or manual refresh resets the interval.
+      let start = ContinuousClock.now
+      while !Task.isCancelled {
+        let left = ContinuousClock.now.duration(to: start.advanced(by: .seconds(pollSeconds)))
+        if left <= .zero { break }
+        do { try await Task.sleep(for: min(left, .seconds(45))) }
+        catch { return }
+      }
+    }
+  }
+  @discardableResult
+  func readIndex(_ url: URL, expected: String? = nil, stale: Bool = false) async throws -> Bool {
+    let previous = !stale && expected == doc?.id && expected != nil ? verifiedIndex : nil
+    let cached = file("production.json")
+    let result = try await Task.detached { () throws -> (DeskManifest, Data)? in
       try VideoFolder.scoped(url) {
         let data = try coordinatedRead(url) { try DeskStore.bytes($0) }
+        if let expected, DeskCredential.read(expected) != nil
+          || UserDefaults.standard.data(forKey: "folder." + expected) != nil
+        { throw ReviewError("Disconnect the other library connection first.") }
+        if let previous, data == previous, FileManager.default.fileExists(atPath: cached.path),
+          try DeskStore.bytes(cached) == data { return nil }
         let doc = try DeskStore.manifest(data)
         guard expected == nil || expected == doc.id, DeskCredential.read(doc.id) == nil,
           UserDefaults.standard.data(forKey: "folder." + doc.id) == nil
@@ -398,8 +433,9 @@ final class ProductionDesk: ObservableObject {
         let dir = DeskStore.base.appendingPathComponent(doc.id, isDirectory: true)
         try LocalReviews.ensureDirectory(dir)
         let dest = dir.appendingPathComponent("production.json")
-        if FileManager.default.fileExists(atPath: dest.path) {
-          let old = try DeskStore.manifest(DeskStore.bytes(dest))
+        let stored = FileManager.default.fileExists(atPath: dest.path) ? try DeskStore.bytes(dest) : nil
+        if let stored, stored != data {
+          let old = try DeskStore.manifest(stored)
           guard old.id == doc.id, doc.items.starts(with: old.items) else {
             throw ReviewError("This index is outdated or has conflicting revisions.")
           }
@@ -407,7 +443,7 @@ final class ProductionDesk: ObservableObject {
         let key = "index." + doc.id
         let bookmark = try url.bookmarkData(
           options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
-        try data.write(to: dest, options: .atomic)
+        if stored != data { try data.write(to: dest, options: .atomic) }
         UserDefaults.standard.set(bookmark, forKey: key)
         for e in try DeskStore.events(dir, doc) where e.author == ProductionDesk.author {
           if let hash = doc.acknowledgments?[e.id],
@@ -421,14 +457,17 @@ final class ProductionDesk: ObservableObject {
             }
           }
         }
-        return doc
+        return (doc, data)
       }
     }.value
+    guard let (current, bytes) = result else { return false }
     if expected == nil { path = [] }
     doc = current
     UserDefaults.standard.set(current.id, forKey: "desk.library")
     notes = try DeskStore.events(root, current)
+    verifiedIndex = bytes
     status = autoLink == nil ? "Manual export" : "Auto-Send"
+    return true
   }
   func attachMedia(_ urls: [URL], to row: DeskItem) async {
     guard !busy, doc?.items.contains(row) == true else { return }
@@ -512,6 +551,8 @@ final class ProductionDesk: ObservableObject {
       let d = try DeskStore.manifest(
         DeskStore.bytes(folder.appendingPathComponent("production.json")))
       let feedback = try DeskStore.events(folder, d)
+      verifiedIndex = nil
+      unchangedChecks = 0
       path = []
       doc = d
       notes = feedback
@@ -543,6 +584,7 @@ final class ProductionDesk: ObservableObject {
     defer { busy = false }
     do {
       let existing = doc?.id
+      if !quiet || index != nil || folder != nil || drive != nil { unchangedChecks = 0 }
       if let index {
         try await readIndex(index)
         try await sendFeedback()
@@ -555,8 +597,12 @@ final class ProductionDesk: ObservableObject {
         let url = try URL(
           resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil,
           bookmarkDataIsStale: &stale)
-        try await readIndex(url, expected: existing)
-        try await sendFeedback()
+        let changed = try await readIndex(url, expected: existing, stale: stale)
+        let idle = quiet && !changed && canIdle
+        unchangedChecks = idle ? min(3, unchangedChecks + 1) : 0
+        // Retain explicit provider verification on manual refresh and all retries.
+        if !idle { try await sendFeedback() }
+        else { status = autoLink == nil ? "Index unchanged · Manual export" : "Up to date · Auto-Send" }
         return
       }
       if folder == nil,
@@ -635,6 +681,7 @@ final class ProductionDesk: ObservableObject {
       notes = try DeskStore.events(root, result.0)
       status = "Folder checked"
     } catch {
+      unchangedChecks = 0
       if autoLink != nil { sendIssue = "Auto-Send paused · Retry Sync or export feedback" }
       status = "Offline · retry sync"
       if !quiet { self.error = error.localizedDescription }
@@ -644,6 +691,7 @@ final class ProductionDesk: ObservableObject {
   func decisionStatus(_ row: DeskItem) -> String? {
     guard let doc else { return nil }
     if doc.archivedForm(row) { return "Previous form · See My Work" }
+    if doc.requests[row.id]?.state == .waiting { return "Waiting on production" }
     if let work = doc.work, row.kind == "story" || row.kind == "direction" || row.decisionMode != nil,
       work.first(where: { $0.item == row.id })?.state != .action
     { return "No decision requested" }
@@ -687,6 +735,7 @@ final class ProductionDesk: ObservableObject {
     }
     try DeskStore.immutable(data, file("event-\(e.id).json"))
     notes.insert(e, at: 0)
+    unchangedChecks = 0
     Task {
       // A foreground refresh may already be awaiting Files when the editor saves.
       for _ in 0..<60 where busy { try? await Task.sleep(for: .milliseconds(250)) }
@@ -833,6 +882,7 @@ extension ProductionDesk {
     return try? JSONDecoder().decode(FeedbackLink.self, from: data)
   }
   func stopSending() {
+    unchangedChecks = 0
     guard let id = doc?.id else { return }
     UserDefaults.standard.removeObject(forKey: "send." + id)
     sendIssue = nil
@@ -853,6 +903,7 @@ extension ProductionDesk {
   }
   func connectFeedback(_ url: URL) async {
     guard !busy else { return }
+    unchangedChecks = 0
     busy = true
     defer { busy = false }
     do { try await sendFeedback(to: url) }

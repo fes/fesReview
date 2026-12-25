@@ -16,6 +16,9 @@
         DeskManifest(work: work, acknowledgments: nil, version: 1, id: sample.id,
           title: sample.title, items: [old, current])
       }
+      let held = library([DeskRequest(item: current.id, label: "Source check", state: .waiting)])
+      guard held.resumable(current.id) == nil, held.assigned([], author: "reader").isEmpty
+      else { throw ReviewError("Production hold presented as reviewer work.") }
       let updated = library([history, active])
       guard library(nil).resumable(old.id) == old, !library(nil).archivedForm(old),
         updated.resumable(old.id) == nil, updated.archivedForm(old),
@@ -67,18 +70,53 @@
           let output = docs.appendingPathComponent("tablet-feedback.json")
           if step == "decisions" {
             await connectFeedback(output)
-            guard autoLink != nil, sendIssue == nil, outgoing.count == 1,
+            guard autoLink != nil, sendIssue == nil, outgoing.count == 1, pollSeconds == 45,
               decisionStatus(row) == "Decision saved · Awaiting receipt"
             else { throw ReviewError(error ?? "Auto-Send was not enabled.") }
             let prior = try Data(contentsOf: output)
             try await sendFeedback()
             guard try Data(contentsOf: output) == prior else { throw ReviewError("Duplicate upload.") }
           } else {
-            guard autoLink != nil, sendIssue == nil else { throw ReviewError("Lost the feedback link.") }
+            guard let link = autoLink, sendIssue == nil else { throw ReviewError("Lost the feedback link.") }
+            await sync(quiet: true)
+            guard pollSeconds == 45, status == "Feedback file checked", pending == 0
+            else { throw ReviewError("Pairing retry skipped.") }
+            var paired = d
+            paired.processingDevices = [link.identifier]
+            try JSONEncoder().encode(paired).write(to: index)
+            await sync(quiet: true)
+            await sync(quiet: true)
+            guard pollSeconds == 90, status == "Up to date · Auto-Send"
+            else { throw ReviewError("Paired feedback did not become idle.") }
+            try add(reference, action: "note", text: "Follow up", anchor: [:])
+            // Let the immediate save finish, then retry the same paired, unacknowledged event.
+            for _ in 0..<100 {
+              try await Task.sleep(for: .milliseconds(50))
+              if !busy && status == "Feedback file checked" { break }
+            }
+            guard !busy, status == "Feedback file checked", sendIssue == nil, pending == 1
+            else { throw ReviewError("Immediate Auto-Send never completed.") }
+            status = "Retry"
+            await sync(quiet: true)
+            guard pending == 1, pollSeconds == 45, status == "Feedback file checked",
+              sendIssue == nil, let note = notes.first(where: { $0.action == "note" })
+            else { throw ReviewError("Paired retry skipped an outstanding note.") }
+            let event = try Data(contentsOf: file("event-\(note.id).json"))
+            let acknowledged = DeskManifest(work: paired.work,
+              acknowledgments: (paired.acknowledgments ?? [:]).merging([note.id: DeskStore.hash(event)]) { _, new in new },
+              version: paired.version, id: paired.id, title: paired.title, items: paired.items,
+              processingDevices: paired.processingDevices)
+            try JSONEncoder().encode(acknowledged).write(to: index)
+            await sync(quiet: true)
+            await sync(quiet: true)
+            guard pending == 0, pollSeconds == 90 else { throw ReviewError("Receipt did not restore idle polling.") }
+            guard try await readIndex(index, expected: d.id, stale: true) else {
+              throw ReviewError("Stale bookmark was skipped.")
+            }
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
-            try DeskStore.events(root, d).count == 1,
+            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 2),
             d.assigned(notes, author: Self.author).isEmpty
           else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }
         } else if step == "index" {
@@ -89,6 +127,22 @@
           else {
             throw ReviewError(error ?? "Assignments or index missing.")
           }
+          let key = "folder." + d.id
+          UserDefaults.standard.set(Data([1]), forKey: key)
+          let conflict = try? await readIndex(source.appendingPathComponent("production.json"), expected: d.id)
+          UserDefaults.standard.removeObject(forKey: key)
+          guard conflict == nil else { throw ReviewError("Cached index bypassed a conflicting folder.") }
+          let local = file("production.json")
+          let age = Date(timeIntervalSince1970: 1234)
+          try FileManager.default.setAttributes([.modificationDate: age], ofItemAtPath: local.path)
+          for delay in [90, 180, 300, 300] {
+            await sync(quiet: true)
+            guard pollSeconds == delay,
+              try local.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == age
+            else { throw ReviewError("Idle sync rewrote the index or failed to back off.") }
+          }
+          await sync()
+          guard pollSeconds == 45 else { throw ReviewError("Manual refresh did not reset polling.") }
           try add(item, action: "decision", text: "Test decision", anchor: ["decision": "pass"])
           guard d.assigned(notes, author: Self.author).isEmpty, outgoing.count == 1 else {
             throw ReviewError("Index-only decision lost.")

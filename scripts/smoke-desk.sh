@@ -67,13 +67,24 @@ work = [dict(item="reference", state="library", label="Script reference"),
 (folder / "decisions.json").write_text(json.dumps(
     dict(version=1, id="decisions", title="Decisions", items=rows, work=work)))
 PYTEST
+python3 -B - "$docs" <<'PYLINK'
+import json, pathlib, sys, uuid
+folder = pathlib.Path(sys.argv[1])
+(folder / "tablet-feedback.json").write_text(json.dumps(
+    dict(format="feedback-v1", library="decisions", slot=str(uuid.uuid4()))))
+PYLINK
 check_stage decisions
-python3 -B - "$docs" <<'PYTEST'
-import hashlib, json, pathlib, sys
+PYTHONPATH=studio python3 -B - "$docs" <<'PYTEST'
+import base64, hashlib, json, pathlib, sys
+import folder_sync
 folder = pathlib.Path(sys.argv[1])
 index = folder / "decisions.json"
 doc = json.loads(index.read_bytes())
 event, = (folder.parent / "Library/Application Support/ProductionDesk/decisions").glob("event-*.json")
+packet = json.loads((folder / "tablet-feedback.json").read_bytes())
+fingerprint, batch = folder_sync.signed_payload(packet)
+assert [base64.b64decode(data) for data in batch["events"]] == [event.read_bytes()]
+assert len(fingerprint) == 64
 doc["acknowledgments"] = {json.loads(event.read_bytes())["id"]: hashlib.sha256(event.read_bytes()).hexdigest()}
 index.write_text(json.dumps(doc))
 PYTEST

@@ -7,6 +7,8 @@ struct DeskHome: View {
   @Environment(\.dismiss) private var dismiss
   @State private var picking = false
   @State private var openingIndex = false
+  @State private var choosingFeedback = false
+  @State private var explainFeedback = false
   @State private var pickingMedia = false
   @State private var loadingItem: DeskItem?
   @State private var exporting = false
@@ -132,7 +134,21 @@ struct DeskHome: View {
           }.padding(.horizontal)
           if desk.indexOnly {
             HStack {
-              Text("Index only · Choose media in Files").font(.caption)
+              if let link = desk.autoLink {
+                VStack(alignment: .leading) {
+                  Text(desk.sendIssue ?? "Auto-Send on · Files").font(.caption.bold())
+                  if doc.processingDevices?.contains(link.identifier) == true {
+                    Text("Paired for workflows").font(.caption)
+                  } else {
+                    Text("Pair workflows · " + link.code).font(.caption.monospaced()).textSelection(.enabled)
+                  }
+                }
+              } else {
+                VStack(alignment: .leading, spacing: 4) {
+                  Text("Manual export · Sync only reads").font(.caption.bold()).foregroundStyle(.orange)
+                  Button("Enable Auto-Send") { explainFeedback = true }.disabled(desk.busy)
+                }
+              }
               Spacer()
               if desk.pending > 0 {
                 Button("Export feedback") { exporting = true }.disabled(desk.busy)
@@ -231,6 +247,12 @@ struct DeskHome: View {
               {
                 Button("Connect Google Drive", systemImage: "icloud") { drive = true }
               }
+              if desk.indexOnly {
+                Button(desk.autoLink == nil ? "Enable Auto-Send" : "Reconnect Auto-Send") {
+                  explainFeedback = true
+                }
+                if desk.autoLink != nil { Button("Stop Auto-Send") { desk.stopSending() } }
+              }
               Button("Connect folder", systemImage: "folder.badge.plus") { picking = true }
               Button("Open production.json", systemImage: "doc") { openingIndex = true }
               if desk.pending > 0 {
@@ -255,6 +277,18 @@ struct DeskHome: View {
       category = "All"
       tab = 0
       filter = ""
+    }
+    .alert("Enable Auto-Send?", isPresented: $explainFeedback) {
+      Button("Choose feedback file") { choosingFeedback = true }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("Choose this device’s -feedback.json file beside production.json. This sends your pending and future feedback, including attachments, while the app is open. Use a different file on each device. Confirm the pairing ID with the operator to enable automatic processing.")
+    }
+    .fileImporter(isPresented: $choosingFeedback, allowedContentTypes: [.json]) { result in
+      if case .success(let url) = result { Task { await desk.connectFeedback(url) } }
+      else if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
+        desk.error = error.localizedDescription
+      }
     }
     .fileImporter(isPresented: $openingIndex, allowedContentTypes: [.json]) { result in
       if case .success(let url) = result {

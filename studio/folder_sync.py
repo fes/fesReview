@@ -110,6 +110,108 @@ def publish(root, shared):
     return len(doc["items"])
 
 
+def provision(inbox, shared, library, name):
+    """One writable Files document per device, never the catalog."""
+    import uuid
+
+    separate(inbox, shared)
+    r.need(r.code(library) and re.fullmatch(r"[A-Za-z0-9_-]{1,48}", name), "Bad slot")
+    r.need(index(shared)[0]["id"] == library, "Wrong library")
+    config = inbox / "auto-send.json"
+    slots = r.read(config) if config.exists() else {}
+    file = name + "-feedback.json"
+    if file not in slots:
+        r.need(not (shared / file).exists(), "Existing return document")
+        slots[file] = dict(format="feedback-v1", library=library, slot=str(uuid.uuid4()))
+        r.put(config, r.encode(slots), replace=True)
+    r.need(slots[file]["library"] == library, "Wrong slot")
+    if not (shared / file).exists():
+        shared_write(shared / file, r.encode(slots[file]))
+    return file
+
+
+def signed_payload(envelope):
+    """Verify the exact bytes using the system OpenSSL P-256 verifier."""
+    import base64
+    import subprocess
+
+    key = base64.b64decode(envelope["key"], validate=True)
+    body = base64.b64decode(envelope["body"], validate=True)
+    sig = base64.b64decode(envelope["signature"], validate=True)
+    prefix = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")
+    r.need(len(key) == 91 and key.startswith(prefix) and 8 <= len(sig) <= 72, "Bad key")
+    with tempfile.TemporaryDirectory() as tmp:
+        pub, proof = Path(tmp) / "public", Path(tmp) / "signature"
+        pub.write_bytes(b"-----BEGIN PUBLIC KEY-----\n" + base64.encodebytes(key)
+                        + b"-----END PUBLIC KEY-----\n")
+        proof.write_bytes(sig)
+        result = subprocess.run(
+            ["/usr/bin/openssl", "dgst", "-sha256", "-verify", str(pub),
+             "-signature", str(proof)],
+            input=body, capture_output=True, timeout=10,
+        )
+        r.need(result.returncode == 0, "Invalid device signature")
+    return hashlib.sha256(key).hexdigest(), json.loads(body)
+
+
+def import_auto(shared, inbox, doc):
+    """Only process explicitly provisioned documents. Preserve exact event bytes."""
+    import base64
+    import subprocess
+
+    config = inbox / "auto-send.json"
+    if not config.exists():
+        return []
+    failed = []
+    for name, slot in r.read(config).items():
+        try:
+            r.need(re.fullmatch(r"[A-Za-z0-9_-]{1,48}-feedback\.json", name), "Bad filename")
+            file = shared / name
+            r.need(file.resolve() == file and file.is_file() and
+                   file.stat().st_size <= 64000000, "Unavailable feedback")
+            raw = file.read_bytes()
+            packet = json.loads(raw)
+            if packet == slot:
+                continue
+            r.need(slot["library"] == doc["id"] and slot["format"] == "feedback-v1"
+                   and all(packet[k] == v for k, v in slot.items()), "Different slot")
+            fingerprint, body = signed_payload(packet)
+            r.need(all(body[k] == v for k, v in slot.items()) and r.code(body["author"]),
+                   "Different signed slot")
+            r.need(isinstance(body["events"], list) and len(body["events"]) <= 512
+                   and isinstance(body["attachments"], dict), "Invalid batch")
+            staged, media = {}, set()
+            for encoded in body["events"]:
+                data = base64.b64decode(encoded, validate=True)
+                r.need(len(data) <= 16000000, "Oversized feedback")
+                event = json.loads(data)
+                r.event_check(event, doc)
+                r.encode(event)
+                r.need(event["author"] == body["author"] and event["id"] not in staged
+                       and type(event["revision"]) is int and type(event["version"]) is int,
+                       "Wrong device or duplicate event")
+                staged[event["id"]] = data
+                media.update(event["attachments"])
+            r.need(set(body["attachments"]) == media, "Incomplete attachments")
+            for blob in media:
+                r.need(re.fullmatch(r.BLOB, blob), "Invalid media name")
+                data = base64.b64decode(body["attachments"][blob], validate=True)
+                r.need(hashlib.sha256(data).hexdigest() == Path(blob).stem, "Bad attachment")
+                shared_write(shared / blob, data)
+            for ident, data in staged.items():
+                shared_write(shared / f"event-{ident}.json", data)
+                r.put(inbox / "Signed" / fingerprint / (ident + ".json"),
+                      r.encode(dict(library=doc["id"], slot=slot["slot"],
+                                    sha256=hashlib.sha256(data).hexdigest())))
+            r.put(inbox / "Devices" / (fingerprint + ".json"),
+                  r.encode(dict(library=doc["id"], file=name, slot=slot["slot"],
+                                fingerprint=fingerprint)), replace=True)
+        except (ValueError, OSError, KeyError, AttributeError, TypeError, RecursionError,
+                subprocess.SubprocessError):
+            failed.append(name)
+    return failed
+
+
 def returns(root, shared, inbox):
     """Stage complete remote events by ID, then let the private receiver issue receipts."""
     separate(root, shared, inbox)
@@ -119,7 +221,7 @@ def returns(root, shared, inbox):
     inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
     library = inbox / local["id"]
     r.need(not library.is_symlink(), "Linked library")
-    blocked = []
+    blocked = import_auto(shared, inbox, published)
     pending = {}
     known = {}
     for path in sorted(shared.glob("event-*.json")):
@@ -270,12 +372,19 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("publish", "receive", "reply", "watch", "agent")
+        "action", choices=("publish", "receive", "reply", "watch", "agent", "provision")
     )
     for name in ("exchange", "shared", "inbox"):
         parser.add_argument(name, type=lambda s: Path(s).expanduser().absolute())
     parser.add_argument("--event", help="One approved text response to send")
+    parser.add_argument("--device", help="Dedicated return file label")
     args = parser.parse_args()
+    if args.action == "provision":
+        if not args.device:
+            parser.error("Supply --device")
+        separate(args.exchange, args.shared, args.inbox)
+        print(provision(args.inbox, args.shared, r.load(args.exchange)["id"], args.device))
+        return 0
     if (args.event is not None) != (args.action == "reply"):
         parser.error("Use --event only and always with reply")
     if args.action == "agent":

@@ -44,6 +44,56 @@ class FolderSync(unittest.TestCase):
         r.put(self.remote / f"event-{ident}.json", r.encode(event))
         return event
 
+    def test_signed_feedback_device_slots_and_tamper(self):
+        import base64
+        import json
+        import subprocess
+
+        self.sync(send=True)
+        name = bridge.provision(self.inbox, self.remote, "example", "tablet")
+        slot = r.read(self.remote / name)
+        self.assertEqual(self.sync()["waiting_or_conflicting"], 0)
+        event = self.event("saved")
+        file = self.remote / "event-saved.json"
+        file.unlink()
+        media = b"synthetic recording"
+        blob = hashlib.sha256(media).hexdigest() + ".m4a"
+        event["attachments"] = [blob]
+        data = r.encode(event)
+
+        def b64(raw):
+            return base64.b64encode(raw).decode()
+
+        def ssl(*args, data=None):
+            return subprocess.check_output(["/usr/bin/openssl", *args], input=data)
+
+        key = str(self.base / "temporary")
+        ssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", key)
+        pub = ssl("pkey", "-in", key, "-pubout", "-outform", "DER")
+        ident = hashlib.sha256(pub).hexdigest()
+        body = r.encode(dict(slot, events=[b64(data)], author=event["author"],
+                             attachments={blob: b64(media)}))
+        packet = dict(slot, key=b64(pub), body=b64(body),
+                      signature=b64(ssl("dgst", "-sha256", "-sign", key, data=body)))
+        for changed in (dict(packet, slot="other"), dict(packet, body=b64(body + b" ")),
+                        dict(packet, key=b64(b"wrong")), dict(packet, signature="!")):
+            (self.remote / name).write_text(json.dumps(changed))
+            self.assertEqual(self.sync()["waiting_or_conflicting"], 1)
+            self.assertFalse(file.exists())
+        (self.remote / name).write_text(json.dumps(packet))
+        for _ in range(2):
+            self.assertEqual(self.sync(), {"verified": 1, "waiting_or_conflicting": 0})
+        self.assertEqual(file.read_bytes(), data)
+        self.assertEqual((self.inbox / "example" / blob).read_bytes(), media)
+        proof = r.read(self.inbox / "Signed" / ident / "saved.json")
+        self.assertEqual(proof["sha256"], hashlib.sha256(data).hexdigest())
+        self.assertEqual(proof["slot"], slot["slot"])
+        self.assertFalse((self.remote / "Signed").exists())
+        self.assertEqual(bridge.provision(self.inbox, self.remote, "example", "tablet"), name)
+        self.assertEqual(r.read(self.remote / name), packet)
+        with self.assertRaises(ValueError):
+            bridge.provision(self.inbox, self.remote, "example", "../other")
+
     def test_offline_two_devices_and_reply(self):
         (self.local / "private.txt").write_text("not shared")
         self.sync(send=True)

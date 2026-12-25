@@ -64,6 +64,18 @@
               throw ReviewError(error ?? "Missing exact receipt after reopening.")
             }
           }
+          let output = docs.appendingPathComponent("tablet-feedback.json")
+          if step == "decisions" {
+            await connectFeedback(output)
+            guard autoLink != nil, sendIssue == nil, outgoing.count == 1,
+              decisionStatus(row) == "Decision saved · Awaiting receipt"
+            else { throw ReviewError(error ?? "Auto-Send was not enabled.") }
+            let prior = try Data(contentsOf: output)
+            try await sendFeedback()
+            guard try Data(contentsOf: output) == prior else { throw ReviewError("Duplicate upload.") }
+          } else {
+            guard autoLink != nil, sendIssue == nil else { throw ReviewError("Lost the feedback link.") }
+          }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
             try DeskStore.events(root, d).count == 1,
@@ -295,7 +307,7 @@
         try "PASS \(step) · \(notes.count) events · \(pending) pending".write(
           to: docs.appendingPathComponent(step + ".txt"), atomically: true, encoding: .utf8)
       } catch {
-        try? error.localizedDescription.write(
+        try? String(describing: error).write(
           to: docs.appendingPathComponent("failed.txt"), atomically: true, encoding: .utf8)
       }
     }

@@ -192,3 +192,16 @@ except plain approval, `note` must match the event text. A plain approval omits
 `note` and uses exactly `Approve for draft` or `Approve this stage` for its mode. Preserve the exact
 `block` and `quote` together when selected. The producer checks the current
 assignment, reviewer identity and scope before recording any decision.
+
+### Auto-Send with an individual file
+
+When Files can edit a document but does not grant a writable folder, keep the existing index connection. The operator can provision a separate return file for each device in the same private folder after publishing the index. Use a new device label for a replacement device. The receiver requires the system OpenSSL tool and the existing private inbox.
+
+```sh
+python3 -B studio/folder_sync.py provision "$exchange" "$shared" "$inbox" --device tablet
+python3 -B studio/folder_sync.py watch "$exchange" "$shared" "$inbox"
+```
+
+In My Work, choose **Enable Auto-Send** and select **tablet-feedback.json** in that library. This authorizes sending existing pending feedback and new feedback from this device. Use a separate file on a phone. The device stores its signing key in the Keychain. It writes the signed batch on connection, after saving and on foreground sync. Let Files finish uploading. A local write does not confirm delivery. Large batches over 32 MB or 512 events require manual export. If the provider cannot edit in place or refresh a bookmark, reconnect, use Export feedback, or connect the original writable folder. Stop Auto-Send in the menu to stop future writes. Retain the original library and pending files.
+
+The receiver checks the device signature, library, slot, attachment hashes, event bytes and assignment before issuing receipts. The studio publisher should refresh index acknowledgments for file-only clients. Signed evidence and public device fingerprints stay in the private inbox. For workflows that require verified identity, independently compare the displayed pairing ID with the operator. A file or a device label alone does not authorize production. Use the studio workflow to revoke a pairing.

@@ -272,4 +272,12 @@ The optional `generation` field identifies the exact offer, new and preserved li
 
 ## Production rights checklist
 
-A compatible receiver includes a scoped checklist after **Request rights review**. Open the episode and expand **View affected sources**. Choose a source, a category or all unresolved sources. Supply a short reference to permission evidence retained by production, or describe the desired substitution and choose **Prepare replacement list**. Keep private evidence files, signed URLs and credentials out of feedback. After the register changes, refresh the check. The Mac returns the outstanding count and the last action. Production must verify actual evidence, enroll an eligible edition and issue a current estimate before generation. The checklist cannot grant rights, buy credits or trigger a recording.
+Open the episode and select a source under **Choose what to do**. **Production checks** keeps existing evidence, recorded instructions and pending verification available. Compare the source name, origin, description, affected shots, evidence and remaining checks. **Verify automatically** asks the receiver to compare enrolled files and refresh the production report. Keep private documents, signed URLs and credentials out of feedback. Use **Resolve a group** only for references or replacement searches.
+
+A statement of ownership or permission needs explicit confirmation for one use. **Use with a corner credit** prepares a timed credit for a permitted use. Confirm rights, complete attribution, required links and placement before compositing. A credit grants no license. Choose a search, removal plan or original replacement brief to change course. When a specific replacement quote exists the device can record a maximum budget. This never starts a job. The Mac returns results on sync. The actual production register and independent job checks govern the next stage. Older checklists support references and replacement requests.
+
+## Faster recording review
+
+In **Review takes**, enable **Play consecutive takes** and play the first line of a run. Playback follows the numbered cues through changes of speaker and stops at an existing choice or missing take. You can request a new reading on an individual line. **Use heard** previews the cue numbers before saving a group. Only fully played, unflagged takes with confirmed timing qualify. Use **Undo group** to reverse the most recent group, or show all rows to change individual decisions. Choices stay local until you submit.
+
+**Play next after choosing** starts the next undecided available take after an individual decision or group acceptance. It skips unavailable audio. Both settings are optional and persist on this device. An independent first listen remains separate.

@@ -146,12 +146,27 @@ def validate_generation(job):
              and (report["state"] == "blocked") == bool(report["sources"]), "Invalid rights checklist")
         seen = set()
         for row in report["sources"]:
-            need(isinstance(row, dict) and set(row) == {"id", "kind", "reason", "shots"}
+            need(isinstance(row, dict) and set(row) - {"detail"} == {"id", "kind", "reason", "shots"}
                  and isinstance(row["id"], str) and re.fullmatch("S[0-9]{3}", row["id"]) and row["id"] not in seen
                  and row["kind"] in ("voice", "sound", "visual")
                  and row["reason"] in ("study", "territory", "expired", "review")
                  and isinstance(row["shots"], list) and len(row["shots"]) <= 100
                  and all(type(n) is int and 1 <= n <= 100000 for n in row["shots"]), "Invalid rights source")
+            if "detail" in row:
+                card = row["detail"]
+                keys = {"title", "origin", "preview", "basis", "need", "credit"}
+                quote = {"credits", "estimate", "until"}
+                need(isinstance(card, dict) and set(card) - {"outcome"} in (keys | {"lane"}, keys | {"lane"} | quote)
+                     and card["lane"] in ("evidence", "check", "decision"), "Invalid source summary")
+                for field in set(card) - {"credits"}:
+                    t = card[field]
+                    need(isinstance(t, str) and t.strip() and t.isprintable()
+                         and len(t) <= (72 if field == "credit" else 240)
+                         and not re.search(r"[/\\{}<>]|(?:file|data|javascript):|[\w.-]+@[\w.-]+|\b[a-f0-9]{40,}\b", t, re.I),
+                         "Private or invalid rights summary")
+                if "credits" in card:
+                    need(type(card["credits"]) is int and 1 <= card["credits"] <= 10_000_000
+                         and re.fullmatch(r"\d{4}-\d{2}-\d{2}", card["until"]), "Invalid replacement estimate")
             seen.add(row["id"])
     numbers = plan["numbers"] + plan["preserved"]
     need(all(type(n) is int for n in numbers) and len(set(numbers)) == len(numbers)

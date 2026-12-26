@@ -69,6 +69,21 @@
   }
 
   extension ProductionDesk {
+    private func checkSequence() throws {
+      let lines = (1...7).map { n in
+        AudioDeskOffer.Line(number: n, role: "Reader", text: "Cue", take: n == 4 ? nil : "demo", flags: n == 2 ? 1 : 0)
+      }
+      let decisions = ["6":"replace"]
+      guard TakeSequence.run(lines, from: 1, choices: decisions, continuous: true) == [1,2,3],
+        TakeSequence.run(lines, from: 4, choices: decisions, continuous: true).isEmpty,
+        TakeSequence.run(lines, from: 5, choices: decisions, continuous: true) == [5],
+        TakeSequence.run(lines, from: 1, choices: decisions, continuous: false) == [1],
+        TakeSequence.next(lines, after: 3, choices: decisions) == 5,
+        TakeSequence.next(lines, after: 5, choices: decisions) == 7,
+        TakeSequence.next(lines, after: 7, choices: decisions) == nil,
+        TakeSequence.eligible(lines, heard: [1,2,3,4,6], fits: [1,2,4,5,6,7], choices: decisions) == [1]
+      else { throw ReviewError("Unsafe recording group.") }
+    }
     private func checkArchivedForms(_ sample: DeskManifest) throws {
       guard FeedbackLink.Pairing.normalize("  0123456789abcdef1234 ") == "0123456789ABCDEF1234",
         FeedbackLink.Pairing.normalize("untrusted") == nil
@@ -485,8 +500,21 @@
               (try? returnAudio(reference, offer: listening, fields: [:])) == nil else {
               throw ReviewError("Repeated listening response.")
             }
+            try checkSequence()
             let checklist = RightsChecklist(token: check, state: "blocked", last: "none", count: 0,
               sources: [.init(id: "S001", kind: "voice", reason: "study", shots: [])])
+            let card = RightsChecklist.Detail(title: "Station", origin: "Example museum", preview: "Waiting room",
+              basis: "Catalog entry", need: "Check the print", credit: "Museum", lane: "decision")
+            let report = RightsChecklist(token: check, state: "blocked", last: "none", count: 0,
+              sources: [.init(id: "S002", kind: "visual", reason: "study", shots: [1], detail: card)])
+            guard report.valid, report.allows("credit", target: "S002", note: "Museum"),
+              !report.allows("credit", target: "all", note: "Museum"),
+              !report.allows("credit", target: "S002", note: "{markup}"),
+              !report.allows("authorize", target: "S002", note: "Yes"),
+              !report.allows("own", target: "S002", note: "OK"),
+              report.allows("verify", target: "S002", note: "Check"),
+              report.allows("remove", target: "S002", note: "Cut"),
+              !RightsChecklist.Detail.clean("file:///secret") else { throw ReviewError("Unsafe rights action.") }
             guard checklist.valid, checklist.accepts("voice"), !checklist.accepts("S002"),
               (try? resolveRights(reference, check, target: "all", operation: "replace", note: "Choose another")) == nil
             else { throw ReviewError("Unbound rights action.") }

@@ -361,6 +361,16 @@ class WorkListTests(unittest.TestCase):
                     numbers=[1], preserved=[], rights=report)
         job = dict(generation=plan, mobile=dict(lines=[dict(number=1)]))
         r.validate_generation(job)
+        detail = dict(title="Room", origin="Museum", preview="Interior", basis="Catalog",
+                      need="Verify", credit="Example", lane="check")
+        def check(card):
+            r.validate_generation(dict(job, generation=dict(plan, rights=dict(report, sources=[dict(row, detail=card)]))))
+        check(detail)
+        check(dict(detail, credits=75, estimate="New still", until="2099-12-24"))
+        for change in [dict(credit="{code}"),dict(credit="x"*73),dict(origin="/secret"),
+                       dict(proof="hidden"),dict(credits=True),dict(lane="cleared"),dict(outcome="\n")]:
+            with self.assertRaises(ValueError):
+                check(dict(detail, **change))
         for changes in [dict(sources=[]), dict(sources=[row, row]), dict(sources=[dict(row, locator="hidden")]),
                         dict(sources=[dict(row, shots=[True])]), dict(last="approve"), dict(state="ready")]:
             with self.assertRaises(ValueError):

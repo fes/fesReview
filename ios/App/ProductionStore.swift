@@ -185,10 +185,34 @@ struct AudioDeskOffer: Codable {
 }
 
 struct RightsChecklist: Codable {
+  struct Detail: Codable {
+    let title, origin, preview, basis, need, credit, lane: String
+    var outcome: String? = nil
+    var credits: Int? = nil
+    var estimate: String? = nil
+    var until: String? = nil
+    static func clean(_ s: String, limit: Int = 240) -> Bool {
+      !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && s.unicodeScalars.count <= limit &&
+        s.range(of: #"[/\\{}<>\p{C}]|(?i:file|data|javascript):|[\w.-]+@[\w.-]+|\b[A-Fa-f0-9]{40,}\b"#,
+          options: .regularExpression) == nil
+    }
+    var valid: Bool {
+      guard ["evidence","check","decision"].contains(lane), Self.clean(credit, limit: 72),
+        [title,origin,preview,basis,need,outcome,estimate,until].compactMap({ $0 }).allSatisfy({ Self.clean($0) })
+      else { return false }
+      if let credits {
+        return (1...10_000_000).contains(credits) && estimate != nil &&
+          until?.range(of: #"^\d{4}-\d{2}-\d{2}\z"#, options: .regularExpression) != nil
+      }
+      return estimate == nil && until == nil
+    }
+  }
   struct Source: Codable, Identifiable {
     let id, kind, reason: String
     let shots: [Int]
+    var detail: Detail? = nil
     var name: String {
+      if let detail { return detail.title }
       let category = kind == "voice" ? "Voice" : kind == "sound" ? "Music or sound" : "Visual"
       return category + " · " + id
     }
@@ -210,10 +234,26 @@ struct RightsChecklist: Codable {
       && (state == "blocked") == !sources.isEmpty && sources.count <= 500
       && Set(sources.map { $0.id }).count == sources.count && sources.allSatisfy { s in
         s.id.range(of: #"^S[0-9]{3}\z"#, options: .regularExpression) != nil
-          && ["voice","sound","visual"].contains(s.kind)
+          && s.detail?.valid != false && ["voice","sound","visual"].contains(s.kind)
           && ["study","territory","expired","review"].contains(s.reason)
           && s.shots.count <= 100 && s.shots.allSatisfy { $0 > 0 && $0 <= 100000 }
       }
+  }
+  func allows(_ operation: String, target: String, note: String) -> Bool {
+    if operation == "refresh" { return target == "all" }
+    guard state == "blocked", accepts(target) else { return false }
+    if ["evidence","replace"].contains(operation) { return true }
+    guard let detail = sources.first(where: { $0.id == target })?.detail else { return false }
+    switch operation {
+    case "generate", "remove", "verify": return true
+    case "own": return note.hasPrefix("I control the rights needed for this use, including commercial video.")
+    case "permit": return note.hasPrefix("I have permission for this use, including commercial video.")
+    case "credit": return Detail.clean(note, limit: 72)
+    case "authorize":
+      guard let credits = detail.credits else { return false }
+      return note == "Authorize up to \(credits) credits for this replacement."
+    default: return false
+    }
   }
   func accepts(_ target: String) -> Bool {
     target == "all" || sources.contains { $0.kind == target || $0.id == target }
@@ -319,7 +359,10 @@ struct DeskStep: Codable {
           case "rights": return "Production rights needed"
           case "requested":
             if let report = plan.rights {
-              if report.state == "blocked" { return "Review rights · " + String(report.sources.count) + " unresolved" }
+              if report.state == "blocked" {
+                let count = report.sources.filter { $0.detail?.lane == "decision" && $0.detail?.outcome == nil }.count
+                return count > 0 ? "Rights · \(count) need direction" : "Review source permissions"
+              }
               return report.state == "unavailable" ? "Refresh rights report" : "Recording setup needed"
             }
             return "Rights review requested"
@@ -1528,8 +1571,7 @@ extension ProductionDesk {
       let plan = doc?.steps?[row.id]?.assignment?.generation, plan.state == "requested",
       let report = plan.rights, report.token == token, report.valid, !sentRights(row, token),
       report.accepts(target), (1...1000).contains(text.count),
-      (operation == "refresh" && target == "all") ||
-        (report.state == "blocked" && ["evidence","replace"].contains(operation))
+      report.allows(operation, target: target, note: text)
     else { throw ReviewError("Check your note and sync for the current rights report.") }
     try add(row, action: "note", text: text, anchor: ["rightsV1":token, "operation":operation, "target":target])
   }

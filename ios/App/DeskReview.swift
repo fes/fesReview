@@ -960,74 +960,193 @@ private struct RightsPanel: View {
   @ObservedObject var desk: ProductionDesk
   let item: DeskItem
   let report: RightsChecklist
-  @State private var target = "all"
-  @State private var operation = "evidence"
-  @State private var note = ""
   @State private var issue: String?
-  private func send(_ action: String) {
+  @State private var selected: RightsChecklist.Source?
+  private func send(_ target: String, _ operation: String, _ note: String) {
     do {
-      try desk.resolveRights(item, report.token, target: action == "refresh" ? "all" : target,
-        operation: action, note: action == "refresh" ? "Refresh the current production rights report" : note)
-    } catch { issue = error.localizedDescription }
+      try desk.resolveRights(item, report.token, target: target, operation: operation, note: note)
+      selected = nil
+      issue = nil
+    } catch { selected = nil; issue = error.localizedDescription }
+  }
+  private var pending: Bool { desk.sentRights(item, report.token) }
+  private var decisions: [RightsChecklist.Source] {
+    report.sources.filter { $0.detail?.lane == "decision" && $0.detail?.outcome == nil }
+  }
+  @ViewBuilder private func list(_ rows: [RightsChecklist.Source]) -> some View {
+    ForEach(rows) { source in
+      Button { selected = source } label: {
+        HStack {
+          VStack(alignment: .leading, spacing: 4) {
+            Text(source.name).font(.subheadline.bold())
+            Text(source.detail?.outcome ?? source.detail?.need ?? source.explanation)
+              .font(.footnote).foregroundStyle(.secondary)
+          }
+          Spacer()
+          Image(systemName: "chevron.right").font(.caption)
+        }.padding(.vertical, 6).contentShape(Rectangle())
+      }.buttonStyle(.plain)
+      Divider()
+    }
   }
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      if report.last == "replace" {
-        Text("Production prepared a replacement list for " + String(report.count) + " sources. Supply the new source references when available.")
-      } else if report.last == "evidence" {
-        Text("Evidence references received. Production must verify them against the original permissions.")
-      } else if report.last == "multiple" {
-        Text("Production received multiple instructions. The operator must reconcile them.")
-      } else if report.last == "refresh" {
-        Text("Production ran the rights check again.")
-      }
+    VStack(alignment: .leading, spacing: 10) {
       if report.state == "blocked" {
-        Text(String(report.sources.count) + " source permissions unresolved").font(.headline)
-        Text("Recording is on hold. Review the sources, then send a permission reference or ask production to plan replacements.")
-        DisclosureGroup("View affected sources") {
-          ForEach(report.sources) { source in
-            VStack(alignment: .leading, spacing: 4) {
-              Text(source.name).bold()
-              Text(source.explanation)
-              if !source.shots.isEmpty {
-                Text("Shots " + source.shots.map { String($0) }.joined(separator: ", ")).font(.footnote)
-              }
-              Button("Choose this source") { target = source.id }.buttonStyle(.borderless)
-            }.padding(.vertical, 6)
+        if report.last == "refresh" {
+          Label("Mac checked the register again. Remaining uses still need clearance.", systemImage: "checkmark.circle")
+            .font(.footnote)
+        }
+        if !decisions.isEmpty {
+          Text("Choose what to do").font(.headline)
+          list(decisions)
+        }
+        let other = report.sources.filter { $0.detail?.lane != "decision" || $0.detail?.outcome != nil }
+        if !other.isEmpty {
+          DisclosureGroup("Production checks (\(other.count))") {
+            Text("Open a source to see the evidence, ask for a change or plan a credit.").font(.footnote)
+            list(other)
           }
         }
       } else if report.state == "unavailable" {
-        Text("The Mac couldn’t read the current rights report. Refresh it below. Production has a diagnostic log.")
+        Text("Production couldn’t read the report. Run the check again.")
       } else {
-        Text("Source checks passed. Production must enroll the recording edition and issue a fresh estimate. No credits have been authorized by this check.")
+        Text("Source checks passed. Production must verify the recording edition before a fresh estimate.")
       }
-      if desk.sentRights(item, report.token) {
-        Label("Saved · Sync for the updated checklist", systemImage: "clock")
-      } else {
+      if pending {
+        Label("Saved · Sync for production’s response", systemImage: "clock")
+      } else if report.state != "enrollment" {
         if report.state == "blocked" {
-          Picker("Applies to", selection: $target) {
-            Text("All unresolved sources").tag("all")
-            ForEach(["voice","sound","visual"], id: \.self) { category in
-              if report.sources.contains(where: { $0.kind == category }) {
-                Text(category == "voice" ? "Voices" : category == "sound" ? "Music and sound" : "Visuals").tag(category)
+          Menu("Resolve a group") {
+            ForEach(["all","voice","sound","visual"], id: \.self) { kind in
+              if kind == "all" || report.sources.contains(where: { $0.kind == kind }) {
+                let name = ["all":"All sources","voice":"Voices","sound":"Music and sound","visual":"Visuals"][kind] ?? kind
+                Button(name) {
+                  selected = .init(id: kind, kind: name, reason: "group", shots: [])
+                }
               }
             }
-            ForEach(report.sources) { source in Text(source.name).tag(source.id) }
           }
-          Picker("Next step", selection: $operation) {
-            Text("Provide evidence").tag("evidence")
-            Text("Plan replacements").tag("replace")
-          }.pickerStyle(.segmented)
-          TextField(operation == "evidence" ? "Where can production verify permission?" : "What should replace it?",
-            text: $note, axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder)
-          Text("Use a reference only. Keep contracts and private details off Drive. This sends instructions without granting rights or spending credits.").font(.footnote)
-          Button(operation == "evidence" ? "Send evidence reference" : "Prepare replacement list") { send(operation) }
-            .buttonStyle(.borderedProminent)
-            .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || note.count > 1000)
         }
-        Button("Recheck after a register change") { send("refresh") }.buttonStyle(.bordered)
+        Button("Check all sources on Mac", systemImage: "arrow.clockwise") {
+          send("all", "refresh", "Refresh the current production rights report")
+        }.buttonStyle(.bordered)
+        Text("Checks retained records. No permissions or spending are approved.").font(.caption)
       }
       if let issue { Text(issue).foregroundStyle(.orange) }
+    }
+    .sheet(item: $selected) { source in
+      SourceDecision(source: source, pending: pending) { op, text in send(source.id, op, text) }
+    }
+  }
+}
+
+private struct SourceDecision: View {
+  let source: RightsChecklist.Source
+  let pending: Bool
+  let submit: (String, String) -> Void
+  @Environment(\.dismiss) private var dismiss
+  @State private var action = "verify"
+  @State private var note = ""
+  @State private var credit = ""
+  @State private var confirm = false
+  private var detail: RightsChecklist.Detail? { source.detail }
+  private var instructions: String {
+    switch action {
+    case "verify": "Match this source against the retained files and rerun the production check. If terms are unclear, choose a replacement or provide evidence."
+    case "credit": "Draft an upper-right credit for up to four seconds during each use. Production must verify permission and any required license text or links before using it."
+    case "own": "I control the rights needed for this use, including commercial video."
+    case "permit": "I have permission for this use, including commercial video."
+    case "evidence": "Tell production where to check, such as a license title and date or an archive accession number. Keep contracts and private information off Drive."
+    case "remove": "Prepare a cut list for these uses. Check dependent claims, sound and continuity before editing."
+    case "generate": "Request a brief and price for an original replacement. The held source stays private. No generation starts now."
+    case "authorize": "Authorize up to \(detail?.credits ?? 0) credits for this replacement."
+    default: "Search the episode register for cleared alternatives. If there are none, production will report that here."
+    }
+  }
+  private var message: String {
+    if action == "credit" { return credit.trimmingCharacters(in: .whitespacesAndNewlines) }
+    let extra = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    return extra.isEmpty || action == "authorize" ? instructions : instructions + " " + extra
+  }
+  private var button: String {
+    switch action {
+    case "verify": "Verify on Mac"
+    case "credit": "Prepare corner credit"
+    case "own","permit": "Record my statement"
+    case "evidence": "Send evidence reference"
+    case "remove": "Prepare removal plan"
+    case "generate": "Request estimate"
+    case "authorize": "Authorize up to \(detail?.credits ?? 0) credits"
+    default: "Find a cleared replacement"
+    }
+  }
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          Text(source.reason == "group" ? source.kind : source.name).font(.title3.bold())
+          if let d = detail {
+            Text(d.origin).foregroundStyle(.secondary)
+            Text(d.preview)
+          }
+          if !source.shots.isEmpty { Text("Shots " + source.shots.map(String.init).joined(separator: ", ")).font(.caption) }
+        } header: { Text(source.id + " · " + source.kind.capitalized) }
+        if let d = detail {
+          Section("Evidence found") { Text(d.basis) }
+          Section("Still needed") {
+            Text(d.need)
+            if source.reason != "study" { Text(source.explanation) }
+            if let outcome = d.outcome { Text(outcome).foregroundStyle(.secondary) }
+          }
+        } else if source.reason == "group" {
+          Text("Apply a reference or a replacement search to this group. Ownership and credit decisions are individual.")
+        } else { Text(source.explanation) }
+        if pending {
+          Text("Sync for the updated report before sending another instruction.")
+        } else {
+          Section("What should happen?") {
+            Picker("Next step", selection: $action) {
+              if detail != nil { Text("Verify automatically").tag("verify") }
+              Text("Find a cleared replacement").tag("replace")
+              if detail != nil {
+                Text("Use with a corner credit").tag("credit")
+                Text("Confirm ownership").tag("own")
+                Text("Confirm permission").tag("permit")
+                Text("Commission an original").tag("generate")
+                Text("Remove from episode").tag("remove")
+                if detail?.credits != nil { Text("Review replacement estimate").tag("authorize") }
+              }
+              Text("Provide evidence").tag("evidence")
+            }.pickerStyle(.inline).labelsHidden().onChange(of: action) { _, _ in note = "" }
+            Text(instructions).font(.footnote)
+            if action == "credit" {
+              TextField("Short credit", text: $credit)
+              ZStack(alignment: .topTrailing) {
+                RoundedRectangle(cornerRadius: 10).fill(.black).aspectRatio(16/9, contentMode: .fit)
+                Text(credit).font(.caption).foregroundStyle(.white).padding(10)
+              }.accessibilityLabel("Upper-right credit preview")
+              Text("Up to 72 characters. Credit alone does not grant permission.").font(.caption)
+            } else if action == "authorize" {
+              Text(detail?.estimate ?? "")
+              Text("Valid through " + (detail?.until ?? "") + ". Production checks still apply.")
+            } else {
+              TextField(action == "evidence" ? "Document or catalog reference" : "Optional directions",
+                        text: $note, axis: .vertical).lineLimit(1...4)
+            }
+            Button(button) {
+              if ["own","permit","authorize"].contains(action) { confirm = true }
+              else { submit(action, message) }
+            }.disabled(message.count > 1000 || (action == "evidence" && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+              || (action == "credit" && !RightsChecklist.Detail.clean(message, limit: 72)))
+          }
+        }
+      }
+      .navigationTitle("Source rights").navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+      .onAppear { credit = detail?.credit ?? ""; if detail == nil { action = "replace" } }
+      .confirmationDialog(source.name, isPresented: $confirm, titleVisibility: .visible) {
+        Button(button) { submit(action, message) }
+      } message: { Text(message) }
     }
   }
 }
@@ -1329,12 +1448,37 @@ enum ReviewAudioFiles {
   }
 }
 
+// Work in cue order, never in the order of visible (possibly filtered) rows.
+enum TakeSequence {
+  static func run(_ lines: [AudioDeskOffer.Line], from start: Int, choices: [String:String], continuous: Bool) -> [Int] {
+    var result = [Int]()
+    for line in lines.drop(while: { $0.number != start }) {
+      guard line.take != nil, line.number == start + result.count,
+        result.isEmpty || choices[String(line.number)] == nil else { break }
+      result.append(line.number)
+      if !continuous || choices[String(start)] != nil { break }
+    }
+    return result
+  }
+  static func next(_ lines: [AudioDeskOffer.Line], after number: Int, choices: [String:String]) -> Int? {
+    lines.first { $0.number > number && $0.take != nil && choices[String($0.number)] == nil }?.number
+  }
+  static func eligible(_ lines: [AudioDeskOffer.Line], heard: Set<Int>, fits: Set<Int>, choices: [String:String]) -> [Int] {
+    lines.compactMap { line in
+      line.take != nil && line.flags == 0 && fits.contains(line.number) && heard.contains(line.number)
+        && choices[String(line.number)] == nil ? line.number : nil
+    }
+  }
+}
+
 @MainActor
 private final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
   @Published var playing = false
   @Published var position = 0.0
   @Published var duration = 0.0
   @Published var completed = Set<String>()
+  @Published var finished: Int = 0
+  private(set) var finishedKey: String?
   @Published var issue: String?
   var player: AVAudioPlayer?
   var active: String?
@@ -1397,6 +1541,8 @@ private final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDeleg
       guard let self, self.player === player, let key = self.active else { return }
       if flag && self.uninterrupted && AVAudioSession.sharedInstance().outputVolume > 0 {
         self.completed.insert(key)
+        self.finishedKey = key
+        self.finished += 1
       }
       self.stop()
     }
@@ -1430,6 +1576,13 @@ private struct DeskAudioRoom: View {
   @State private var reason = ""
   @State private var confirm = false
   @State private var onlyOpen = false
+  @AppStorage("review.continuous") private var continuous = false
+  @AppStorage("review.nextAfterChoice") private var nextAfterChoice = false
+  @State private var sequence = [Int]()
+  @State private var heardInRun = Set<Int>()
+  @State private var following: Int?
+  @State private var undoGroup = [Int]()
+  @State private var reviewGroup = false
 
   private var draft: URL { directory.appendingPathComponent("choices-" + offer.token + ".json") }
   private var savedTakes: URL {
@@ -1458,6 +1611,7 @@ private struct DeskAudioRoom: View {
 
   var body: some View {
     NavigationStack {
+      ScrollViewReader { proxy in
       List {
         if !ready && desk.importingAudio {
           ProgressView("Saving review audio…")
@@ -1506,6 +1660,14 @@ private struct DeskAudioRoom: View {
           }
         }
       }
+      .onChange(of: following) { _, number in
+        if let number { proxy.scrollTo(number, anchor: .center) }
+      }
+      .onChange(of: player.finished) { _, _ in finishTake() }
+      .safeAreaInset(edge: .bottom) {
+        if ready && !offer.listen && !playable.isEmpty { playbackBar }
+      }
+      }
       .navigationTitle(blind ? "First listen" : offer.listen ? "Private listening" : "Recordings")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -1526,6 +1688,18 @@ private struct DeskAudioRoom: View {
     .alert("Audio review", isPresented: .constant(player.issue != nil)) {
       Button("OK") { player.issue = nil }
     } message: { Text(player.issue ?? "") }
+    .confirmationDialog("Use these takes?", isPresented: $reviewGroup, titleVisibility: .visible) {
+      Button("Use \(eligible.count) heard takes") {
+        undoGroup = eligible
+        for n in undoGroup { choices[String(n)] = "use" }
+        saveChoices()
+        let last = heardInRun.max() ?? 0
+        heardInRun.removeAll()
+        if nextAfterChoice { advance(after: last) }
+      }
+    } message: {
+      Text("Cues " + eligible.map { String($0) }.joined(separator: ", ") + ". Flagged takes, timing issues and earlier decisions stay unchanged.")
+    }
     .confirmationDialog("Submit recording choices for this edition?", isPresented: $confirm) {
       Button("Submit choices") { sendChoices() }
     } message: { Text("Selected takes go to production for validation. Replacement requests do not spend credits.") }
@@ -1652,10 +1826,89 @@ private struct DeskAudioRoom: View {
     }
   }
 
+  private var eligible: [Int] {
+    let cues = desk.doc?.steps?[item.id]?.assignment?.cues ?? []
+    return TakeSequence.eligible(offer.lines, heard: heardInRun,
+      fits: Set(cues.filter { $0.state == .fits }.map(\.number)), choices: choices)
+  }
+  private func playTake(_ number: Int) {
+    guard phase == .active, let take = offer.lines.first(where: { $0.number == number })?.take else { return }
+    following = number
+    player.toggle(String(number), url: file(take))
+  }
+  private func begin(_ number: Int) {
+    if player.active == String(number) { playTake(number); return }
+    player.stop()
+    sequence = TakeSequence.run(offer.lines, from: number, choices: choices, continuous: continuous)
+    heardInRun.removeAll()
+    if let first = sequence.first { playTake(first) }
+  }
+  private func finishTake() {
+    guard !offer.listen, let n = sequence.first, player.finishedKey == String(n),
+      player.active == nil, phase == .active else { return }
+    heardInRun.insert(n)
+    sequence.removeFirst()
+    while let next = sequence.first, choices[String(next)] != nil { sequence.removeFirst() }
+    if continuous, let next = sequence.first { playTake(next) }
+    else { sequence.removeAll() }
+  }
+  private func advance(after number: Int) {
+    if let next = TakeSequence.next(offer.lines, after: number, choices: choices) { begin(next) }
+  }
   private func choose(_ number: Int, _ value: String) {
     let key = String(number)
     choices[key] = choices[key] == value ? nil : value
+    undoGroup.removeAll { $0 == number }
     saveChoices()
+    guard choices[key] != nil else { return }
+    if player.active == key {
+      player.stop()
+      if continuous && sequence.first == number {
+        sequence.removeFirst()
+        if let next = sequence.first { playTake(next); return }
+      }
+      sequence.removeAll()
+    }
+    if nextAfterChoice && player.active == nil && (!continuous || eligible.isEmpty) { advance(after: number) }
+  }
+  @ViewBuilder private var playbackBar: some View {
+    if player.active != nil || !undoGroup.isEmpty || heardInRun.count > 1 ||
+        (continuous && (!heardInRun.isEmpty || TakeSequence.next(offer.lines, after: following ?? 0, choices: choices) != nil)) {
+      VStack(spacing: 6) {
+        if let key = player.active, let number = Int(key) {
+          HStack {
+            Button(player.playing ? "Pause" : "Resume", systemImage: player.playing ? "pause.fill" : "play.fill") { playTake(number) }
+            Text("Cue " + key).monospacedDigit()
+            Spacer()
+            Button("Stop") { player.stop(); sequence.removeAll() }
+          }
+          ProgressView(value: min(player.position, max(1, player.duration)), total: max(1, player.duration))
+        }
+        if !heardInRun.isEmpty && (continuous || heardInRun.count > 1) {
+          Text("\(heardInRun.count) heard · \(eligible.count) eligible for group acceptance").font(.caption)
+        }
+        HStack {
+          if !eligible.isEmpty && (continuous || heardInRun.count > 1) {
+            Button("Use \(eligible.count) heard") {
+              player.stop()
+              sequence.removeAll()
+              reviewGroup = true
+            }.buttonStyle(.borderedProminent)
+          }
+          if !undoGroup.isEmpty {
+            Button("Undo group") {
+              for n in undoGroup { choices.removeValue(forKey: String(n)) }
+              undoGroup.removeAll()
+              saveChoices()
+            }
+          }
+          if player.active == nil && continuous,
+            let next = TakeSequence.next(offer.lines, after: following ?? 0, choices: choices) {
+            Button("Play from \(next)") { begin(next) }.buttonStyle(.bordered)
+          }
+        }
+      }.padding(.horizontal).padding(.vertical, 8).background(.regularMaterial)
+    }
   }
   private func saveChoices() {
     do {
@@ -1697,7 +1950,15 @@ private struct DeskAudioRoom: View {
     let rows = waiting ? playable : offer.lines
 
     Section("Choices · \(choices.count) of \(rows.count)") {
-      Text("Play each take, then choose Use take or Request new reading. Choices are saved on this device. A request alone spends no credits.")
+      Toggle("Play consecutive takes", isOn: $continuous)
+        .onChange(of: continuous) { _, enabled in
+          if !enabled { sequence = Array(sequence.prefix(1)) }
+        }
+      Toggle("Play next after choosing", isOn: $nextAfterChoice)
+      if continuous {
+        Text("Play through the next gap or saved choice. Use the group button for fully heard takes that fit. Review flags individually.").font(.footnote)
+      }
+      Text("Choices stay here until submission. Requesting a new reading spends no credits.").font(.footnote)
       Toggle("Show remaining only", isOn: $onlyOpen)
       if waiting {
         Text("You can review the available takes now. Your choices stay on this device while production prepares the missing lines.").font(.footnote)
@@ -1717,16 +1978,19 @@ private struct DeskAudioRoom: View {
       let chosen = choices[String(line.number)]
       if !onlyOpen || chosen == nil {
         Section("Cue \(line.number) · \(line.role)") {
-          Text(line.text)
+          Text(line.text).id(line.number)
+          if player.active == String(line.number) {
+            Label(player.playing ? "Now playing" : "Paused", systemImage: "waveform").foregroundStyle(.tint)
+          }
           if let cue = desk.doc?.steps?[item.id]?.assignment?.cues.first(where: { $0.number == line.number }) {
             Text(cue.label).font(.caption).foregroundStyle(.secondary)
           }
-          if let take = line.take {
+          if line.take != nil {
             if line.flags > 0 { Text("Check for clarity, noise and distortion. Technical review flagged this take.").font(.caption) }
             let key = String(line.number)
             HStack {
-              Button(player.active == key && player.playing ? "Pause" : "Play", systemImage: "play.fill") {
-                player.toggle(key, url: file(take))
+              Button(player.active == key ? (player.playing ? "Pause" : "Resume") : "Play", systemImage: "play.fill") {
+                begin(line.number)
               }
               Button(chosen == "use" ? "Selected ✓" : "Use take") { choose(line.number, "use") }
                 .disabled(!player.completed.contains(key) && chosen != "use")

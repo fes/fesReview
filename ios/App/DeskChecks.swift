@@ -81,8 +81,20 @@
         TakeSequence.next(lines, after: 3, choices: decisions) == 5,
         TakeSequence.next(lines, after: 5, choices: decisions) == 7,
         TakeSequence.next(lines, after: 7, choices: decisions) == nil,
-        TakeSequence.eligible(lines, heard: [1,2,3,4,6], fits: [1,2,4,5,6,7], choices: decisions) == [1]
+        TakeSequence.next(lines, after: 1, choices: decisions) == 2
       else { throw ReviewError("Unsafe recording group.") }
+      let batch = TakeSequence.group(lines, heard: [1,2,3,4,6], fits: [1,2,4,5,6,7], choices: decisions)
+      var choices = decisions
+      guard batch.numbers == [1,2,3], batch.warnings == [2,3],
+        batch.accept(in: &choices, includingWarnings: false) == [1],
+        choices == ["1":"use","6":"replace"] else { throw ReviewError("Warning or redo overwritten.") }
+      choices = decisions
+      guard batch.accept(in: &choices, includingWarnings: true) == [1,2,3],
+        choices == ["1":"use","2":"use","3":"use","6":"replace"],
+        batch.accept(in: &choices, includingWarnings: true).isEmpty,
+        TakeSequence.group(lines, heard: [2], fits: [], choices: decisions).warnings == [2],
+        TakeSequence.group(lines, heard: [], fits: [1,2,3], choices: decisions).numbers.isEmpty
+      else { throw ReviewError("Group acceptance lost its playback scope.") }
     }
     private func checkArchivedForms(_ sample: DeskManifest) throws {
       guard FeedbackLink.Pairing.normalize("  0123456789abcdef1234 ") == "0123456789ABCDEF1234",
@@ -684,6 +696,10 @@
             await open(target)
           }
         } else if step == "connect" {
+          // The smoke script terminates the process between stages.
+          let playback = TakePlaybackSettings()
+          playback.continuous = true
+          playback.nextAfterChoice = true
           await sync(folder: source)
           guard let d = doc, d.id == "example", d.latest.count >= 5 else {
             throw ReviewError(error ?? "No library")
@@ -817,12 +833,17 @@
             throw ReviewError(error ?? "Expected 2 unacknowledged events.")
           }
         } else if step == "offline" {
+          let playback = TakePlaybackSettings()
+          guard playback.continuous && playback.nextAfterChoice else { throw ReviewError("Lost playback settings on relaunch.") }
+          playback.continuous = false
           guard let d = doc, d.items.allSatisfy(available), pending == 2 else {
             throw ReviewError("Offline cache lost.")
           }
           try add(d.items[1], action: "note", text: "Offline review", anchor: ["block": "L2"])
           guard pending == 3 else { throw ReviewError("Lost pending edit") }
         } else if step == "receipt" {
+          let playback = TakePlaybackSettings()
+          guard !playback.continuous && playback.nextAfterChoice else { throw ReviewError("Playback settings are coupled.") }
           for _ in 0..<80 where busy { try await Task.sleep(for: .milliseconds(90)) }
           await sync(folder: source)
           guard pending == 0, notes.contains(where: { $0.action == "ready" }) else {

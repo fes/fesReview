@@ -1448,6 +1448,12 @@ enum ReviewAudioFiles {
   }
 }
 
+// Keep these app-wide keys stable across upgrades, libraries and episodes.
+struct TakePlaybackSettings: DynamicProperty {
+  @AppStorage("review.continuous") var continuous = false
+  @AppStorage("review.nextAfterChoice") var nextAfterChoice = false
+}
+
 // Work in cue order, never in the order of visible (possibly filtered) rows.
 enum TakeSequence {
   static func run(_ lines: [AudioDeskOffer.Line], from start: Int, choices: [String:String], continuous: Bool) -> [Int] {
@@ -1463,11 +1469,28 @@ enum TakeSequence {
   static func next(_ lines: [AudioDeskOffer.Line], after number: Int, choices: [String:String]) -> Int? {
     lines.first { $0.number > number && $0.take != nil && choices[String($0.number)] == nil }?.number
   }
-  static func eligible(_ lines: [AudioDeskOffer.Line], heard: Set<Int>, fits: Set<Int>, choices: [String:String]) -> [Int] {
-    lines.compactMap { line in
-      line.take != nil && line.flags == 0 && fits.contains(line.number) && heard.contains(line.number)
-        && choices[String(line.number)] == nil ? line.number : nil
+  struct Group: Equatable {
+    let numbers: [Int]
+    let warnings: [Int]
+    var unflagged: [Int] {
+      let excluded = Set(warnings)
+      return numbers.filter { !excluded.contains($0) }
     }
+    func accept(in choices: inout [String:String], includingWarnings: Bool) -> [Int] {
+      let selected = (includingWarnings ? numbers : unflagged).filter { choices[String($0)] == nil }
+      for number in selected { choices[String(number)] = "use" }
+      return selected
+    }
+  }
+
+  static func group(_ lines: [AudioDeskOffer.Line], heard: Set<Int>, fits: Set<Int>,
+                    choices: [String:String]) -> Group {
+    var numbers = [Int](), warnings = [Int]()
+    for line in lines where line.take != nil && heard.contains(line.number) && choices[String(line.number)] == nil {
+      numbers.append(line.number)
+      if line.flags > 0 || !fits.contains(line.number) { warnings.append(line.number) }
+    }
+    return Group(numbers: numbers, warnings: warnings)
   }
 }
 
@@ -1576,13 +1599,14 @@ private struct DeskAudioRoom: View {
   @State private var reason = ""
   @State private var confirm = false
   @State private var onlyOpen = false
-  @AppStorage("review.continuous") private var continuous = false
-  @AppStorage("review.nextAfterChoice") private var nextAfterChoice = false
+  private var playback = TakePlaybackSettings()
+  private var continuous: Bool { playback.continuous }
+  private var nextAfterChoice: Bool { playback.nextAfterChoice }
   @State private var sequence = [Int]()
   @State private var heardInRun = Set<Int>()
   @State private var following: Int?
   @State private var undoGroup = [Int]()
-  @State private var reviewGroup = false
+  @State private var reviewGroup: TakeSequence.Group?
 
   private var draft: URL { directory.appendingPathComponent("choices-" + offer.token + ".json") }
   private var savedTakes: URL {
@@ -1688,17 +1712,21 @@ private struct DeskAudioRoom: View {
     .alert("Audio review", isPresented: .constant(player.issue != nil)) {
       Button("OK") { player.issue = nil }
     } message: { Text(player.issue ?? "") }
-    .confirmationDialog("Use these takes?", isPresented: $reviewGroup, titleVisibility: .visible) {
-      Button("Use \(eligible.count) heard takes") {
-        undoGroup = eligible
-        for n in undoGroup { choices[String(n)] = "use" }
-        saveChoices()
-        let last = heardInRun.max() ?? 0
-        heardInRun.removeAll()
-        if nextAfterChoice { advance(after: last) }
+    .confirmationDialog("Include takes with warnings?", isPresented: Binding(
+      get: { reviewGroup != nil }, set: { if !$0 { reviewGroup = nil } }
+    ), titleVisibility: .visible, presenting: reviewGroup) { group in
+      Button("Accept all \(group.numbers.count), including warnings") {
+        accept(group, includingWarnings: true)
       }
-    } message: {
-      Text("Cues " + eligible.map { String($0) }.joined(separator: ", ") + ". Flagged takes, timing issues and earlier decisions stay unchanged.")
+      if !group.unflagged.isEmpty {
+        Button("Accept \(group.unflagged.count) without warnings") {
+          accept(group, includingWarnings: false)
+        }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: { group in
+      Text("Check sound or timing on cues " + group.warnings.map(String.init).joined(separator: ", ")
+        + ". Requests for new readings stay unchanged.")
     }
     .confirmationDialog("Submit recording choices for this edition?", isPresented: $confirm) {
       Button("Submit choices") { sendChoices() }
@@ -1826,10 +1854,24 @@ private struct DeskAudioRoom: View {
     }
   }
 
-  private var eligible: [Int] {
+  private var group: TakeSequence.Group {
     let cues = desk.doc?.steps?[item.id]?.assignment?.cues ?? []
-    return TakeSequence.eligible(offer.lines, heard: heardInRun,
+    return TakeSequence.group(offer.lines, heard: heardInRun,
       fits: Set(cues.filter { $0.state == .fits }.map(\.number)), choices: choices)
+  }
+  private func accept(_ snapshot: TakeSequence.Group, includingWarnings: Bool) {
+    guard player.active == nil, sequence.isEmpty, group == snapshot, !snapshot.numbers.isEmpty,
+      desk.doc?.steps?[item.id]?.assignment?.mobile?.token == offer.token else { return }
+    let prior = choices
+    let saved = snapshot.accept(in: &choices, includingWarnings: includingWarnings)
+    guard !saved.isEmpty else { return }
+    guard saveChoices() else { choices = prior; return }
+    undoGroup = saved
+    let last = heardInRun.max() ?? 0
+    heardInRun.removeAll()
+    if !includingWarnings, let warning = snapshot.warnings.first {
+      following = warning
+    } else if nextAfterChoice { advance(after: last) }
   }
   private func playTake(_ number: Int) {
     guard phase == .active, let take = offer.lines.first(where: { $0.number == number })?.take else { return }
@@ -1869,7 +1911,7 @@ private struct DeskAudioRoom: View {
       }
       sequence.removeAll()
     }
-    if nextAfterChoice && player.active == nil && (!continuous || eligible.isEmpty) { advance(after: number) }
+    if nextAfterChoice && player.active == nil && (!continuous || group.numbers.isEmpty) { advance(after: number) }
   }
   @ViewBuilder private var playbackBar: some View {
     if player.active != nil || !undoGroup.isEmpty || heardInRun.count > 1 ||
@@ -1884,17 +1926,28 @@ private struct DeskAudioRoom: View {
           }
           ProgressView(value: min(player.position, max(1, player.duration)), total: max(1, player.duration))
         }
-        if !heardInRun.isEmpty && (continuous || heardInRun.count > 1) {
-          Text("\(heardInRun.count) heard · \(eligible.count) eligible for group acceptance").font(.caption)
+        if player.active == nil && sequence.isEmpty && (continuous || heardInRun.count > 1) && !heardInRun.isEmpty {
+          let finished = group
+          if !finished.numbers.isEmpty {
+            VStack(spacing: 6) {
+              Text("Group finished · \(heardInRun.count) heard").font(.subheadline.bold())
+              if !finished.warnings.isEmpty {
+                Label("\(finished.warnings.count) with sound or timing warnings",
+                      systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+              }
+              Button {
+                if finished.warnings.isEmpty { accept(finished, includingWarnings: false) }
+                else { reviewGroup = finished }
+              } label: {
+                Label("Accept all (\(finished.numbers.count))", systemImage: "checkmark.circle.fill")
+                  .frame(maxWidth: .infinity)
+              }.buttonStyle(.borderedProminent).controlSize(.large)
+                .accessibilityIdentifier("accept-heard-group")
+                .accessibilityHint("Saves only fully heard, undecided takes in this group. Keeps redo requests.")
+            }
+          }
         }
         HStack {
-          if !eligible.isEmpty && (continuous || heardInRun.count > 1) {
-            Button("Use \(eligible.count) heard") {
-              player.stop()
-              sequence.removeAll()
-              reviewGroup = true
-            }.buttonStyle(.borderedProminent)
-          }
           if !undoGroup.isEmpty {
             Button("Undo group") {
               for n in undoGroup { choices.removeValue(forKey: String(n)) }
@@ -1910,7 +1963,7 @@ private struct DeskAudioRoom: View {
       }.padding(.horizontal).padding(.vertical, 8).background(.regularMaterial)
     }
   }
-  private func saveChoices() {
+  @discardableResult private func saveChoices() -> Bool {
     do {
       let saved = Dictionary(uniqueKeysWithValues: offer.lines.compactMap { line -> (String,String)? in
         guard line.take != nil, let value = choices[String(line.number)] else { return nil }
@@ -1918,8 +1971,11 @@ private struct DeskAudioRoom: View {
       })
       try JSONEncoder().encode(saved).write(to: savedTakes, options: [.atomic, .completeFileProtection])
       try JSONEncoder().encode(choices).write(to: draft, options: [.atomic, .completeFileProtection])
+      return true
+    } catch {
+      player.issue = "Couldn’t save these choices on this device."
+      return false
     }
-    catch { player.issue = "Couldn’t save these choices on this device." }
   }
   private func sendChoices() {
     var result = choices
@@ -1950,13 +2006,13 @@ private struct DeskAudioRoom: View {
     let rows = waiting ? playable : offer.lines
 
     Section("Choices · \(choices.count) of \(rows.count)") {
-      Toggle("Play consecutive takes", isOn: $continuous)
+      Toggle("Play consecutive takes", isOn: playback.$continuous)
         .onChange(of: continuous) { _, enabled in
           if !enabled { sequence = Array(sequence.prefix(1)) }
         }
-      Toggle("Play next after choosing", isOn: $nextAfterChoice)
+      Toggle("Play next after choosing", isOn: playback.$nextAfterChoice)
       if continuous {
-        Text("Play through the next gap or saved choice. Use the group button for fully heard takes that fit. Review flags individually.").font(.footnote)
+        Text("Playback stops at a gap or saved choice. Tap Accept all when the group finishes. New reading requests stay unchanged.").font(.footnote)
       }
       Text("Choices stay here until submission. Requesting a new reading spends no credits.").font(.footnote)
       Toggle("Show remaining only", isOn: $onlyOpen)

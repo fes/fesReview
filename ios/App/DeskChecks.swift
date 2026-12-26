@@ -570,6 +570,15 @@
             let terms = RightsChecklist.Terms(scope: "screening", territory: "Local", evidence: "Signed record",
               conditions: "Credit on screen", expires: "2099-01-01")
             let termsText = String(decoding: try JSONEncoder().encode(terms), as: UTF8.self)
+            let pair = RightsChecklist(token: check, state: "blocked", last: "none", count: 2,
+              sources: [.init(id:"S001",kind:"sound",reason:"study",shots:[],detail:recorded),
+                        .init(id:"S002",kind:"visual",reason:"study",shots:[1],detail:recorded)])
+            guard pair.sharedTerritory(["S001","S002"]) == "Local",
+              pair.sharedTerritory(["S001","S003"]) == nil,
+              pair.allowsBatch(pair.sources.map { .init(target:$0.id, operation:"screen", note:termsText) }),
+              !pair.allowsBatch([.init(target:"all",operation:"screen",note:termsText)]) else {
+              throw ReviewError("Group approval lost source scope.")
+            }
             guard rightsHeld.valid, rightsHeld.openChoices.isEmpty, rightsHeld.progress.contains("Producer review"),
               report.openChoices.count == 3, rightsHeld.allows("screen", target: "S002", note: termsText),
               !report.allows("screen", target: "S002", note: termsText),
@@ -602,6 +611,11 @@
             enabled.mobile = AudioDeskOffer(token: priority, sha256: "",
               lines: [.init(number: 1, role: "Reader", text: "Example", take: nil, flags: 0)],
               questions: [:], frames: 0, fps: 0)
+            var retry = RecordingEstimate(token: priority, state: "held", credits: 10, reserved: 10,
+              limit: 0, numbers: [1], preserved: [], recovery: .init(token:check,kind:"rate",missing:[1],cost:10))
+            guard retry.valid(enabled) else { throw ReviewError("Missing retry.") }
+            retry.recovery = .init(token:check,kind:"rate",missing:[2],cost:11)
+            guard !retry.valid(enabled) else { throw ReviewError("Invalid retry.") }
             enabled.generation = RecordingEstimate(token: priority, state: "requested", credits: 10, reserved: 8,
               limit: 0, numbers: [1], preserved: [], rights: report)
             updated.steps = [reference.id: DeskStep(kind: .recordings, key: check, claims: nil,

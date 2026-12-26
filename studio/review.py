@@ -126,7 +126,7 @@ def media(path):
 def validate_generation(job):
     plan = job["generation"]
     audio = job.get("mobile", {})
-    need(isinstance(plan, dict) and audio.get("lines") and set(plan) - {"rights"} ==
+    need(isinstance(plan, dict) and audio.get("lines") and set(plan) - {"rights", "recovery", "ceiling"} ==
          {"token", "state", "credits", "reserved", "limit", "numbers", "preserved"}
          and isinstance(plan["token"], str) and re.fullmatch("[0-9a-f]{64}", plan["token"])
          and plan["state"] in ("ready","setup","rights","requested","queued","running","held","complete")
@@ -134,6 +134,18 @@ def validate_generation(job):
          and 1 <= plan["credits"] <= 10_000_000
          and all(isinstance(plan[k],list) for k in ("numbers","preserved")) and plan["numbers"],
          "Invalid recording estimate")
+    if "ceiling" in plan:
+        need(plan["state"] == "held" and type(plan["ceiling"]) is int
+             and 0 <= plan["ceiling"] <= 100_000_000 and "recovery" not in plan, "Invalid episode cap")
+    if "recovery" in plan:
+        r = plan["recovery"]
+        need(plan["state"] == "held" and isinstance(r, dict) and set(r) == {"kind","token","cost","missing"}
+             and isinstance(r["token"], str) and re.fullmatch("[0-9a-f]{64}", r["token"])
+             and r["kind"] in ("rate", "checks", "history") and type(r["cost"]) is int
+             and 0 <= r["cost"] <= plan["credits"] and (r["kind"] == "rate") == (r["cost"] > 0)
+             and isinstance(r["missing"], list) and all(type(n) is int and n in plan["numbers"] for n in r["missing"])
+             and len(r["missing"]) == len(set(r["missing"])) and (r["kind"] == "checks") == (not r["missing"]),
+             "Invalid recovery")
     if "rights" in plan:
         report = plan["rights"]
         need(plan["state"] == "requested" and isinstance(report, dict)

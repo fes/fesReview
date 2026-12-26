@@ -283,3 +283,13 @@ A statement of ownership or permission needs explicit confirmation for one use. 
 In **Review takes**, enable **Play consecutive takes** and play the first line of a run. A thin outline encloses each group that can play together. Playback follows the numbered cues through changes of speaker and stops at an existing choice or missing take. You can request a new reading on an individual line. When playback ends, tap **Accept all** at the bottom to save the fully heard, undecided takes in this group. A single confirmation lists any cues with technical or timing warnings. Include them in the decision or accept only takes without warnings. Earlier choices and requests for new readings stay unchanged. Use **Undo group** to reverse the most recent group, or show all rows to change individual decisions. Choices stay local until you submit.
 
 **Play next after choosing** starts the next undecided available take after an individual decision or group acceptance. It skips unavailable audio. Both settings are saved independently for all episodes on this device and survive closing and reopening the app. An independent first listen remains separate.
+
+### Owner controls and recovery
+
+Open **My Reviews → … → Users & Permissions** on a receiver-enrolled owner device. Choose a device and a show or episode. An episode setting takes precedence over a show setting. Inherit removes the selected override. A cap constrains future recording orders across the episode. It never authorizes a purchase. Check Recent changes after syncing. Drive file sharing is managed separately.
+
+A rate-limited order lists saved and missing readings. Retry sends a request for the missing readings only. If the receiver cannot reconcile provider history, leave generation on hold. When all receipts exist, Resume audio checks uses the local recordings.
+
+In a source checklist, select one source or choose **Select all**. Approve use only after verifying evidence for every included source under the same terms. Save drafts, review the list and choose **Submit all**. This requests production and private screening coverage only. A credit or shared evidence reference is a separate instruction.
+
+For a completed anonymous listen, give the original device to the independent listener to confirm their answers, add a listener ID and identify a timed example. If independence cannot be confirmed, start with a new listener. Earlier private answers stay separate. Research checks are grouped under each episode. Open next check leads to the outstanding form.

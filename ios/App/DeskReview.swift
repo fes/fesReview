@@ -9,6 +9,7 @@ struct DeskReview: View {
   @ObservedObject var desk: ProductionDesk
   let item: DeskItem
   @State private var audioRoom: AudioDeskOffer?
+  @State private var confirmListener: AudioDeskOffer?
   @State private var activityTime = Date()
   private var activity: DeskActivity? { desk.doc?.activity?[item.id] }
   private var productionPhase: DeskActivity.Display { activity?.display(at: activityTime) ?? .unknown }
@@ -108,7 +109,17 @@ struct DeskReview: View {
       if let outcome = offer.outcome {
         if outcome == "blocked" { Text("Production must check this return. Don’t resubmit.") }
         else if offer.listen && outcome == "held" {
-          Text("Processed · An editor must check the feedback and listener independence. No repeat listen requested.")
+          if desk.notes.contains(where: { $0.library == desk.doc?.id && $0.item == item.id && $0.anchor["listenerV1"] == offer.token }) {
+            Label("Listener confirmation saved. Sync for the result.", systemImage: "clock")
+            Button("Sync now") { Task { await desk.sync() } }
+          } else if desk.paired {
+            Text("The answers arrived without a listener ID. If someone outside production listened without a briefing, hand them the device they used to confirm their answers.")
+            if desk.audioSubmitted(item, token: offer.token) {
+              Button("Original listener · Confirm answers") { confirmListener = offer }.buttonStyle(.borderedProminent)
+            }
+            Text("If you made the episode, heard it before, or can’t verify who listened, give a new listener the clean player.")
+            Button("Start with a new listener") { audioRoom = offer }.buttonStyle(.bordered)
+          } else { Text("Use a paired device to finish this listener review.") }
         } else { Text("Processed by production.") }
       } else if let status = desk.audioStatus(item, token: offer.token) {
         Label(status, systemImage: "clock")
@@ -260,14 +271,38 @@ struct DeskReview: View {
     }
   }
 
+  private var episodeChecks: [DeskItem] {
+    guard !item.episode.isEmpty, item.kind == "direction", item.decisionMode == nil,
+          let doc = desk.doc, doc.requests[item.id]?.state != .history else { return [] }
+    let requests = doc.requests
+    return doc.items.filter { row in
+      row.decisionMode == .stage && row.show == item.show && row.season == item.season &&
+        row.episode == item.episode && row.revision == item.revision &&
+        requests[row.id]?.state == .action && desk.decisionStatus(row) == nil
+    }.sorted { $0.title < $1.title }
+  }
   @ViewBuilder private var productionStatus: some View {
-    if let request = desk.doc?.requests[item.id], request.state == .waiting {
+    let checks = episodeChecks
+    if let first = checks.first {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("\(checks.count) checks need your decision").font(.headline)
+        Text("Open each check, compare the cited evidence with the originals and submit your decision. If you can’t verify it, choose hold or request changes.")
+        Button("Open next check") { Task { await desk.open(first) } }.buttonStyle(.borderedProminent)
+        DisclosureGroup("All outstanding checks") {
+          ForEach(checks) { row in
+            Button(row.title) { Task { await desk.open(row) } }.padding(.vertical,6)
+          }
+        }
+      }.padding().background(Color.panel, in: RoundedRectangle(cornerRadius:12))
+    }
+    if let request = desk.doc?.requests[item.id], request.state == .waiting && checks.isEmpty {
       VStack(alignment: .leading, spacing: 6) {
         let step = desk.doc?.steps?[item.id]
         Label(desk.pendingAudio(item) != nil ? "Submission saved" : step?.heading ?? productionPhase.rawValue,
               systemImage: step?.needsHuman == true && step?.ok != false ? "person.badge.clock" : productionPhase.icon)
           .font(.headline)
-        if desk.pendingAudio(item) == nil && step?.assignment?.generation?.rights?.state != "blocked" {
+        if desk.pendingAudio(item) == nil && step?.assignment?.generation?.rights?.state != "blocked"
+             && step?.assignment?.mobile?.outcome != "held" {
           Text(request.label).font(.body)
         }
         if let step {
@@ -377,6 +412,17 @@ struct DeskReview: View {
         if opening {
           ProgressView("Preparing…").padding().background(
             .regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        }
+      }
+      .sheet(item: $confirmListener) { offer in
+        NavigationStack {
+          List {
+            if let message = desk.notes.first(where: { $0.library == desk.doc?.id && $0.item == item.id && $0.anchor["audioV1"] == offer.token }),
+               let raw = message.anchor["response"],
+               let answers = try? JSONDecoder().decode([String:String].self, from: Data(raw.utf8)) {
+              ListenerConfirmation(desk: desk, item: item, offer: offer, answers: answers, original: message.id)
+            } else { Text("Open the device used for the original response.") }
+          }.navigationTitle("Listener confirmation").navigationBarTitleDisplayMode(.inline)
         }
       }
       .fullScreenCover(item: $audioRoom) { offer in
@@ -990,6 +1036,17 @@ private struct RightsPanel: View {
   }
   @State private var drafts: [String: Draft] = [:]
   @State private var marked = Set<String>()
+  @State private var confirmBatch = false
+  @State private var startAction = ""
+  private var selectable: Set<String> {
+    Set(report.sources.filter { source in
+      !drafts.keys.contains { covers($0, source) } && !waiting.contains { covers($0, source) }
+    }.map(\.id))
+  }
+  private func group(_ operation: String) {
+    startAction = operation
+    selected = .init(id: "selection", kind: "\(marked.count) selected sources", reason: "group", shots: [])
+  }
   @State private var choosing = false
   @State private var unreadable = false
   private var waiting: Set<String> { desk.pendingRights(item, report.token) }
@@ -1067,20 +1124,18 @@ private struct RightsPanel: View {
       issue = nil
     } catch { issue = error.localizedDescription }
   }
-  private var decisions: [RightsChecklist.Source] {
-    report.openChoices
-  }
   @ViewBuilder private func list(_ rows: [RightsChecklist.Source]) -> some View {
     ForEach(rows) { source in
       Button {
         if choosing {
+          guard selectable.contains(source.id) else { return }
           if !marked.insert(source.id).inserted { marked.remove(source.id) }
         } else { selected = source }
       } label: {
         HStack {
           VStack(alignment: .leading, spacing: 4) {
             Text(source.name).font(.subheadline.bold())
-            Text(source.detail?.outcome ?? source.detail?.need ?? source.explanation)
+            Text(source.detail?.need ?? source.explanation)
               .font(.footnote).foregroundStyle(.secondary)
             if waiting.contains(where: { covers($0, source) }) {
               Label("Submitted · awaiting updated report", systemImage: "clock").font(.caption)
@@ -1101,47 +1156,48 @@ private struct RightsPanel: View {
     VStack(alignment: .leading, spacing: 10) {
       if report.state == "blocked" {
         if !pending {
-          Text("\(decisions.count) choices left · Recording paused").font(.subheadline.bold())
-          let order = report.sources.filter { $0.reason != "review" } + report.sources.filter { $0.reason == "review" }
-          if let next = (decisions.isEmpty ? order : decisions).first(where: { source in
-            !drafts.keys.contains(where: { covers($0, source) })
-          }) {
-            if decisions.isEmpty {
-              Text("The producer must verify permitted use or choose a replacement. No check is running.").font(.footnote)
-            }
-            Text(next.name).bold()
-            Text(next.detail?.outcome ?? next.detail?.need ?? next.explanation).font(.footnote)
-            Button(decisions.isEmpty ? "Review next permission" : "Choose next step", systemImage: "doc.text.magnifyingglass") {
-              selected = next
-            }.buttonStyle(.borderedProminent)
-          }
-        }
-        Text("Save choices, then submit them together.").font(.footnote)
-        HStack {
-          Button(choosing ? "Cancel selection" : "Select sources") {
-            choosing.toggle()
-            marked.removeAll()
-          }
           if choosing {
-            Button("Apply to \(marked.count)") {
-              selected = .init(id: "selection", kind: "\(marked.count) selected sources", reason: "group", shots: [])
-            }.disabled(marked.isEmpty)
+            Text("\(marked.count) of \(selectable.count) selected").font(.headline)
+            HStack {
+              Button("Select all") { marked = selectable }.disabled(marked == selectable)
+              Button("Clear selection") { marked.removeAll() }.disabled(marked.isEmpty)
+            }.buttonStyle(.bordered)
+            Text("Use a shared decision only if the same terms cover every selected source. Existing drafts are skipped.").font(.footnote)
+            if !marked.isEmpty {
+              if report.sharedTerritory(marked) != nil {
+                Button("Approve use of \(marked.count)…") { group("screen") }.buttonStyle(.borderedProminent)
+              } else {
+                Text("Group approval requires matching files and one territory for all selected sources. Open each source for details.").font(.footnote)
+              }
+              Button("Provide shared evidence…") { group("evidence") }
+              Button("Request replacements…") { group("replace") }
+            }
+            Button("Cancel selection") { choosing = false; marked.removeAll() }
+          } else {
+            Text("\(report.sources.count) permissions open · \(drafts.count) drafts").font(.headline)
+            Text("Review permission for production and private screening. Public release and spending are separate.").font(.footnote)
+            if let next = report.sources.first(where: { selectable.contains($0.id) }) {
+              Text(next.name).bold()
+              Text(next.detail?.need ?? next.explanation).font(.footnote)
+              if next.detail?.territory != nil {
+                Button("Approve use…") { startAction = "screen"; selected = next }
+                  .buttonStyle(.borderedProminent)
+              }
+              Button("See evidence and other options") { startAction = ""; selected = next }
+              HStack {
+                Button("Select sources") { choosing = true }
+                Button("Select all (\(selectable.count))") { marked = selectable; choosing = true }
+              }.buttonStyle(.bordered)
+            }
           }
-        }.buttonStyle(.bordered)
+        }
         if report.last == "refresh" {
-          Label("Mac checked the register again. Remaining uses still need clearance.", systemImage: "checkmark.circle")
-            .font(.footnote)
+          Text("File check complete. Each use still needs a decision.").font(.footnote)
         }
-        if !decisions.isEmpty {
-          Text("Choose what to do").font(.headline)
-          list(decisions)
-        }
-        let other = report.sources.filter { $0.detail?.lane != "decision" || $0.detail?.outcome != nil }
-        if !other.isEmpty {
-          DisclosureGroup("Production checks (\(other.count))") {
-            Text("Open a source to see the evidence, ask for a change or plan a credit.").font(.footnote)
-            list(other)
-          }
+        if choosing {
+          list(report.sources)
+        } else {
+          DisclosureGroup("Review individual sources (\(report.sources.count))") { list(report.sources) }
         }
       } else if report.state == "unavailable" {
         Text("Production couldn’t read the report. Run the check again.")
@@ -1152,18 +1208,6 @@ private struct RightsPanel: View {
         Label("Saved · Waiting for production’s updated report", systemImage: "clock")
         Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
           .buttonStyle(.bordered).disabled(desk.busy)
-      }
-      if report.state == "blocked" {
-        Menu("Resolve a group") {
-          ForEach(["all","voice","sound","visual"], id: \.self) { kind in
-            if kind == "all" || report.sources.contains(where: { $0.kind == kind }) {
-              let name = ["all":"All sources","voice":"Voices","sound":"Music and sound","visual":"Visuals"][kind] ?? kind
-              Button(name) {
-                selected = .init(id: kind, kind: name, reason: "group", shots: [])
-              }
-            }
-          }
-        }
       }
       if !drafts.isEmpty {
         Text("Draft decisions (\(drafts.count))").font(.headline)
@@ -1185,7 +1229,10 @@ private struct RightsPanel: View {
         if staleDrafts {
           Text("The report changed. Reopen each affected source and save the choice again, or remove the draft.").font(.footnote)
         }
-        Button("Submit all (\(drafts.count))") { sendDrafts() }
+        Button("Submit all (\(drafts.count))") { confirmBatch = true }
+          .confirmationDialog("Send \(drafts.count) saved choices to production?", isPresented: $confirmBatch, titleVisibility: .visible) {
+            Button("Submit all") { sendDrafts() }
+          } message: { Text("Only the drafts listed here will be sent. Production will validate each permission.") }
           .buttonStyle(.borderedProminent)
           .disabled(pending || staleDrafts || !report.allowsBatch(drafts.values.map(\.decision)))
       }
@@ -1198,8 +1245,10 @@ private struct RightsPanel: View {
     }
     .onAppear { loadDrafts() }
     .onChange(of: report.token) { _, _ in selected = nil; marked.removeAll(); choosing = false }
-    .sheet(item: $selected) { source in
-      SourceDecision(source: source, pending: pending, prior: drafts[source.id]?.token == report.token ? drafts[source.id]?.decision : nil, sync: { _ = Task { await desk.sync() } }) { op, text in
+    .sheet(item: $selected, onDismiss: { startAction = "" }) { source in
+      SourceDecision(source: source, initial: startAction,
+        group: source.id == "selection" ? report.sources.filter { marked.contains($0.id) } : [],
+        pending: pending, prior: drafts[source.id]?.token == report.token ? drafts[source.id]?.decision : nil, sync: { _ = Task { await desk.sync() } }) { op, text in
         stage(source.id, op, text)
       }
     }
@@ -1219,13 +1268,18 @@ private struct SourceDecision: View {
   @State private var conditions = ""
   @State private var expiry = ""
   private var terms: RightsChecklist.Terms {
-    .init(scope: "screening", territory: detail?.territory ?? "",
+    .init(scope: "screening", territory: territory ?? "",
           evidence: note.trimmingCharacters(in: .whitespacesAndNewlines),
           conditions: conditions.trimmingCharacters(in: .whitespacesAndNewlines), expires: expiry)
   }
   @State private var confirm = false
 
-  init(source: RightsChecklist.Source, pending: Bool, prior: RightsChecklist.Decision?, sync: @escaping () -> Void, submit: @escaping (String, String) -> Void) {
+  let initial: String
+  let group: [RightsChecklist.Source]
+  private var territory: String? { detail?.territory ?? group.first?.detail?.territory }
+  init(source: RightsChecklist.Source, initial: String, group: [RightsChecklist.Source], pending: Bool, prior: RightsChecklist.Decision?, sync: @escaping () -> Void, submit: @escaping (String, String) -> Void) {
+    self.initial = initial
+    self.group = group
     self.source = source
     self.pending = pending
     self.prior = prior
@@ -1282,6 +1336,7 @@ private struct SourceDecision: View {
         } header: { Text(source.id + " · " + source.kind.capitalized) }
         if let d = detail {
           Section("Evidence found") {
+            Text("What we verified").font(.headline)
             Text(d.basis)
             if let check = d.fileCheck {
               Label(check == "matched" ? "Retained files match. Permission is separate." :
@@ -1290,13 +1345,21 @@ private struct SourceDecision: View {
                 .font(.footnote)
             }
           }
-          Section("Still needed") {
+          Section("What you need to decide") {
             Text(d.need)
             if source.reason != "study" { Text(source.explanation) }
             if let outcome = d.outcome { Text(outcome).foregroundStyle(.secondary) }
           }
         } else if source.reason == "group" {
-          Text("Apply a reference or a replacement search to this group. Ownership and credit decisions are individual.")
+          Section("Included sources") {
+            ForEach(group) { row in
+              VStack(alignment: .leading) {
+                Text(row.name).bold()
+                Text(row.detail?.basis ?? row.explanation).font(.footnote)
+                Text(row.detail?.need ?? row.explanation).font(.footnote)
+              }
+            }
+          }
         } else { Text(source.explanation) }
         if pending {
           Section {
@@ -1305,8 +1368,10 @@ private struct SourceDecision: View {
           }
         }
         Section("What should happen?") {
+            if group.isEmpty {
             Picker("Next step", selection: $action) {
-              if detail?.territory != nil { Text("Record verified production rights").tag("screen") }
+              Text("Choose an action").tag("")
+              if detail?.territory != nil { Text("Approve use for production and private screening").tag("screen") }
               if detail != nil { Text("Check file identity only").tag("verify") }
               Text("Use another source").tag("replace")
               if detail != nil {
@@ -1319,9 +1384,14 @@ private struct SourceDecision: View {
               }
               Text("Provide evidence").tag("evidence")
             }.pickerStyle(.inline).labelsHidden()
+            } else {
+              Text(action == "screen" ? "Approve use of all \(group.count) sources for private screening" :
+                action == "evidence" ? "Provide evidence for all \(group.count) sources" : "Request \(group.count) replacements").bold()
+            }
+            if !action.isEmpty {
             Text(instructions).font(.footnote)
             if action == "screen" {
-              TextField("Evidence reference", text: $note, axis: .vertical)
+              TextField("Evidence, e.g. plan and invoice date or catalog ID", text: $note, axis: .vertical)
               TextField("Conditions and credit requirements", text: $conditions, axis: .vertical)
               TextField("Valid through YYYY-MM-DD", text: $expiry)
                 .keyboardType(.numbersAndPunctuation)
@@ -1343,16 +1413,17 @@ private struct SourceDecision: View {
             Button(action == "authorize" ? "Save budget authorization" : "Save choice") {
               if ["own","permit","authorize","screen"].contains(action) { confirm = true }
               else { submit(action, message) }
-            }.disabled(message.unicodeScalars.count > 1000 || (action == "screen" && !terms.valid(in: detail?.territory)) || (action == "evidence" && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.disabled(message.unicodeScalars.count > 1000 || (action == "screen" && !terms.valid(in: territory)) || (action == "evidence" && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
               || (action == "credit" && !RightsChecklist.Detail.clean(message, limit: 72)))
-            Text("Submit all sends your saved choices together. Attribution alone does not grant permission.").font(.caption)
+            Text("Save creates a draft on this device. Submit all sends your choices to production.").font(.caption)
+            }
         }
       }
       .navigationTitle("Source rights").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
       .onAppear {
         credit = detail?.credit ?? ""
-        action = prior?.operation ?? (detail == nil || detail?.outcome != nil ? "replace" : "verify")
+        action = prior?.operation ?? initial
         if let prior {
           if action == "screen", let saved = try? JSONDecoder().decode(RightsChecklist.Terms.self, from: Data(prior.note.utf8)),
              saved.territory == detail?.territory {
@@ -1369,6 +1440,48 @@ private struct SourceDecision: View {
         Button(button) { submit(action, message) }
       } message: {
         Text(action == "screen" ? "\(instructions)\n\(terms.evidence)\n\(terms.conditions)\n\(expiry)" : message)
+      }
+    }
+  }
+}
+
+private struct RecoveryPanel: View {
+  @ObservedObject var desk: ProductionDesk
+  let item: DeskItem
+  let plan: RecordingEstimate
+  let recovery: RecordingEstimate.Recovery
+  @State private var confirm = false
+  private var label: String {
+    switch recovery.kind {
+    case "rate": "Retry missing readings · up to \(recovery.cost) estimated credits"
+    case "checks": "Resume audio checks · no credits"
+    default: "Check provider history · no credits"
+    }
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text(recovery.title).font(.headline)
+      Text("\(plan.numbers.count - recovery.missing.count) of \(plan.numbers.count) new recordings saved.")
+      if !recovery.missing.isEmpty {
+        Text("Missing cues · " + recovery.missing.map(String.init).joined(separator: ", ")).font(.footnote)
+      }
+      if desk.notes.contains(where: { $0.library == desk.doc?.id && $0.item == item.id && $0.anchor["recoverV1"] == recovery.token }) {
+        Text("Request saved. Sync for the Mac’s result.")
+        Button("Sync now") { Task { await desk.sync() } }.disabled(desk.busy)
+      } else {
+        Text(recovery.kind == "rate" ? "The Mac checks provider history first. Only missing readings can run, once, within the original order." :
+          recovery.kind == "checks" ? "No recordings will be generated." : "The Mac must reconcile the order before any retry. A history check cannot spend credits.").font(.footnote)
+        Button(label) { confirm = true }.buttonStyle(.borderedProminent).disabled(!desk.paired)
+          .confirmationDialog(label + "?", isPresented: $confirm, titleVisibility: .visible) {
+            Button("Confirm") {
+              guard desk.paired, desk.doc?.steps?[item.id]?.assignment?.generation?.recovery?.token == recovery.token else {
+                desk.error = "Sync to check the current order."; return
+              }
+              do { try desk.add(item, action: "note", text: label, anchor: ["recoverV1": recovery.token,
+                "mode": recovery.kind, "estimate": String(recovery.cost)]) }
+              catch { desk.error = error.localizedDescription }
+            }
+          }
       }
     }
   }
@@ -1396,6 +1509,11 @@ private struct GenerationPanel: View {
       if let report = plan.rights {
         RightsPanel(desk: desk, item: item, report: report).id((desk.doc?.id ?? "") + ":" + item.id + ":" + String(item.revision))
       }
+      if let recovery = plan.recovery {
+        RecoveryPanel(desk: desk, item: item, plan: plan, recovery: recovery)
+      } else if let ceiling = plan.ceiling {
+        Text("Episode cap · \(ceiling) credits. Open Connection → Users & Permissions to review it.")
+      } else {
       Text("Estimated \(plan.credits) credits").font(.headline)
       Text("ElevenLabs · \(plan.numbers.count) new readings").font(.subheadline)
       if !plan.preserved.isEmpty {
@@ -1408,6 +1526,7 @@ private struct GenerationPanel: View {
             Text(line.text).font(.subheadline)
           }.padding(.vertical, 5)
         }
+      }
       }
       if (plan.mayApprove || plan.state == "rights") && desk.sentEstimate(item, plan) {
         Label("Saved · Sync for production status", systemImage: "clock")
@@ -2189,8 +2308,14 @@ private struct DeskAudioRoom: View {
             Text("Timed notes will be sent with these answers.").font(.footnote)
             momentEditor
           }
-          Button("Submit first listen") { submitListen() }.buttonStyle(.borderedProminent)
-            .disabled(!momentsFinished)
+          if offer.outcome == "held" {
+            if let fields = try? listen.payload(item, offer), momentsFinished {
+              ListenerConfirmation(desk: desk, item: item, offer: offer, answers: fields, original: "fresh")
+            } else { Text("Complete the answers and timed notes first.") }
+          } else {
+            Button("Submit first listen") { submitListen() }.buttonStyle(.borderedProminent)
+              .disabled(!momentsFinished)
+          }
         }
         HStack {
           Button("Previous") { go(index - 1) }.disabled(index == 0)
@@ -2387,6 +2512,9 @@ private struct DeskAudioRoom: View {
       Text("Choices stay here until submission. Requesting a new reading spends no credits.").font(.footnote)
       Toggle("Show remaining only", isOn: $onlyOpen)
       if waiting {
+        if let plan = desk.doc?.steps?[item.id]?.assignment?.generation, let recovery = plan.recovery {
+          RecoveryPanel(desk: desk, item: item, plan: plan, recovery: recovery)
+        }
         if choices.count == rows.count {
           Label("All available choices saved on this device", systemImage: "bookmark.fill")
           Text("Close and return on this device when the other \(offer.lines.count - rows.count) readings arrive. Submit appears when all \(offer.lines.count) are available.").font(.footnote)
@@ -2503,5 +2631,71 @@ private struct DialogueOutline: View {
         if !last { Divider().padding(.horizontal, 17) }
       }
       .accessibilityHidden(true)
+  }
+}
+
+
+private struct ListenerConfirmation: View {
+  @ObservedObject var desk: ProductionDesk
+  let item: DeskItem
+  let offer: AudioDeskOffer
+  let answers: [String:String]
+  let original: String
+  @Environment(\.dismiss) private var dismiss
+  @State private var reviewer = ""
+  @State private var evidence = ""
+  @State private var seconds = ""
+  @State private var setup = ""
+  @State private var repair = ""
+  @State private var kind = "edit"
+  @State private var confirmed = false
+  @State private var issue = ""
+  private var needsRepair: Bool { !["3","?"].contains(answers["score"] ?? "") }
+  private func frame(_ value: String) -> Int? {
+    guard let n = Int(value), n >= 0, n <= (offer.frames - 1) / offer.fps else { return nil }
+    return n * offer.fps
+  }
+  private func send() {
+    guard confirmed, desk.paired, let time = frame(seconds), !reviewer.trimmingCharacters(in: .whitespaces).isEmpty,
+      !evidence.trimmingCharacters(in: .whitespaces).isEmpty, let current = desk.doc?.steps?[item.id]?.assignment?.mobile,
+      current.token == offer.token, current.outcome == "held", current.sha256 == offer.sha256 else {
+      issue = "Check your listener ID, example and time, or sync to check this episode."; return
+    }
+    var fields = ["reviewer":reviewer, "evidence":evidence, "frame":String(time), "confirmed":"complete-first-listen"]
+    if needsRepair {
+      guard let start = frame(setup), start <= time, !repair.trimmingCharacters(in: .whitespaces).isEmpty else {
+        issue = "Give an earlier setup time and a suggested correction."; return
+      }
+      fields["setup"] = String(start); fields["action"] = kind; fields["correction"] = repair
+    }
+    do {
+      let data = try JSONEncoder().encode(["answers":answers,"fields":fields])
+      guard data.count < 64000 else { throw ReviewError("Shorten your example.") }
+      try desk.add(item, action: "note", text: "Independent listener confirmation",
+        anchor: ["listenerV1":offer.token,"original":original,"response":String(decoding:data,as:UTF8.self)])
+      dismiss()
+    } catch { issue = error.localizedDescription }
+  }
+  var body: some View {
+    Section("For the listener only") {
+      Text("Use a consistent listener ID, different from the editor. Your ID and answers go to production through the private review folder.")
+      ForEach(answers.keys.filter { !$0.hasPrefix("$") }.sorted(), id: \.self) { key in
+        VStack(alignment: .leading) {
+          Text(offer.questions[key] ?? key.capitalized).font(.caption)
+          Text(answers[key] ?? "")
+        }
+      }
+      TextField("Listener ID", text: $reviewer)
+      TextField("What sound or line helped or confused you?", text: $evidence, axis: .vertical)
+      TextField("When, in seconds from the start (0–\((offer.frames - 1) / offer.fps))", text: $seconds).keyboardType(.numberPad)
+      if needsRepair {
+        TextField("Setup time in seconds", text: $setup).keyboardType(.numberPad)
+        Picker("Suggested change",selection:$kind) { Text("Edit").tag("edit"); Text("Voice").tag("voice") }
+        TextField("What needs to change?",text:$repair)
+      }
+      Toggle("These are my answers. I heard the full mix for the first time without a briefing and had no production role.", isOn: $confirmed)
+      if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
+      Button("Confirm and submit") { send() }.disabled(!confirmed)
+    }
   }
 }

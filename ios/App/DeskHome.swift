@@ -92,6 +92,7 @@ struct DeskHome: View {
   @State private var confirmStop = false
   @State private var tab = 0
   @State private var filter = ""
+  @State private var managing = false
   @State private var nativeDrive = false
   @State private var drive = false
   @State private var login = DriveLogin()
@@ -228,7 +229,15 @@ struct DeskHome: View {
                 Section("Continue reviewing") { row(item) }.listRowBackground(Color.panel)
               }
               Section("Needs your review · \(pending.count)") {
-                ForEach(pending) { row($0) }
+                ForEach(pending.filter { $0.decisionMode != .stage }) { row($0) }
+                let stages = Dictionary(grouping:pending.filter { $0.decisionMode == .stage }, by: \.path)
+                ForEach(stages.keys.sorted(), id: \.self) { name in
+                  if let rows = stages[name] {
+                    DisclosureGroup("\(name) · \(rows.count) checks") {
+                      ForEach(rows) { row($0) }
+                    }
+                  }
+                }
                 if pending.isEmpty { Text("No new requests").foregroundStyle(.secondary) }
                 if latest.contains(where: { $0.kind == "classification" }) {
                   Button("Browse AI review permissions") { tab = 1 }
@@ -304,6 +313,9 @@ struct DeskHome: View {
             Menu {
               Button("Open library", systemImage: "doc") { openingIndex = true }
               Button("Connection", systemImage: "gearshape") { connection = true }
+              if let me = desk.autoLink?.identifier, desk.doc?.administration?.admins.contains(me) == true, desk.paired {
+                Button("Users & Permissions", systemImage: "person.2") { managing = true }
+              }
               if desk.pending > 0 {
                 Button("Export feedback", systemImage: "square.and.arrow.up") { exporting = true }
               }
@@ -322,6 +334,9 @@ struct DeskHome: View {
               Image(systemName: "ellipsis.circle")
             }.disabled(desk.busy)
           }
+        }
+        .navigationDestination(isPresented: $managing) {
+          if let me = desk.autoLink?.identifier { PermissionSettings(desk: desk, me: me) }
         }
         .navigationDestination(isPresented: $connection) { connectionSettings }
         .navigationDestination(for: String.self) { id in
@@ -439,6 +454,13 @@ struct DeskHome: View {
   private var connectionSettings: some View {
     Form {
       if let doc = desk.doc {
+        if let panel = doc.administration, let me = desk.autoLink?.identifier, panel.admins.contains(me), desk.paired {
+          Section {
+            NavigationLink("Users & Permissions") {
+              PermissionSettings(desk: desk, me: me)
+            }
+          }
+        }
         Section(doc.title) {
           Text(desk.sendIssue ?? desk.indexIssue ?? desk.status)
           if desk.indexIssue != nil && desk.indexOnly && !desk.usesDrive {
@@ -643,6 +665,118 @@ extension View {
         do { try await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)), clock: .continuous) }
         catch { return }
         time.wrappedValue = Date()
+      }
+    }
+  }
+}
+
+
+private struct PermissionSettings: View {
+  @ObservedObject var desk: ProductionDesk
+  let me: String
+  @State private var scope = ""
+  @State private var device = ""
+  @State private var budget = ""
+  @State private var draft = [String:String]()
+  @State private var summary = ""
+  @State private var confirm = false
+  @State private var submitted = ""
+  private let roles = ["creative":"Creative decisions", "research":"Research sign-off",
+                       "audio":"Audio decisions", "generation":"Recording orders", "producer":"Producer sign-off"]
+  private func stage(_ view: DeskAdministration, _ target: String, _ role: String, _ value: String, _ label: String) {
+    draft = ["adminV1":view.token,"target":target,"role":role,"value":value,"scope":role == "device" ? "" : scope]
+    summary = label
+    confirm = true
+  }
+  @ViewBuilder private func controls(_ view: DeskAdministration, _ member: DeskAdministration.Member) -> some View {
+    let series = String(scope.split(separator: "/").first ?? "")
+    let place = view.scopes.first(where: { $0.id == scope })?.title ?? ""
+    let limits = view.limits[scope] ?? view.limits[series]
+    Section("Device access") {
+      Text(member.owner ? "Owner · Can manage overrides" : "Paired reviewer")
+      if member.id != me {
+        Button(member.enabled ? "Suspend workflow access" : "Enable workflow access") {
+          stage(view, member.id, "device", member.enabled ? "off" : "on", "Change workflow access for \(member.label)?")
+        }
+      }
+      Text("Suspension stops workflow decisions. Manage file access separately in Drive.").font(.footnote)
+    }
+    Section("Show or episode") {
+      Picker("Applies to", selection: $scope) {
+        ForEach(view.scopes) { Text($0.title).tag($0.id) }
+      }
+      Text("Episode settings take precedence. Inherit removes the override here. Existing enrollments and evidence checks still apply.").font(.footnote)
+      ForEach(roles.keys.sorted(), id: \.self) { role in
+        let label = roles[role] ?? role
+        let rule = member.rules[scope]?[role]
+        let inherited = member.rules[series]?[role]
+        let base = (rule ?? inherited).map { $0 ? "On" : "Off" } ?? "As enrolled"
+        if role != "research" || member.research.contains(series) {
+          Menu {
+            if role != "producer" || member.owner {
+              Button("On") { stage(view,member.id,role,"on","Enable \(label) on \(member.label) for \(place)?") }
+            }
+            Button("Off") { stage(view,member.id,role,"off","Disable \(label) on \(member.label) for \(place)?") }
+            Button("Inherit") { stage(view,member.id,role,"inherit","Remove the \(label) override for \(member.label) in \(place)?") }
+          } label: {
+            HStack { Text(label); Spacer(); Text(rule == nil ? "Inherited · " + base : base) }
+          }
+        }
+      }
+    }
+    Section("Episode spending cap · all devices") {
+      Text(limits.map { "\($0) credits per episode" } ?? "No additional cap")
+      Text("Zero pauses new orders. This cap limits existing authority. It never creates a spending allowance.").font(.footnote)
+      TextField("Credits per episode", text: $budget).keyboardType(.numberPad)
+      Button("Set cap") {
+        if let n = Int(budget) { stage(view,me,"limit",String(n),"Set a \(n) credit cap per episode for \(place)?") }
+      }.disabled(!(0...100_000_000).contains(Int(budget) ?? -1))
+      if view.limits[scope] != nil {
+        Button("Remove cap here") { stage(view,me,"limit","inherit","Remove the cap here for \(place)? Existing allowances may resume.") }
+      }
+    }
+  }
+  var body: some View {
+    Form {
+      if let panel = desk.doc?.administration, panel.admins.contains(me), desk.paired {
+        Section("Users & devices") {
+          Picker("Device", selection: $device) {
+            ForEach(panel.members) { member in
+              Text(member.user + " · " + member.label + (me == member.id ? " · This device" : "")).tag(member.id)
+            }
+          }
+          if submitted == panel.token {
+            Text("Change queued. Sync and check the audit history for confirmation.")
+          }
+          Button("Sync now") { Task { await desk.sync() } }.disabled(desk.busy)
+        }.onAppear { if device.isEmpty { device = me; scope = panel.scopes.first?.id ?? "" } }
+        if let member = panel.members.first(where: { $0.id == device }), panel.scopes.contains(where: { $0.id == scope }) {
+          controls(panel, member).disabled(submitted == panel.token)
+        }
+        Section("Recent changes") {
+          ForEach(panel.history) { change in
+            VStack(alignment: .leading) {
+              Text("\(change.by) → \(change.target) · \(roles[change.role] ?? change.role) · \(change.value)")
+              Text(panel.scopes.first(where: { $0.id == change.scope })?.title ?? "Device access")
+              Text(Date(timeIntervalSince1970: change.at), style: .date).font(.caption)
+            }
+          }
+        }
+
+      } else { Text("An active owner device is required.") }
+    }
+    .navigationTitle("Users & Permissions").navigationBarTitleDisplayMode(.inline)
+    .confirmationDialog(summary, isPresented: $confirm, titleVisibility: .visible) {
+      Button("Send change") {
+        guard let doc = desk.doc, let panel = doc.administration, panel.admins.contains(me),
+              panel.token == draft["adminV1"], let item = doc.items.first else {
+          desk.error = "Permissions changed. Sync and check again."; return
+        }
+        do {
+          try desk.add(item, action: "note", text: "Update workflow permissions", anchor: draft)
+          submitted = panel.token
+          budget = ""
+        } catch { desk.error = error.localizedDescription }
       }
     }
   }

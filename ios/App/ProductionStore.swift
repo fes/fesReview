@@ -199,7 +199,7 @@ struct ListenDraft: Codable, Equatable {
   var moments: [Moment]?
 
   static func key(_ item: DeskItem, _ offer: AudioDeskOffer) -> String {
-    let parts = [item.id, String(item.revision), offer.token, offer.sha256,
+    let parts = [item.id, String(item.revision), offer.token + (offer.outcome == "held" ? "-fresh" : ""), offer.sha256,
                  String(offer.frames), String(offer.fps)] +
       offer.questions.keys.sorted().flatMap { [$0, offer.questions[$0] ?? ""] }
     return DeskStore.hash(Data(parts.map { "\($0.utf8.count):\($0)" }.joined().utf8))
@@ -298,6 +298,14 @@ struct RightsChecklist: Codable {
   var openChoices: [Source] {
     sources.filter { $0.detail?.lane == "decision" && $0.detail?.outcome == nil }
   }
+  func sharedTerritory(_ selected: Set<String>) -> String? {
+    let rows = sources.filter { selected.contains($0.id) }
+    guard !rows.isEmpty, rows.count == selected.count,
+      let region = rows.first?.detail?.territory,
+      rows.allSatisfy({ $0.detail?.territory == region && $0.detail?.fileCheck == "matched" })
+    else { return nil }
+    return region
+  }
   var progress: String {
     let count = openChoices.count
     return count > 0 ? "Rights · \(count) need direction" : "Producer review · \(sources.count) permissions open"
@@ -377,10 +385,31 @@ struct RecordingEstimate: Codable {
   let token, state: String
   let credits, reserved, limit: Int
   let numbers, preserved: [Int]
+  struct Recovery: Codable {
+    let token, kind: String
+    let missing: [Int]
+    let cost: Int
+    var title: String {
+      switch kind {
+      case "rate": return "Rate limited by ElevenLabs"
+      case "checks": return "Recordings saved · checks paused"
+      default: return "Provider history needs review"
+      }
+    }
+  }
+  var recovery: Recovery? = nil
+  var ceiling: Int? = nil
   var rights: RightsChecklist? = nil
   var mayApprove: Bool { state == "ready" || state == "setup" }
   var minimum: Int { reserved + credits }
   func valid(_ job: DeskAssignment) -> Bool {
+    if let r = recovery {
+      guard state == "held", DeskStore.blob(r.token + ".wav"), ["rate","checks","history"].contains(r.kind),
+        (0...credits).contains(r.cost), Set(r.missing).isSubset(of: Set(numbers)),
+        Set(r.missing).count == r.missing.count,
+        (r.kind == "checks") == r.missing.isEmpty,
+        r.kind != "rate" || r.cost > 0 else { return false }
+    }
     guard rights == nil || (state == "requested" && rights?.valid == true),
       let audio = job.mobile, !audio.listen, DeskStore.blob(token + ".wav"),
       ["ready","setup","rights","requested","queued","running","held","complete"].contains(state),
@@ -465,7 +494,7 @@ struct DeskStep: Codable {
     if let assignment {
       if let offer = assignment.mobile {
         if offer.outcome == "blocked" { return "Production needs to check the return" }
-        if offer.listen && offer.outcome == "held" { return "First listen received · editor review needed" }
+        if offer.listen && offer.outcome == "held" { return "Confirm who listened" }
         if offer.outcome != nil { return "Review received by production" }
         if let plan = assignment.generation {
           switch plan.state {
@@ -481,7 +510,7 @@ struct DeskStep: Codable {
             return "Rights review requested"
           case "queued": return "Generation authorized"
           case "running": return "Recording in progress"
-          case "held": return "Production must check the recording job"
+          case "held": return plan.recovery?.title ?? (plan.ceiling == nil ? "Production must check the recording job" : "Episode credit cap reached")
           case "complete": return "Recordings prepared"
           default: break
           }
@@ -504,7 +533,28 @@ struct DeskStep: Codable {
   }
 }
 
+struct DeskAdministration: Codable {
+  struct Scope: Codable, Identifiable { let id, title: String }
+  struct Member: Codable, Identifiable {
+    let id, user, label: String
+    let enabled, owner: Bool
+    let rules: [String:[String:Bool]]
+    let research: [String]
+  }
+  struct Change: Codable, Identifiable {
+    let id, by, target, scope, role, value: String
+    let at: TimeInterval
+  }
+  let token: String
+  let admins: [String]
+  let scopes: [Scope]
+  let members: [Member]
+  let limits: [String:Int]
+  let history: [Change]
+}
+
 struct DeskManifest: Codable {
+  var administration: DeskAdministration? = nil
   let work: [DeskRequest]?
   let acknowledgments: [String: String]?
   var processingDevices: [String]? = nil
@@ -1701,7 +1751,7 @@ extension ProductionDesk {
       report.allowsBatch(decisions)
     else { throw ReviewError("Check your choices and sync for the current rights report.") }
     // One immutable event prevents an interrupted save or sync from splitting the batch.
-    if decisions.count == 1, let only = decisions.first {
+    if decisions.count == 1, let only = decisions.first, only.operation != "screen" {
       try add(row, action: "note", text: only.note,
               anchor: ["rightsV1":token, "operation":only.operation, "target":only.target])
     } else {

@@ -6,6 +6,9 @@ import SceneKit
 import SwiftUI
 
 enum VoiceReplacement {
+  static func mayStart(_ request: UUID, current: UUID, composing: Bool, phase: ScenePhase) -> Bool {
+    request == current && composing && phase == .active
+  }
   static func cancel(_ url: URL) { try? FileManager.default.removeItem(at: url) }
   static func finish(_ url: URL, active: Bool, clip: inout URL?) throws {
     let old = clip
@@ -1007,6 +1010,10 @@ struct DeskReview: View {
       let allowed = await AVAudioApplication.requestRecordPermission()
       guard request == micRequest, compose else { return }
       askingMic = false
+      guard VoiceReplacement.mayStart(request, current: micRequest, composing: compose, phase: phase) else {
+        error = "Recording did not start. Tap Record when you return."
+        return
+      }
       guard allowed else {
         error = "Allow microphone access in Settings."
         return
@@ -1138,17 +1145,29 @@ struct DeskReview: View {
     Task {
       defer { opening = false }
       do {
-        let export = try await Task.detached { try project.exportFeedback() }.value
-        defer { try? FileManager.default.removeItem(at: export.url) }
-        let name = export.sha256 + ".zip"
-        if !FileManager.default.fileExists(atPath: desk.file(name).path) {
-          try FileManager.default.copyItem(at: export.url, to: desk.file(name))
-        }
-        try desk.add(
-          item, action: "snapshot", text: "Project feedback", anchor: ["project": project.id],
-          attachments: [name])
+        try await desk.queueFeedback(project, for: item)
       } catch { self.error = error.localizedDescription }
     }
+  }
+}
+
+extension ProductionDesk {
+  func queueFeedback(_ project: EditTimeline, for item: DeskItem) async throws {
+    guard let library = doc?.id, doc?.items.contains(item) == true else { throw ReviewError("Reopen this edition.") }
+    let export = try await Task.detached { try project.exportFeedback() }.value
+    defer { try? FileManager.default.removeItem(at: export.url) }
+    guard library == doc?.id, doc?.items.contains(item) == true, doc?.isArchived(item) == false else {
+      throw ReviewError("The edition changed. Saved feedback stays on this device.")
+    }
+    let name = export.sha256 + ".zip"
+    let target = file(name)
+    if !FileManager.default.fileExists(atPath: target.path) {
+      try FileManager.default.copyItem(at: export.url, to: target)
+    }
+    guard try Source.identify(Review.regularFile(target), name: name).sha256 == export.sha256 else {
+      throw ReviewError("Feedback package changed. Check the saved copy.")
+    }
+    try add(item, action: "snapshot", text: "Project feedback", anchor: ["project": project.id], attachments: [name])
   }
 }
 

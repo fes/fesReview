@@ -318,6 +318,7 @@ final class TimelinePlayer: ObservableObject {
         rebuild(at: destination)
     }
     func change(_ operation: (inout [TimelineShot]) -> Void, focus: Int? = nil, reload: Bool = true) {
+        guard !saving else { return }
         history.append(current)
         if history.count > 60 { history.removeFirst() }
         future.removeAll()
@@ -332,6 +333,7 @@ final class TimelinePlayer: ObservableObject {
         }
     }
     func undo(_ redo: Bool = false) {
+        guard !working else { return }
         if redo {
             guard let s = future.popLast() else { return }
             history.append(current)
@@ -406,6 +408,7 @@ final class TimelinePlayer: ObservableObject {
             } catch { problem = error.localizedDescription }
         }
     }
+    private var saving = false
     func save(newRevision: Bool = false) {
         guard !working else { return }
         pause()
@@ -414,8 +417,9 @@ final class TimelinePlayer: ObservableObject {
             return
         }
         working = true
+        saving = true
         Task {
-            defer { working = false }
+            defer { working = false; saving = false }
             do {
                 project = try await Task.detached { [project] in try project.saved(newRevision: newRevision) }.value
                 committed = project

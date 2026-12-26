@@ -197,6 +197,59 @@
       guard queue.count == 1, let saved = queue.first, let name = saved.fileName, name != "existing.otio",
             saved.shots[0].frames == 12, try Data(contentsOf: folder.appendingPathComponent(name)) == saved.data()
       else { throw ReviewError("Wrong committed revision queued.") }
+      guard let row = doc?.items.first else { throw ReviewError("Missing test item.") }
+      let target = ProductionDesk()
+      target.busy = true
+      target.doc = DeskManifest(work: nil, acknowledgments: nil, version: 1,
+                                id: UUID().uuidString, title: "Offline", items: [row])
+      let local = target.root
+      defer { target.doc = nil; try? FileManager.default.removeItem(at: local) }
+      let notes = folder.appendingPathComponent(saved.feedbackFolder(0, 0, all: false))
+      try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+      var note = Note(Anchor([.zero], 0))
+      note.transcript = "Saved note"
+      note.edited = true
+      let review = Review(source: Source(path: "clip.mov", sha256: String(repeating: "1", count: 64), size_bytes: 1), notes: [note])
+      try JSONEncoder().encode(review).write(to: notes.appendingPathComponent("review.json"))
+      try Data().write(to: local)
+      guard (try? await target.queueFeedback(saved, for: row)) == nil, target.notes.isEmpty else {
+        throw ReviewError("Failed export queued a snapshot.")
+      }
+      try FileManager.default.removeItem(at: local)
+      try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+      var casting = saved
+      casting.casting = CastingRound(role: "Reader", characters: [], characterShotID: nil, voices: 0,
+                                    looks: nil, cues: [], poses: [], starts: [], duration: 2)
+      let ballot = CastingBallot(casting)
+      var voted = ballot
+      voted.update(shot.takes[0].id, vote: .select, reason: "Clear")
+      try voted.save(casting, replacing: ballot)
+      let castView = ProjectView(p: TimelinePlayer(casting), opening: .constant(false), connected: true) {
+        if let edit = $0 { queue.append(edit) }
+      }
+      castView.finish(.back)
+      guard queue.count == 1 else { throw ReviewError("Casting dismissal sent feedback.") }
+      castView.finish(.submit)
+      guard queue.count == 2 else { throw ReviewError("Casting submission missing.") }
+      for (index, edit) in queue.enumerated() {
+        try await target.queueFeedback(edit, for: row)
+        guard target.notes.count == index+1, let event = target.notes.first, event.action == "snapshot",
+              let path = event.attachments.first, FileManager.default.fileExists(atPath: target.file("event-\(event.id).json").path)
+        else { throw ReviewError("Wrong number of queued returns.") }
+        let archive = try Archive(url: target.file(path), accessMode: .read)
+        guard let entry = archive["feedback.json"] else { throw ReviewError("Missing index.") }
+        var data = Data()
+        _ = try archive.extract(entry) { data.append($0) }
+        let payload = try JSONSerialization.jsonObject(with: data) as! OTObject
+        guard (payload["takes"] as? [OTObject])?.first?["frames"] as? Int == 12,
+              (payload["notes"] as? [OTObject])?.first?["note"].flatMap({ $0 as? OTObject })?["transcript"] as? String == "Saved note",
+              (index == 0) == (payload["casting"] == nil)
+        else { throw ReviewError("Stale edit, ballot or saved note in return.") }
+        if let cast = payload["casting"] {
+          guard try JSONDecoder().decode(CastingBallot.self, from: JSONSerialization.data(withJSONObject: cast)) == voted
+          else { throw ReviewError("Wrong ballot in return.") }
+        }
+      }
     }
 
     private func checkSequence() throws {
@@ -220,6 +273,13 @@
         try sound.write(from: data)
         return path
       }
+      let request = UUID()
+      guard VoiceReplacement.mayStart(request, current: request, composing: true, phase: .active),
+            !VoiceReplacement.mayStart(request, current: UUID(), composing: true, phase: .active),
+            !VoiceReplacement.mayStart(request, current: request, composing: false, phase: .active),
+            !VoiceReplacement.mayStart(request, current: request, composing: true, phase: .inactive),
+            !VoiceReplacement.mayStart(request, current: request, composing: true, phase: .background)
+      else { throw ReviewError("Invalid microphone request.") }
       let first = try playable()
       var current: URL? = first
       let interrupted = try playable()

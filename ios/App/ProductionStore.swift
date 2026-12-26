@@ -258,6 +258,28 @@ struct RightsChecklist: Codable {
   func accepts(_ target: String) -> Bool {
     target == "all" || sources.contains { $0.kind == target || $0.id == target }
   }
+  struct Decision: Codable {
+    let target, operation, note: String
+  }
+  func targets(_ target: String) -> Set<String> {
+    Set(sources.filter { target == "all" || $0.id == target || $0.kind == target }.map(\.id))
+  }
+  func overlaps(_ lhs: String, _ rhs: String) -> Bool {
+    if lhs == "all" || rhs == "all" { return true }
+    let left = targets(lhs), right = targets(rhs)
+    return left.isEmpty || right.isEmpty || !left.isDisjoint(with: right)
+  }
+  func allowsBatch(_ decisions: [Decision]) -> Bool {
+    guard !decisions.isEmpty, decisions.count <= max(1, sources.count) else { return false }
+    for (offset, decision) in decisions.enumerated() {
+      let text = decision.note.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard accepts(decision.target), (1...1000).contains(text.count),
+        allows(decision.operation, target: decision.target, note: text),
+        !decisions.prefix(offset).contains(where: { overlaps($0.target, decision.target) })
+      else { return false }
+    }
+    return true
+  }
 }
 
 struct RecordingEstimate: Codable {
@@ -1300,7 +1322,7 @@ final class ProductionDesk: ObservableObject {
 
   func add(
     _ row: DeskItem, action: String, text: String, anchor: [String: String], parent: String? = nil,
-    attachments: [String] = []
+    attachments: [String] = [], autoSync: Bool = true
   ) throws {
     guard let doc, doc.items.contains(row),
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1322,10 +1344,13 @@ final class ProductionDesk: ObservableObject {
     try DeskStore.immutable(data, file("event-\(e.id).json"))
     notes.insert(e, at: 0)
     unchangedChecks = 0
+    if autoSync { scheduleFeedbackSync(library: e.library) }
+  }
+  private func scheduleFeedbackSync(library: String) {
     Task {
       // A foreground refresh may already be awaiting Files when the editor saves.
       for _ in 0..<60 where busy { try? await Task.sleep(for: .milliseconds(250)) }
-      if self.doc?.id == e.library { await sync(quiet: true) }
+      if self.doc?.id == library { await sync(quiet: true) }
     }
   }
   func save(_ data: Data, ext: String) throws -> String {
@@ -1562,18 +1587,35 @@ extension ProductionDesk {
     }
   }
   func sentRights(_ row: DeskItem, _ token: String) -> Bool {
-    notes.contains { $0.item == row.id && $0.revision == row.revision && $0.author == Self.author
-      && $0.action == "note" && $0.anchor["rightsV1"] == token }
+    notes.contains { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision
+      && $0.author == Self.author && $0.action == "note" && $0.anchor["rightsV1"] == token }
   }
   func resolveRights(_ row: DeskItem, _ token: String, target: String, operation: String, note: String) throws {
-    let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard paired, doc?.requests[row.id]?.state == .waiting, doc?.items.contains(row) == true,
+    try resolveRightsBatch(row, token, decisions: [.init(target: target, operation: operation, note: note)])
+  }
+  func resolveRightsBatch(_ row: DeskItem, _ token: String, decisions: [RightsChecklist.Decision]) throws {
+    guard let library = doc?.id, paired, doc?.requests[row.id]?.state == .waiting,
+      doc?.items.contains(row) == true,
       let plan = doc?.steps?[row.id]?.assignment?.generation, plan.state == "requested",
       let report = plan.rights, report.token == token, report.valid, !sentRights(row, token),
-      report.accepts(target), (1...1000).contains(text.count),
-      report.allows(operation, target: target, note: text)
-    else { throw ReviewError("Check your note and sync for the current rights report.") }
-    try add(row, action: "note", text: text, anchor: ["rightsV1":token, "operation":operation, "target":target])
+      report.allowsBatch(decisions)
+    else { throw ReviewError("Check your choices and sync for the current rights report.") }
+    // Write all independent events synchronously, then send once. Sending between
+    // choices can advance the Mac report token and make later events stale.
+    var saved = 0
+    defer { if saved > 0 { scheduleFeedbackSync(library: library) } }
+    do {
+      for decision in decisions {
+        try add(row, action: "note", text: decision.note.trimmingCharacters(in: .whitespacesAndNewlines),
+          anchor: ["rightsV1":token, "operation":decision.operation, "target":decision.target], autoSync: false)
+        saved += 1
+      }
+    } catch {
+      if saved > 0 {
+        throw ReviewError("Saved \(saved) of \(decisions.count) choices. Sync before reviewing unsent choices.")
+      }
+      throw error
+    }
   }
   func sentEstimate(_ row: DeskItem, _ quote: RecordingEstimate) -> Bool {
     notes.contains { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision

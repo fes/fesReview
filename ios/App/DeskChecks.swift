@@ -199,6 +199,7 @@
       else { throw ReviewError("Wrong committed revision queued.") }
       guard let row = doc?.items.first else { throw ReviewError("Missing test item.") }
       let target = ProductionDesk()
+      target.notes = [] // The initializer restored the connected test library.
       target.busy = true
       target.doc = DeskManifest(work: nil, acknowledgments: nil, version: 1,
                                 id: UUID().uuidString, title: "Offline", items: [row])

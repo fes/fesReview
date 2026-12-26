@@ -970,14 +970,82 @@ private struct RightsPanel: View {
   let report: RightsChecklist
   @State private var issue: String?
   @State private var selected: RightsChecklist.Source?
-  private func send(_ target: String, _ operation: String, _ note: String) {
-    do {
-      try desk.resolveRights(item, report.token, target: target, operation: operation, note: note)
-      selected = nil
-      issue = nil
-    } catch { selected = nil; issue = error.localizedDescription }
+  private struct Draft: Codable {
+    let token: String
+    let decision: RightsChecklist.Decision
+  }
+  @State private var drafts: [String: Draft] = [:]
+
+  init(desk: ProductionDesk, item: DeskItem, report: RightsChecklist) {
+    self.desk = desk
+    self.item = item
+    self.report = report
+  }
+
+  private var draftFile: URL {
+    desk.file("rights-draft-\(DeskStore.hash(Data(item.id.utf8)))-\(item.revision).json")
+  }
+  private func loadDrafts() {
+    guard FileManager.default.fileExists(atPath: draftFile.path) else { return }
+    do { drafts = try JSONDecoder().decode([String: Draft].self, from: Data(contentsOf: draftFile)) }
+    catch { issue = "Could not read saved source choices. No choices have been sent." }
+  }
+  private func persist(_ next: [String: Draft]) throws {
+    if next.isEmpty {
+      if FileManager.default.fileExists(atPath: draftFile.path) { try FileManager.default.removeItem(at: draftFile) }
+    } else {
+      try JSONEncoder().encode(next).write(to: draftFile, options: [.atomic, .completeFileProtection])
+    }
+    drafts = next
+  }
+  private func removeDraft(_ target: String) {
+    var next = drafts
+    next.removeValue(forKey: target)
+    do { try persist(next); issue = nil }
+    catch { issue = "Could not remove the saved draft." }
   }
   private var pending: Bool { desk.sentRights(item, report.token) }
+  private var staleDrafts: Bool { drafts.values.contains { $0.token != report.token } }
+  private func stage(_ target: String, _ operation: String, _ note: String) {
+    let decision = RightsChecklist.Decision(target: target, operation: operation, note: note)
+    guard report.allowsBatch([decision]) else {
+      issue = "This choice is no longer available. Review the current source."
+      selected = nil
+      return
+    }
+    // An independent source can be reviewed while another instruction is pending.
+    // Stale drafts must be explicitly reviewed against the new report before sending.
+    guard !drafts.values.contains(where: { $0.decision.target != target &&
+      report.overlaps($0.decision.target, target) }) else {
+      issue = "This choice overlaps another draft. Remove the overlapping draft first."
+      selected = nil
+      return
+    }
+    var next = drafts
+    next[target] = Draft(token: report.token, decision: decision)
+    do {
+      try persist(next)
+      selected = nil
+      issue = nil
+    } catch {
+      selected = nil
+      issue = "Could not save the draft on this device. No choice was sent."
+    }
+  }
+  private func sendDrafts() {
+    guard !staleDrafts else { return }
+    do {
+      try desk.resolveRightsBatch(item, report.token, decisions: drafts.values.map(\.decision).sorted { $0.target < $1.target })
+      do { try persist([:]); issue = nil }
+      catch { issue = "Decisions were queued, but the saved drafts could not be cleared." }
+    } catch { issue = error.localizedDescription }
+  }
+  private func refresh() {
+    do {
+      try desk.resolveRights(item, report.token, target: "all", operation: "refresh", note: "Refresh the current production rights report")
+      issue = nil
+    } catch { issue = error.localizedDescription }
+  }
   private var decisions: [RightsChecklist.Source] {
     report.sources.filter { $0.detail?.lane == "decision" && $0.detail?.outcome == nil }
   }
@@ -989,6 +1057,10 @@ private struct RightsPanel: View {
             Text(source.name).font(.subheadline.bold())
             Text(source.detail?.outcome ?? source.detail?.need ?? source.explanation)
               .font(.footnote).foregroundStyle(.secondary)
+            if let draft = drafts[source.id] {
+              Text(draft.token == report.token ? "Decision drafted" : "Draft needs review against the updated report")
+                .font(.caption).foregroundStyle(.tint)
+            }
           }
           Spacer()
           Image(systemName: "chevron.right").font(.caption)
@@ -1021,29 +1093,58 @@ private struct RightsPanel: View {
         Text("Source checks passed. Production must verify the recording edition before a fresh estimate.")
       }
       if pending {
-        Label("Saved · Sync for production’s response", systemImage: "clock")
-      } else if report.state != "enrollment" {
-        if report.state == "blocked" {
-          Menu("Resolve a group") {
-            ForEach(["all","voice","sound","visual"], id: \.self) { kind in
-              if kind == "all" || report.sources.contains(where: { $0.kind == kind }) {
-                let name = ["all":"All sources","voice":"Voices","sound":"Music and sound","visual":"Visuals"][kind] ?? kind
-                Button(name) {
-                  selected = .init(id: kind, kind: name, reason: "group", shots: [])
-                }
+        Label("Saved · Waiting for production’s updated report", systemImage: "clock")
+        Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
+          .buttonStyle(.bordered).disabled(desk.busy)
+      }
+      if report.state == "blocked" {
+        Menu("Resolve a group") {
+          ForEach(["all","voice","sound","visual"], id: \.self) { kind in
+            if kind == "all" || report.sources.contains(where: { $0.kind == kind }) {
+              let name = ["all":"All sources","voice":"Voices","sound":"Music and sound","visual":"Visuals"][kind] ?? kind
+              Button(name) {
+                selected = .init(id: kind, kind: name, reason: "group", shots: [])
               }
             }
           }
         }
-        Button("Check all sources on Mac", systemImage: "arrow.clockwise") {
-          send("all", "refresh", "Refresh the current production rights report")
-        }.buttonStyle(.bordered)
+      }
+      if !drafts.isEmpty {
+        Text("Draft decisions (\(drafts.count))").font(.headline)
+        ForEach(drafts.keys.sorted(), id: \.self) { target in
+          if let draft = drafts[target] {
+            HStack {
+              VStack(alignment: .leading) {
+                Text(report.sources.first(where: { $0.id == target })?.name ?? target).font(.subheadline.bold())
+                Text(draft.decision.note).font(.caption).foregroundStyle(.secondary)
+                if draft.token != report.token { Text("Review again before sending").font(.caption).foregroundStyle(.orange) }
+              }
+              Spacer()
+              Button("Remove", systemImage: "xmark.circle") { removeDraft(target) }
+                .labelStyle(.iconOnly).accessibilityLabel("Remove draft")
+            }
+          }
+        }
+        if staleDrafts {
+          Text("The report changed. Reopen each affected source and save the choice again, or remove the draft.").font(.footnote)
+        }
+        Button(drafts.count == 1 ? "Send decision" : "Send \(drafts.count) decisions") { sendDrafts() }
+          .buttonStyle(.borderedProminent)
+          .disabled(pending || staleDrafts || !report.allowsBatch(drafts.values.map(\.decision)))
+      }
+      if report.state != "enrollment", !pending {
+        Button("Check all sources on Mac", systemImage: "arrow.clockwise") { refresh() }
+          .buttonStyle(.bordered).disabled(!drafts.isEmpty)
         Text("Checks retained records. No permissions or spending are approved.").font(.caption)
       }
       if let issue { Text(issue).foregroundStyle(.orange) }
     }
+    .onAppear { loadDrafts() }
+    .onChange(of: report.token) { _, _ in selected = nil }
     .sheet(item: $selected) { source in
-      SourceDecision(source: source, pending: pending) { op, text in send(source.id, op, text) }
+      SourceDecision(source: source, pending: pending, sync: { _ = Task { await desk.sync() } }) { op, text in
+        stage(source.id, op, text)
+      }
     }
   }
 }
@@ -1051,12 +1152,21 @@ private struct RightsPanel: View {
 private struct SourceDecision: View {
   let source: RightsChecklist.Source
   let pending: Bool
+  let sync: () -> Void
   let submit: (String, String) -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var action = "verify"
   @State private var note = ""
   @State private var credit = ""
   @State private var confirm = false
+
+  init(source: RightsChecklist.Source, pending: Bool, sync: @escaping () -> Void, submit: @escaping (String, String) -> Void) {
+    self.source = source
+    self.pending = pending
+    self.sync = sync
+    self.submit = submit
+  }
+
   private var detail: RightsChecklist.Detail? { source.detail }
   private var instructions: String {
     switch action {
@@ -1110,14 +1220,17 @@ private struct SourceDecision: View {
           Text("Apply a reference or a replacement search to this group. Ownership and credit decisions are individual.")
         } else { Text(source.explanation) }
         if pending {
-          Text("Sync for the updated report before sending another instruction.")
-        } else {
-          Section("What should happen?") {
+          Section {
+            Text("Production is updating the report. You can draft a decision now and review it against the updated report before sending.")
+            Button("Sync now", systemImage: "arrow.clockwise") { sync() }
+          }
+        }
+        Section("What should happen?") {
             Picker("Next step", selection: $action) {
               if detail != nil { Text("Verify automatically").tag("verify") }
               Text("Find a cleared replacement").tag("replace")
               if detail != nil {
-                Text("Use with a corner credit").tag("credit")
+                Text("Use with attribution (corner credit)").tag("credit")
                 Text("Confirm ownership").tag("own")
                 Text("Confirm permission").tag("permit")
                 Text("Commission an original").tag("generate")
@@ -1141,12 +1254,12 @@ private struct SourceDecision: View {
               TextField(action == "evidence" ? "Document or catalog reference" : "Optional directions",
                         text: $note, axis: .vertical).lineLimit(1...4)
             }
-            Button(button) {
+            Button("Draft: " + button) {
               if ["own","permit","authorize"].contains(action) { confirm = true }
               else { submit(action, message) }
             }.disabled(message.count > 1000 || (action == "evidence" && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
               || (action == "credit" && !RightsChecklist.Detail.clean(message, limit: 72)))
-          }
+            Text("This saves a draft. Send choices together from Source rights; attribution does not itself establish permission.").font(.caption)
         }
       }
       .navigationTitle("Source rights").navigationBarTitleDisplayMode(.inline)
@@ -1179,7 +1292,7 @@ private struct GenerationPanel: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       if let report = plan.rights {
-        RightsPanel(desk: desk, item: item, report: report).id(report.token)
+        RightsPanel(desk: desk, item: item, report: report).id((desk.doc?.id ?? "") + ":" + item.id + ":" + String(item.revision))
       }
       Text("Estimated \(plan.credits) credits").font(.headline)
       Text("ElevenLabs · \(plan.numbers.count) new readings").font(.subheadline)
@@ -2134,11 +2247,35 @@ private struct DialogueOutline: View {
   var body: some View {
     Color(uiColor: .secondarySystemGroupedBackground)
       .overlay {
-        RoundedRectangle(cornerRadius: 19, style: .continuous)
-          .strokeBorder(Color.accentColor.opacity(contrast == .increased ? 0.9 : 0.52), lineWidth: 1.25)
-          .padding(.top, first ? 0 : -24)
-          .padding(.bottom, last ? 0 : -24)
-          .clipped()
+        GeometryReader { geometry in
+          let inset: CGFloat = 2
+          let left = inset, right = geometry.size.width - inset
+          let top = first ? inset : 0
+          let bottom = geometry.size.height - (last ? inset : 0)
+          let radius = max(0, min(28, (right - left) / 2, (bottom - top) / 2))
+          // Draw a single open stroke around the outside of each section,
+          // inset from the native grouped-list mask; never clip a rounded
+          // rectangle or draw artificial horizontal strokes between rows.
+          Path { path in
+            guard right > left, bottom > top else { return }
+            path.move(to: CGPoint(x: left, y: bottom - (last ? radius : 0)))
+            path.addLine(to: CGPoint(x: left, y: top + (first ? radius : 0)))
+            if first {
+              path.addQuadCurve(to: CGPoint(x: left + radius, y: top), control: CGPoint(x: left, y: top))
+              path.addLine(to: CGPoint(x: right - radius, y: top))
+              path.addQuadCurve(to: CGPoint(x: right, y: top + radius), control: CGPoint(x: right, y: top))
+            } else {
+              path.move(to: CGPoint(x: right, y: top))
+            }
+            path.addLine(to: CGPoint(x: right, y: bottom - (last ? radius : 0)))
+            if last {
+              path.addQuadCurve(to: CGPoint(x: right - radius, y: bottom), control: CGPoint(x: right, y: bottom))
+              path.addLine(to: CGPoint(x: left + radius, y: bottom))
+              path.addQuadCurve(to: CGPoint(x: left, y: bottom - radius), control: CGPoint(x: left, y: bottom))
+            }
+          }.stroke(Color.accentColor.opacity(contrast == .increased ? 0.9 : 0.52),
+            style: StrokeStyle(lineWidth: 1.25, lineCap: .butt, lineJoin: .round))
+        }
       }
       .overlay(alignment: .bottom) {
         if !last { Divider().padding(.horizontal, 17) }

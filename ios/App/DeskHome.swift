@@ -6,6 +6,7 @@ struct DeskHome: View {
   @ObservedObject var desk: ProductionDesk
   @Environment(\.dismiss) private var dismiss
   @State private var picking = false
+  @State private var choosingRoot = false
   @State private var connection = false
   @State private var pairingCode = ""
   @State private var showPairingID = false
@@ -188,6 +189,14 @@ struct DeskHome: View {
   var body: some View {
     NavigationStack(path: $desk.path) {
       VStack(spacing: 6) {
+        if desk.importingAudio {
+          ProgressView("Saving review audio…")
+        } else if let message = desk.audioImportMessage {
+          HStack {
+            Text(message).font(.footnote)
+            Button("Dismiss") { desk.audioImportMessage = nil }
+          }.padding(.horizontal)
+        }
         if let doc = desk.doc {
           HStack(spacing: 8) {
             Button { connection = true } label: {
@@ -276,10 +285,11 @@ struct DeskHome: View {
           Spacer()
           Image(systemName: "rectangle.stack").font(.system(size: 54)).foregroundStyle(Color.accent)
           Text("Your production library").font(.title2.bold()).padding(.top)
-          Text("Choose production.json in Files. Then enable Auto-Send with this device’s feedback file.")
+          Text("Choose the folder containing production.json. If Files won’t select the folder, open production.json instead.")
             .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 310).padding()
-          Button("Open library", systemImage: "doc") { openingIndex = true }
+          Button("Connect review folder", systemImage: "folder") { choosingRoot = true }
             .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+          Button("Open production.json", systemImage: "doc") { openingIndex = true }
           Button("Other connections") { connection = true }
           if desk.busy { ProgressView() }
           Spacer()
@@ -339,6 +349,12 @@ struct DeskHome: View {
         desk.error = error.localizedDescription
       }
     }
+    .sheet(isPresented: $choosingRoot) {
+      ReviewFilePicker(mode: .folder, library: desk.doc?.id) { url in
+        choosingRoot = false
+        if let url { Task { await desk.sync(libraryFolder: url) } }
+      }
+    }
     .fileImporter(isPresented: $openingIndex, allowedContentTypes: [.json]) { result in
       if case .success(let url) = result {
         Task { await desk.sync(index: url) }
@@ -355,7 +371,7 @@ struct DeskHome: View {
       return Alert(
         title: Text("Select review media"),
         message: Text(
-          "Choose these files in the review folder. Each will be verified before opening.\n" + names
+          "For automatic access, use Connection → Connect review folder. Or choose the matching files now.\n" + names
         ),
         primaryButton: .default(Text("Choose files")) {
           loadingItem = item
@@ -471,9 +487,20 @@ struct DeskHome: View {
         }
         Button("Disconnect library", role: .destructive) { disconnect = true }
       }
+      if desk.indexOnly || desk.doc == nil {
+        Section("Library and media") {
+          Button("Connect review folder", systemImage: "folder") { choosingRoot = true }
+          if let id = desk.doc?.id, ReviewLibraryFolder.saved(id) != nil {
+            Label("Review folder saved", systemImage: "checkmark")
+          }
+          Text("Choose the folder containing production.json to open media directly. Your feedback file and pairing stay connected.").font(.footnote)
+        }
+      }
       Section("Advanced") {
-        Button("Connect writable folder", systemImage: "folder") { picking = true }
-        Text("For providers that grant folder access to media and feedback. For Google Drive in Files, use Open library and choose production.json.").font(.footnote)
+        if !desk.indexOnly {
+          Button("Connect writable folder", systemImage: "folder") { picking = true }
+          Text("Use only for libraries that exchange feedback directly in a folder.").font(.footnote)
+        }
         if (Bundle.main.object(forInfoDictionaryKey: "ReviewDriveClient") as? String)?.isEmpty == false {
           Button("Connect Google Drive", systemImage: "icloud") { drive = true }
         }
@@ -576,11 +603,7 @@ struct DeskHome: View {
           }
         } else {
           Button("Keep offline", systemImage: "arrow.down.circle") {
-            if desk.indexOnly {
-              desk.missing = item
-            } else {
-              Task { await desk.sync(request: item.id) }
-            }
+            Task { await desk.open(item, navigate: false) }
           }
         }
       }

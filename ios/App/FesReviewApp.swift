@@ -463,6 +463,15 @@ struct LibraryView: View {
     }
 
     func receive(_ url: URL) {
+        if ReviewAudioFiles.isLibraryImport(url) {
+            guard showDesk || (session == nil && player == nil && !loading && !unpacking && package == nil) else {
+                problem = "Return to the production library before importing review audio."
+                return
+            }
+            showDesk = true
+            Task { await desk.importReviewAudio(url) }
+            return
+        }
         if showDesk { showDesk = false }
         guard !unpacking && !deletingProject && queued == nil else {
             problem = "Another review is waiting. Finish opening it first."

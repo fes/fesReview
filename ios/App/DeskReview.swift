@@ -1026,7 +1026,41 @@ extension AudioDeskOffer: Identifiable { var id: String { token } }
 
 // Only the signed assignment determines what can be cached. Never unpack a
 // provider-supplied filename into the application directory.
+extension ProductionDesk {
+  func importReviewAudio(_ url: URL) async {
+    guard !importingAudio else { return }
+    guard let id = doc?.id else {
+      audioImportMessage = "Open your production library first, then share Review Audio.zip again."
+      return
+    }
+    let dir = root
+    importingAudio = true
+    audioImportMessage = nil
+    defer { importingAudio = false }
+    do {
+      let count = try await Task.detached {
+        try ReviewAudioFiles.unpackLibrary(nil, from: url, root: dir)
+      }.value
+      if doc?.id == id {
+        audioImportMessage = "Audio saved on this device for " + String(count) +
+          (count == 1 ? " assignment." : " assignments.") + " Open a task in My Work to listen."
+      }
+    } catch {
+      if doc?.id == id {
+        audioImportMessage = error is ReviewError ? error.localizedDescription :
+          "Drive couldn’t deliver a readable ZIP. Save it to this device and use Import all review audio."
+      }
+    }
+  }
+}
+
 enum ReviewAudioFiles {
+  static func isLibraryImport(_ url: URL) -> Bool {
+    url.isFileURL && url.pathExtension.lowercased() == "zip" &&
+      url.deletingPathExtension().lastPathComponent.lowercased().range(
+        of: #"^review audio( [0-9]+| \([0-9]+\))?$"#, options: .regularExpression) != nil
+  }
+
   static func check(_ url: URL, sha: String) throws {
     let source = try Review.regularFile(url)
     let file = try FileHandle(forReadingFrom: source)
@@ -1049,50 +1083,67 @@ enum ReviewAudioFiles {
     }
   }
 
-  static func open(_ offer: AudioDeskOffer, library: String, root: URL, selected: URL? = nil) throws {
+  static func open(_ offer: AudioDeskOffer, library: String, root: URL,
+                   selected: URL? = nil, mode: ReviewFilePicker.Mode = .folder) throws {
     guard DeskStore.valid(library), root.lastPathComponent == library,
-      DeskStore.blob(offer.token + ".wav") else { throw ReviewError("Check the active library.") }
+      DeskStore.blob(offer.token + ".wav"), offer.required.allSatisfy({ DeskStore.blob($0 + ".wav") })
+    else { throw ReviewError("Check the active library.") }
     if selected == nil, (try? cached(offer, root: root)) != nil { return }
     let defaults = UserDefaults.standard
-    let key = "audio." + library
-    func read(_ url: URL, folder: Bool, remember: Bool) throws {
+    let legacy = "audio." + library
+    let grant = ReviewLibraryFolder.key(library)
+    func readFolder(_ url: URL, save: Bool) throws {
       try VideoFolder.scoped(url) {
-        if folder {
-          let index = url.appendingPathComponent("production.json")
-          let doc = try coordinatedRead(index) { try DeskStore.manifest(DeskStore.bytes($0)) }
-          guard doc.id == library, doc.steps?.values.contains(where: {
+        let files = try ReviewLibraryFolder.children(url)
+        let doc = try ReviewLibraryFolder.manifest(files)
+        let cached = try DeskStore.manifest(DeskStore.bytes(root.appendingPathComponent("production.json")))
+        guard doc.id == library, cached.id == library, doc.items.starts(with: cached.items),
+          doc.steps?.values.contains(where: {
             $0.assignment?.mobile?.token == offer.token && $0.assignment?.mobile?.sha256 == offer.sha256
-          }) == true else { throw ReviewError("Choose the current review library for this episode.") }
-          try load(offer, from: url.appendingPathComponent(offer.filename), root: root)
+          }) == true else { throw ReviewError("Choose the current review folder for this episode.") }
+        if files.contains(where: { $0.lastPathComponent == offer.filename }) {
+          try load(offer, from: ReviewLibraryFolder.child(offer.filename, in: files), root: root)
         } else {
-          try unpackLibrary(offer, from: url, root: root)
+          try unpackLibrary(offer, from: ReviewLibraryFolder.child("Review Audio.zip", in: files), root: root)
         }
-        if remember {
+        if save {
           let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
-          defaults.set(bookmark, forKey: key)
+          // Never convert writable folder or direct Drive feedback into file mode.
+          if defaults.data(forKey: "index." + library) != nil || defaults.data(forKey: grant) != nil {
+            defaults.set(bookmark, forKey: grant)
+            defaults.removeObject(forKey: legacy)
+          } else {
+            defaults.set(bookmark, forKey: legacy)
+          }
         }
       }
     }
     if let selected {
-      let folder = try VideoFolder.scoped(selected) { try selected.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true }
-      if !folder && selected.lastPathComponent == offer.filename {
-        try load(offer, from: selected, root: root)
-      } else { try read(selected, folder: folder, remember: true) }
+      switch mode {
+      case .folder: try readFolder(selected, save: true)
+      case .individual: try load(offer, from: selected, root: root)
+      case .libraryAudio: try unpackLibrary(offer, from: selected, root: root)
+      }
       return
     }
     var last: Error?
-    for source in [key, "folder." + library, "index." + library] {
+    for source in [grant, legacy, "folder." + library, "index." + library] {
       guard let data = defaults.data(forKey: source) else { continue }
       do {
-        var stale = false
-        let url = try URL(resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &stale)
+        let (url, stale) = try ReviewLibraryFolder.resolve(data)
         if source == "index." + library {
-          // Only the exact sibling, if the provider already grants access.
+          // An individual index alone does not confer a directory grant.
           try VideoFolder.scoped(url) {
             try load(offer, from: url.deletingLastPathComponent().appendingPathComponent(offer.filename), root: root)
           }
+        } else if source == legacy {
+          let directory = try coordinatedRead(url, options: .immediatelyAvailableMetadataOnly) {
+            try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+          }
+          if directory { try readFolder(url, save: true) }
+          else { try unpackLibrary(offer, from: url, root: root) }
         } else {
-          try read(url, folder: source != key || url.hasDirectoryPath, remember: source == key && stale)
+          try readFolder(url, save: source == grant && stale)
         }
         return
       } catch { if last == nil { last = error } }
@@ -1100,16 +1151,42 @@ enum ReviewAudioFiles {
     throw last ?? ReviewError("Connect review audio once to listen on this device.")
   }
 
-  static func unpackLibrary(_ offer: AudioDeskOffer, from url: URL, root: URL) throws {
+  // A picker import is temporary. Install only audio authorized by the local
+  // manifest, so the next episode never needs a bookmark to an imported ZIP.
+  @discardableResult
+  static func unpackLibrary(_ offer: AudioDeskOffer?, from url: URL, root: URL) throws -> Int {
+    let doc = try DeskStore.manifest(DeskStore.bytes(root.appendingPathComponent("production.json")))
+    let offers = doc.steps?.values.compactMap { $0.assignment?.mobile }.filter { !$0.required.isEmpty } ?? []
+    guard doc.id == root.lastPathComponent, !offers.isEmpty,
+      offer.map({ requested in offers.contains { $0.token == requested.token && $0.sha256 == requested.sha256 } }) ?? true
+    else { throw ReviewError("Sync for the current audio assignment.") }
+    let local = root.appendingPathComponent(".library-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: local) }
     try coordinatedRead(url) { input in
       let source = try Review.regularFile(input)
-      guard let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 2_000_000_000
-      else { throw ReviewError("Check the review library size.") }
-      let archive = try Archive(url: source, accessMode: .read)
-      let matches = archive.filter { $0.path == offer.filename }
-      guard matches.count == 1, let entry = matches.first, entry.type == .file,
+      guard let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+        (1...2_000_000_000).contains(size) else { throw ReviewError("Check the review library size.") }
+      try FileManager.default.copyItem(at: source, to: local)
+    }
+    let archive = try Archive(url: local, accessMode: .read)
+    var entries = [String: Entry]()
+    let names = Set(offers.map { $0.filename })
+    for entry in archive where names.contains(entry.path) {
+      guard entries[entry.path] == nil, entry.type == .file,
         (1...512_000_000).contains(entry.uncompressedSize)
-      else { throw ReviewError("The audio library doesn’t contain this edition. Sync and try again.") }
+      else { throw ReviewError("The audio library contains an invalid or duplicate recording.") }
+      entries[entry.path] = entry
+    }
+    guard !entries.isEmpty, offer.map({ entries[$0.filename] != nil }) ?? true else {
+      throw ReviewError("This ZIP lacks the current episode. Sync and import the latest Review Audio.zip.")
+    }
+    var budget: UInt64 = 2_000_000_000
+    let countInstalled = entries.count
+    let ordered = (offer.map { [$0] } ?? []) + offers
+    for current in ordered where entries[current.filename] != nil {
+      guard let entry = entries.removeValue(forKey: current.filename),
+        entry.uncompressedSize <= budget else { throw ReviewError("Check the review library size.") }
+      budget -= entry.uncompressedSize
       let tmp = root.appendingPathComponent(".audio-" + UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: tmp) }
       try Data().write(to: tmp, options: .withoutOverwriting)
@@ -1124,8 +1201,9 @@ enum ReviewAudioFiles {
         try handle.close()
         guard crc == entry.checksum, count == entry.uncompressedSize else { throw ReviewError("Incomplete audio transfer.") }
       } catch { try? handle.close(); throw error }
-      try install(offer, input: tmp, root: root)
+      try install(current, input: tmp, root: root)
     }
+    return countInstalled
   }
 
   static func load(_ offer: AudioDeskOffer, from url: URL, root: URL) throws {
@@ -1254,8 +1332,7 @@ private struct DeskAudioRoom: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.scenePhase) private var phase
   @StateObject private var player = DeskAudition()
-  @State private var picking = false
-  @State private var folderPicker = false
+  @State private var picker: ReviewFilePicker.Mode?
   @State private var reconnect = false
   @State private var loading = true
   @State private var ready = false
@@ -1303,19 +1380,24 @@ private struct DeskAudioRoom: View {
   var body: some View {
     NavigationStack {
       List {
-        if loading {
+        if !ready && desk.importingAudio {
+          ProgressView("Saving review audio…")
+        } else if loading {
           ProgressView("Opening episode audio…")
         } else if !ready {
-          Section(reconnect ? "Reconnect review audio" : "Connect audio once") {
-            Text(reconnect ? "Your saved connection couldn’t open this edition. Check Drive and retry, or choose the updated library." : "Files opened the index but didn’t provide the audio. Choose the My Reviews folder once to play episodes here.")
-            Button("Connect My Reviews folder", systemImage: "folder") { folderPicker = true }
-            Text("If Drive won’t let you select a folder, choose Review Audio.zip in My Reviews once. It contains the recordings for all current audio tasks.")
-            Button("Connect Review Audio.zip", systemImage: "waveform") { picking = true }
-            Button("Try again") { Task { await verify(nil) } }
+          Section("Save audio for all current episodes") {
+            Text("Choose Review Audio.zip once. You can also open it in Drive and send a copy to fesReview.")
+            Button("Import all review audio", systemImage: "waveform") { picker = .libraryAudio }
+            if let message = desk.audioImportMessage { Text(message).font(.footnote) }
           }
-          DisclosureGroup("Open an individual file instead") {
+          Section("Folder access") {
+            Text("If Files lets you select folders, choose the one containing production.json. If Drive is gray, use the ZIP above.")
+            Button("Connect review folder", systemImage: "folder") { picker = .folder }
+            if reconnect { Button("Try again") { Task { await verify(nil) } } }
+          }
+          DisclosureGroup("Import just this episode") {
             Text(offer.filename).font(.body.monospaced()).textSelection(.enabled)
-            Button("Choose review audio") { picking = true }
+            Button("Choose review audio") { picker = .individual }
           }
         } else if !offer.listen {
           recordingList
@@ -1345,19 +1427,16 @@ private struct DeskAudioRoom: View {
       }
     }
     .interactiveDismissDisabled()
-    .fileImporter(isPresented: $folderPicker, allowedContentTypes: [.folder]) { result in
-      if case .success(let url) = result { Task { await verify(url) } }
-      if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
-        player.issue = error.localizedDescription
+    .sheet(item: $picker) { mode in
+      ReviewFilePicker(mode: mode, library: desk.doc?.id) { url in
+        picker = nil
+        if let url { Task { await verify(url, mode: mode) } }
       }
     }
-    .fileImporter(isPresented: $picking, allowedContentTypes: [.zip, .wav]) { result in
-      if case .success(let url) = result { Task { await verify(url) } }
-      if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
-        player.issue = error.localizedDescription
-      }
+    .task { if !desk.importingAudio { await verify(nil) } }
+    .onChange(of: desk.importingAudio) { _, active in
+      if !active && !ready { Task { await verify(nil) } }
     }
-    .task { await verify(nil) }
     .alert("Audio review", isPresented: .constant(player.issue != nil)) {
       Button("OK") { player.issue = nil }
     } message: { Text(player.issue ?? "") }
@@ -1371,13 +1450,13 @@ private struct DeskAudioRoom: View {
     .onDisappear { player.stop() }
   }
 
-  private func verify(_ input: URL?) async {
+  private func verify(_ input: URL?, mode: ReviewFilePicker.Mode = .folder) async {
     loading = true
     let current = offer, dir = directory, library = directory.lastPathComponent
-    reconnect = UserDefaults.standard.data(forKey: "audio." + library) != nil
+    reconnect = ReviewLibraryFolder.saved(library) != nil || UserDefaults.standard.data(forKey: "audio." + library) != nil
     do {
       try await Task.detached {
-        try ReviewAudioFiles.open(current, library: library, root: dir, selected: input)
+        try ReviewAudioFiles.open(current, library: library, root: dir, selected: input, mode: mode)
       }.value
       if !current.listen, let data = try? Data(contentsOf: draft),
          let stored = try? JSONDecoder().decode([String: String].self, from: data) {
@@ -1396,7 +1475,15 @@ private struct DeskAudioRoom: View {
       ready = true
     } catch {
       ready = false
-      if input != nil { player.issue = error.localizedDescription }
+      if input != nil {
+        if error is ReviewError {
+          player.issue = error.localizedDescription
+        } else if mode == .folder {
+          player.issue = "Files couldn’t read the review folder. If Drive only offers files, use Import all review audio."
+        } else {
+          player.issue = "Files couldn’t deliver a readable copy. In Drive, save the file to this device, then import that local copy."
+        }
+      }
     }
     loading = false
   }

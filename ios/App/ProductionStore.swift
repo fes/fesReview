@@ -523,7 +523,7 @@ struct DeskStore {
       try fm.moveItem(at: tmp, to: dest)
     }
   }
-  static func copy(_ file: String, from source: URL, to folder: URL) throws {
+  static func copy(_ file: String, from source: URL, to folder: URL, resolved: URL? = nil) throws {
     guard blob(file) else { throw ReviewError("Invalid file reference.") }
     let dest = folder.appendingPathComponent(file)
     if fm.fileExists(atPath: dest.path) {
@@ -534,8 +534,8 @@ struct DeskStore {
     }
     let tmp = folder.appendingPathComponent(".pending-" + UUID().uuidString)
     defer { try? fm.removeItem(at: tmp) }
-    try coordinatedRead(Review.regularFile(source.appendingPathComponent(file))) {
-      try fm.copyItem(at: $0, to: tmp)
+    try coordinatedRead(resolved ?? source.appendingPathComponent(file)) {
+      try fm.copyItem(at: Review.regularFile($0), to: tmp)
     }
     guard try Source.identify(tmp, name: file).sha256 == String(file.prefix(64)) else {
       throw ReviewError("Transfer incomplete. Retry sync.")
@@ -603,6 +603,53 @@ struct DeskStore {
   }
 }
 
+// A directory grant supplies reads only. Feedback still uses the paired device file.
+enum ReviewLibraryFolder {
+  static func key(_ library: String) -> String { "readRoot." + library }
+  static func saved(_ library: String) -> Data? { UserDefaults.standard.data(forKey: key(library)) }
+
+  static func resolve(_ data: Data) throws -> (URL, Bool) {
+    var stale = false
+    let url = try URL(resolvingBookmarkData: data, options: .withoutUI,
+      relativeTo: nil, bookmarkDataIsStale: &stale)
+    return (url, stale)
+  }
+
+  // A starting location is only a hint to Files. It grants no access.
+  static func startingLocation(_ library: String?) -> URL? {
+    guard let library else { return nil }
+    if let data = saved(library), let (folder, _) = try? resolve(data) { return folder }
+    if let data = UserDefaults.standard.data(forKey: "index." + library),
+      let (index, _) = try? resolve(data) { return index.deletingLastPathComponent() }
+    return nil
+  }
+
+  // File providers can vend an opaque URL for each child. Keep the parent scope
+  // open through coordination of individual children. Never download a whole tree.
+  static func children(_ url: URL) throws -> [URL] {
+    try coordinatedRead(url, options: .immediatelyAvailableMetadataOnly) { folder in
+      let info = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+      guard info.isDirectory == true, info.isSymbolicLink != true else {
+        throw ReviewError("Select the review folder containing production.json.")
+      }
+      return try FileManager.default.contentsOfDirectory(at: folder,
+        includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+    }
+  }
+
+  static func child(_ name: String, in files: [URL]) throws -> URL {
+    let matches = files.filter { $0.lastPathComponent == name }
+    guard matches.count == 1, let url = matches.first else {
+      throw ReviewError("The folder needs one current copy of " + name + ". Check the folder and sync.")
+    }
+    return url
+  }
+
+  static func manifest(_ files: [URL]) throws -> DeskManifest {
+    try coordinatedRead(child("production.json", in: files)) { try DeskStore.manifest(DeskStore.bytes($0)) }
+  }
+}
+
 @MainActor
 final class ProductionDesk: ObservableObject {
   nonisolated static var author: String {
@@ -614,6 +661,8 @@ final class ProductionDesk: ObservableObject {
   }
   @Published var doc: DeskManifest?
   @Published var notes: [DeskEvent] = []
+  @Published var importingAudio = false
+  @Published var audioImportMessage: String?
   @Published var missing: DeskItem?
   @Published var busy = false
   @Published var sendIssue: String?
@@ -648,7 +697,7 @@ final class ProductionDesk: ObservableObject {
   }
   var indexOnly: Bool {
     guard let id = doc?.id else { return false }
-    return UserDefaults.standard.data(forKey: "index." + id) != nil
+    return UserDefaults.standard.data(forKey: "index." + id) != nil || ReviewLibraryFolder.saved(id) != nil
   }
   var outgoing: [URL] {
     let files = notes.filter {
@@ -687,12 +736,14 @@ final class ProductionDesk: ObservableObject {
     }
   }
   @discardableResult
-  func readIndex(_ url: URL, expected: String? = nil, stale: Bool = false, reuse: Bool = false) async throws -> Bool {
+  func readIndex(_ url: URL, expected: String? = nil, stale: Bool = false, reuse: Bool = false, directory: Bool = false) async throws -> Bool {
     let previous = reuse && !stale && expected == doc?.id && expected != nil ? verifiedIndex : nil
     let cached = file("production.json")
     let result = try await Task.detached { () throws -> (DeskManifest, Data)? in
       try VideoFolder.scoped(url) {
-        let data = try coordinatedRead(url) { try DeskStore.bytes($0) }
+        let index = directory
+          ? try ReviewLibraryFolder.child("production.json", in: ReviewLibraryFolder.children(url)) : url
+        let data = try coordinatedRead(index) { try DeskStore.bytes($0) }
         if let expected, DeskCredential.read(expected) != nil
           || UserDefaults.standard.data(forKey: "folder." + expected) != nil
         { throw ReviewError("Disconnect the other library connection first.") }
@@ -714,13 +765,17 @@ final class ProductionDesk: ObservableObject {
             throw ReviewError("This index is outdated or has conflicting revisions.")
           }
         }
-        let key = "index." + doc.id
+        let key = directory ? ReviewLibraryFolder.key(doc.id) : "index." + doc.id
         // A valid saved bookmark doesn't need another round trip to Files.
         let refresh = expected == nil || stale || UserDefaults.standard.data(forKey: key) == nil
         let bookmark = refresh ? try url.bookmarkData(
           options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) : nil
         if stored != data { try data.write(to: dest, options: .atomic) }
         if let bookmark { UserDefaults.standard.set(bookmark, forKey: key) }
+        if !directory && expected == nil {
+          // An explicit file reconnect must supersede an unavailable folder.
+          UserDefaults.standard.removeObject(forKey: ReviewLibraryFolder.key(doc.id))
+        }
         for e in try DeskStore.events(dir, doc) where e.author == ProductionDesk.author {
           if let hash = doc.acknowledgments?[e.id],
             try DeskStore.hash(DeskStore.bytes(dir.appendingPathComponent("event-\(e.id).json")))
@@ -825,6 +880,7 @@ final class ProductionDesk: ObservableObject {
     stopSending()
     DeskCredential.clear(doc.id)
     UserDefaults.standard.removeObject(forKey: "audio." + doc.id)
+    UserDefaults.standard.removeObject(forKey: ReviewLibraryFolder.key(doc.id))
     UserDefaults.standard.removeObject(forKey: "index." + doc.id)
     UserDefaults.standard.removeObject(forKey: "folder." + doc.id)
     indexIssue = nil
@@ -852,18 +908,44 @@ final class ProductionDesk: ObservableObject {
   func available(_ row: DeskItem) -> Bool {
     row.media.allSatisfy { FileManager.default.fileExists(atPath: file($0.file).path) }
   }
-  func open(_ item: DeskItem) async {
+  func open(_ item: DeskItem, navigate: Bool = true) async {
+    if !available(item) && indexOnly, let id = doc?.id, let grant = ReviewLibraryFolder.saved(id) {
+      guard !busy, doc?.items.contains(item) == true else { return }
+      busy = true
+      let dir = root
+      do {
+        try await Task.detached {
+          let (folder, _) = try ReviewLibraryFolder.resolve(grant)
+          try VideoFolder.scoped(folder) {
+            let files = try ReviewLibraryFolder.children(folder)
+            let current = try ReviewLibraryFolder.manifest(files)
+            guard current.id == id, current.items.contains(item) else {
+              throw ReviewError("Check the connected review folder and sync.")
+            }
+            for media in item.media where !FileManager.default.fileExists(atPath: dir.appendingPathComponent(media.file).path) {
+              let source = try ReviewLibraryFolder.child(media.file, in: files)
+              try DeskStore.copy(media.file, from: folder, to: dir, resolved: source)
+            }
+          }
+        }.value
+      } catch {
+        busy = false
+        missing = item
+        return
+      }
+      busy = false
+    }
     if !available(item) && indexOnly {
       missing = item
       return
     }
     if !available(item) { await sync(request: item.id) }
-    if available(item) {
+    if navigate && available(item) {
       UserDefaults.standard.set(item.id, forKey: "last." + (doc?.id ?? ""))
       path.append(item.id)
     }
   }
-  private func syncFiles(index: URL?, bookmark: Data?, existing: String?, quiet: Bool) async {
+  private func syncFiles(index: URL?, bookmark: Data?, existing: String?, quiet: Bool, directory: Bool = false) async {
     let changed: Bool
     do {
       changed = try await retryProvider {
@@ -874,16 +956,18 @@ final class ProductionDesk: ObservableObject {
         }
         #endif
         if let index {
+          if directory {
+            return try await readIndex(index, expected: indexOnly ? existing : nil, stale: true, directory: true)
+          }
           guard !index.lastPathComponent.hasSuffix("-feedback.json") else {
             throw ReviewError("Choose production.json. Device feedback files are selected in Auto-Send.")
           }
           return try await readIndex(index)
         }
         guard let bookmark, let existing else { throw ReviewError("Open the library again.") }
-        var stale = false
-        let url = try URL(resolvingBookmarkData: bookmark, options: .withoutUI,
-          relativeTo: nil, bookmarkDataIsStale: &stale)
-        return try await readIndex(url, expected: existing, stale: stale, reuse: quiet && canIdle)
+        let (url, stale) = try ReviewLibraryFolder.resolve(bookmark)
+        return try await readIndex(url, expected: existing, stale: stale,
+          reuse: quiet && canIdle, directory: directory)
       }
     } catch {
       unchangedChecks = 0
@@ -931,23 +1015,33 @@ final class ProductionDesk: ObservableObject {
   }
 
   func sync(
-    folder: URL? = nil, index: URL? = nil, request: String? = nil, quiet: Bool = false,
+    folder: URL? = nil, index: URL? = nil, libraryFolder: URL? = nil, request: String? = nil, quiet: Bool = false,
     drive: DeskDrive? = nil
   ) async {
-    guard !busy, folder != nil || index != nil || doc != nil || drive != nil else { return }
+    if busy, libraryFolder != nil {
+      error = "Sync is still running. Connect the review folder when it finishes."
+      return
+    }
+    guard !busy, folder != nil || index != nil || libraryFolder != nil || doc != nil || drive != nil else { return }
     busy = true
     defer { busy = false }
     do {
       let existing = doc?.id
       if !quiet || index != nil || folder != nil || drive != nil { unchangedChecks = 0 }
+      if let libraryFolder {
+        await syncFiles(index: libraryFolder, bookmark: nil, existing: existing, quiet: false, directory: true)
+        return
+      }
       if let index {
         await syncFiles(index: index, bookmark: nil, existing: existing, quiet: quiet)
         return
       }
       if folder == nil, drive == nil, let existing,
-        let data = UserDefaults.standard.data(forKey: "index." + existing)
+        indexOnly
       {
-        await syncFiles(index: nil, bookmark: data, existing: existing, quiet: quiet)
+        let grant = ReviewLibraryFolder.saved(existing)
+        let data = grant ?? UserDefaults.standard.data(forKey: "index." + existing)
+        await syncFiles(index: nil, bookmark: data, existing: existing, quiet: quiet, directory: grant != nil)
         return
       }
       if folder == nil,
@@ -961,6 +1055,7 @@ final class ProductionDesk: ObservableObject {
         if drive != nil {
           try DeskCredential.save(fresh.id, JSONEncoder().encode(binding))
           UserDefaults.standard.removeObject(forKey: "send." + fresh.id)
+          UserDefaults.standard.removeObject(forKey: ReviewLibraryFolder.key(fresh.id))
           UserDefaults.standard.removeObject(forKey: "index." + fresh.id)
           path = []
         }
@@ -999,7 +1094,7 @@ final class ProductionDesk: ObservableObject {
           guard DeskCredential.read(id) == nil else {
             throw ReviewError("This library already uses Drive.")
           }
-          if folder != nil, UserDefaults.standard.data(forKey: "index." + id) != nil {
+          if folder != nil, UserDefaults.standard.data(forKey: "index." + id) != nil || ReviewLibraryFolder.saved(id) != nil {
             throw ReviewError("This library already uses a file. Keep Auto-Send or disconnect before switching to folder access.")
           }
           if folder != nil, let old = UserDefaults.standard.data(forKey: "folder." + id) {

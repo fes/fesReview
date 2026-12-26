@@ -339,26 +339,77 @@
             try FileManager.default.removeItem(at: adjacent)
             try ReviewAudioFiles.open(listening, library: d.id, root: root)
             try FileManager.default.removeItem(at: clip)
-            let bundle = docs.appendingPathComponent("Review Audio.zip")
+            // A provider's import may use an opaque name and disappear after the picker closes.
+            let bundle = docs.appendingPathComponent(UUID().uuidString + ".zip")
+            let second = Data("second synthetic recording".utf8)
+            let extra = AudioDeskOffer(token: priority, sha256: DeskStore.hash(second),
+              lines: [], questions: [:], frames: 48, fps: 24)
+            let another = root.appendingPathComponent("another.wav")
+            try second.write(to: another)
+            var other = action
+            other.assignment?.mobile = extra
+            let stalled = DeskActivity(state: .stalled, since: 900, checked: 1000)
+            let multiple = DeskManifest(work: [reference, row].map {
+                DeskRequest(item: $0.id, label: "Listen", state: .waiting)
+              }, acknowledgments: updated.acknowledgments, processingDevices: updated.processingDevices,
+              activity: [row.id: stalled, reference.id: stalled],
+              steps: [reference.id: action, row.id: other], version: d.version, id: d.id, title: d.title, items: d.items)
+            try JSONEncoder().encode(multiple).write(to: index)
+            await sync()
             let sleeve = try Archive(url: bundle, accessMode: .create)
             try sleeve.addEntry(with: listening.filename, fileURL: media)
-            try ReviewAudioFiles.open(listening, library: d.id, root: root, selected: bundle)
+            try sleeve.addEntry(with: extra.filename, fileURL: another)
+            try sleeve.addEntry(with: "unexpected.wav", fileURL: another)
+            try ReviewAudioFiles.open(listening, library: d.id, root: root, selected: bundle, mode: .libraryAudio)
+            let shared = docs.appendingPathComponent("Review Audio (2).zip")
+            try FileManager.default.moveItem(at: bundle, to: shared)
+            guard ReviewAudioFiles.isLibraryImport(shared), !ReviewAudioFiles.isLibraryImport(bundle),
+              let nonFile = URL(string: "sample:/Review%20Audio.zip"), !ReviewAudioFiles.isLibraryImport(nonFile)
+            else { throw ReviewError("Wrong audio handoff route.") }
+            try ReviewAudioFiles.open(extra, library: d.id, root: root)
             try FileManager.default.removeItem(at: clip)
+            try FileManager.default.removeItem(at: file(extra.sha256 + ".wav"))
+            await importReviewAudio(shared)
+            guard audioImportMessage?.contains("2 assignments") == true, !importingAudio,
+              self.paired else { throw ReviewError(audioImportMessage ?? "Shared audio unavailable.") }
+            try FileManager.default.removeItem(at: shared)
+            try ReviewAudioFiles.open(extra, library: d.id, root: root)
             try ReviewAudioFiles.open(listening, library: d.id, root: root)
+            guard !FileManager.default.fileExists(atPath: file("unexpected.wav").path),
+              UserDefaults.standard.data(forKey: "audio." + d.id) == nil
+            else { throw ReviewError("An unassigned file or temporary bookmark was retained.") }
             try FileManager.default.removeItem(at: clip)
+            try JSONEncoder().encode(updated).write(to: index)
+            await sync()
             let library = docs.appendingPathComponent("AudioOnly", isDirectory: true)
             try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
             try JSONEncoder().encode(updated).write(to: library.appendingPathComponent("production.json"))
             let take = library.appendingPathComponent(listening.filename)
             try audioFixture.write(to: take)
-            try ReviewAudioFiles.open(listening, library: d.id, root: root, selected: library)
+            let outstanding = outgoing
+            let slot = autoLink?.identifier
+            await sync(libraryFolder: library)
+            guard ReviewLibraryFolder.saved(d.id) != nil, self.paired, indexOnly,
+              slot == autoLink?.identifier, outgoing == outstanding else {
+              throw ReviewError(error ?? "Folder changed the feedback connection.")
+            }
+            await sync(libraryFolder: source)
+            guard error != nil, self.paired, slot == autoLink?.identifier, outgoing == outstanding
+            else { throw ReviewError("A different folder replaced the active library.") }
+            error = nil
+            await sync()
+            guard indexIssue == nil else { throw ReviewError("Unable to refresh the saved folder.") }
+            try ReviewAudioFiles.open(listening, library: d.id, root: root)
             try FileManager.default.removeItem(at: clip)
             try ReviewAudioFiles.open(listening, library: d.id, root: root)
             try FileManager.default.removeItem(at: clip)
             try Data("changed".utf8).write(to: take)
             guard (try? ReviewAudioFiles.open(listening, library: d.id, root: root)) == nil,
               self.paired, indexOnly else { throw ReviewError("Audio integrity or pairing failure.") }
-            try ReviewAudioFiles.load(listening, from: media, root: root)
+            await sync(index: index)
+            guard ReviewLibraryFolder.saved(d.id) == nil, self.paired, slot == autoLink?.identifier,
+              outgoing == outstanding else { throw ReviewError("File recovery broke pairing.") }
+            try ReviewAudioFiles.open(listening, library: d.id, root: root, selected: media, mode: .individual)
             try ReviewAudioFiles.check(file(listening.sha256 + ".wav"), sha: listening.sha256)
             guard enabled.valid(for: .listen), !listening.valid(takes),
               (try? ReviewAudioFiles.check(media, sha: priority)) == nil,
@@ -387,6 +438,28 @@
             try respondToEstimate(reference, quote, limit: 18)
             guard sentEstimate(reference, quote), (try? respondToEstimate(reference, quote, limit: nil)) == nil
             else { throw ReviewError("Duplicate generation approval.") }
+            for _ in 0..<80 where busy { try await Task.sleep(for: .milliseconds(90)) }
+            let blob = DeskStore.hash(second) + ".wav"
+            let sound = DeskItem(id: "sound", subject: "sound", title: "Sample", kind: "audio",
+              show: "", season: "", episode: "", details: "", revision: 1, refs: [], blocks: [],
+              questions: nil, decisionMode: nil, media: [.init(file: blob, label: "Sample")], reviewAccess: nil)
+            let expanded = DeskManifest(work: updated.work, acknowledgments: updated.acknowledgments,
+              processingDevices: updated.processingDevices, version: d.version, id: d.id, title: d.title,
+              items: updated.items + [sound])
+            try JSONEncoder().encode(expanded).write(to: library.appendingPathComponent("production.json"))
+            try second.write(to: library.appendingPathComponent(blob))
+            try FileManager.default.removeItem(at: file(blob))
+            await sync(libraryFolder: library)
+            let before = path
+            await open(sound, navigate: false)
+            guard available(sound), path == before, self.paired, missing == nil,
+              ReviewLibraryFolder.startingLocation(d.id)?.lastPathComponent == library.lastPathComponent
+            else { throw ReviewError(error ?? "Keep offline lost its folder grant.") }
+            try FileManager.default.removeItem(at: file(blob))
+            await open(sound)
+            guard available(sound), path.last == sound.id, missing == nil else {
+              throw ReviewError("Review media required a second picker.")
+            }
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,

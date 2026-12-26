@@ -48,3 +48,30 @@ struct CloudFilePicker: UIViewControllerRepresentable {
         }
     }
 }
+
+// Ask Files for a persistent directory grant or a downloaded copy. The latter
+// works even when the provider doesn't support editing/opening in place.
+struct ReviewFilePicker: UIViewControllerRepresentable {
+    enum Mode: String, Identifiable {
+        case folder, libraryAudio, individual
+        var id: String { rawValue }
+    }
+    let mode: Mode
+    let library: String?
+    let completion: (URL?) -> Void
+
+    func makeCoordinator() -> CloudFilePicker.Delegate { .init(completion) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let types: [UTType]
+        switch mode {
+        case .folder: types = [.folder]
+        case .libraryAudio: types = [.zip]
+        case .individual: types = [.zip, .wav]
+        }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: mode != .folder)
+        picker.directoryURL = ReviewLibraryFolder.startingLocation(library)
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+}

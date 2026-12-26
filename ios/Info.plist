@@ -47,6 +47,18 @@
     <array>
         <dict>
             <key>CFBundleTypeName</key>
+            <string>Review audio archive</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.zip-archive</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
             <string>fesReview Package</string>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>

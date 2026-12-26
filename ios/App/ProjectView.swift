@@ -181,7 +181,7 @@ struct ProjectView: View {
         guard !p.working else { return }
         let feedback = p.feedbackOnExit(reason)
         if reason == .submit && feedback == nil { return }
-        p.close()
+        if feedback == nil { p.close() } else { p.pause() }
         close(feedback)
     }
     func choose(_ insert: Bool) {

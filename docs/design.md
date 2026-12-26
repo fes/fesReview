@@ -38,3 +38,47 @@ API references: [SpeechAnalyzer](https://developer.apple.com/documentation/speec
 ## MCP follow-up
 
 Expose the same UI application command dispatcher: open, play/pause, seek, frame step, current state, list/get/update notes, screenshot, export and next/previous note. Commands must control the visible player, with one owner for recording state. Put MCP in a separate adapter, not inside native media code. Record commands must retain visible recording indication. Decide supported transport, authentication and the ChatGPT-to-local-Mac connection separately; an MCP implementation alone does not provide that connection. No MCP server is shipped in this milestone.
+
+## Connected review architecture · 0.7
+
+The desktop reviewer above and the connected review desk have separate lifecycles. The Mac receiver is a Python process. It can exchange work while the desktop player is closed. There is no hosted application database. A selected private library, device storage and a studio's local records have different responsibilities.
+
+```text
+studio adapter -> studio/review.py -> private exchange -> folder_sync.py -> selected folder
+                       ^                      |                                |
+                       |                  receipts                        file provider
+                  local inbox                 |                                |
+                       ^                      v                                v
+                signed return slots <- private transport <-> DeskDrive / Files on device
+                                                                   |
+                                                       ProductionStore + local media
+                                                                   |
+                                                  DeskHome -> DeskReview -> editor
+```
+
+### Ownership and lifecycle
+
+| Boundary | Durable state and responsibilities | Recovery |
+|---|---|---|
+| Producer adapter | Selects cleared copies, assignments and eligible roles. Owns native decisions, evidence, side effects and any eventual publication. | Reconcile against the producer's records before repeating an action. |
+| Python bridge | `studio/review.py` validates a versioned manifest, immutable media and events. `studio/folder_sync.py` exchanges snapshots, verifies signed envelopes and maintains device history. `studio/drive.py` provides a separate optional Drive transport. | Retain conflicting files for inspection. Publish complete assets before referencing them. |
+| Selected folder | Replicates the library index, media, receipt files and device return slots. File provider visibility can lag a successful local write. | Refresh after reconnect. A partial download cannot replace a verified library. |
+| iPhone and iPad | `ProductionStore.swift` owns library selection, the local index and event files. `DeskDrive.swift` handles authorized Drive transfers. Files bookmarks offer a second connection path. `BackgroundTransfer.swift` supports transfers subject to OS scheduling. | Reopen the same library. Retry existing events with their original IDs and bytes. Keep pending work through loss of connectivity. |
+| Review and editing | `DeskHome` shows assignments, history and service observations. `DeskReview` binds forms, notes, voice candidates and drafts to the selected item. `TimelinePlayer`, `ProjectView` and `CastingView` edit private copies. | Restore the last saved revision. A changed edition needs a fresh applicability check. |
+| Other intake | The share extension hands off local copies through the app group. IdeaInbox and IdeaStore manage separate request and response packages. | Preserve originals and verify package identities. Neither path grants production authority. |
+
+### From a local edit to an application receipt
+
+1. Open a validated item by library, item and revision. Preserve the project, shot, take, note, source hash and exact time anchor. Presentation labels and playback positions can change independently.
+2. Back and Discard close without submission. Save persists a revision. The connected submission control exports the committed timeline, separately saved notes, referenced attachments and any saved ballot through `ProjectFeedback.swift`. The ZIP omits the source movies. Check library membership again after export. Storage failure leaves the project available for retry.
+3. Persist a local event before reporting success. Attachments use content digests. Sync can upload the same bytes more than once. A successful send still needs a matching receiver receipt. The bridge validates the return and ingests it into a private inbox. The studio verifies device, role, edition and decision scope independently.
+4. The optional `acknowledgments` map in `production.json` binds event ID to the SHA-256 of the exact event file. The optional `applications` map uses the same key and digest. Each entry has exactly `sha256` and `state`. The allowed states are `pending`, `applied`, `held`, `superseded` and `rejected`. Unknown or mismatched results fail validation. An absent result leaves transport history intact. Older adapters may never report application.
+5. Applied means the producer recorded that event for its revision. Remaining checks, spending, eligibility for public use and final viewing are separate. Files and account access alone cannot establish signer authority.
+
+### Dedicated web client planning
+
+Keep the existing file formats as compatibility fixtures. Start with a read-only, authenticated mirror of cleared manifest fields. Limit every item, thumbnail, media range and history request by library membership and current role. Serve immutable media by digest with range support. Preserve frame indexes, rational times, timebases, caption offsets and original bytes through any proxy conversion. A browser preview needs an explicit mapping back to the original.
+
+Introduce an outbox only after offline browser storage, quota loss, device revocation and signer enrollment have safe behavior. Use an immutable event ID and byte digest as the idempotency key. Reject the same ID with different content. Store blobs before acknowledging an event. Project receiver status separately from producer application. Bind all actions to a specific revision, expose superseded drafts and keep an export path. The local adapter remains the sole production writer during migration. Avoid two active consumers for the same order.
+
+Run synthetic parity tests with both clients. Include disconnect after commit, two devices, expired credentials, edited receipts, partial ZIPs, microphone interruption, provider lag and stale media. Compare event bytes and visible state after relaunch. Switch one library at a time and retain the file bridge for rollback. Hosting, identity provider, retention, regional storage, browser signing and media delivery remain design decisions. See [operator setup](production/SETUP.md), [context coverage](production/context-review.md) and [acceptance](acceptance.md).

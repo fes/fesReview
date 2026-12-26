@@ -204,6 +204,7 @@
       target.doc = DeskManifest(work: nil, acknowledgments: nil, version: 1,
                                 id: UUID().uuidString, title: "Offline", items: [row])
       let local = target.root
+      guard let library = target.doc?.id else { throw ReviewError("Missing library.") }
       defer { target.doc = nil; try? FileManager.default.removeItem(at: local) }
       let notes = folder.appendingPathComponent(saved.feedbackFolder(0, 0, all: false))
       try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
@@ -213,11 +214,14 @@
       let review = Review(source: Source(path: "clip.mov", sha256: String(repeating: "1", count: 64), size_bytes: 1), notes: [note])
       try JSONEncoder().encode(review).write(to: notes.appendingPathComponent("review.json"))
       try Data().write(to: local)
-      guard (try? await target.queueFeedback(saved, for: row)) == nil, target.notes.isEmpty else {
+      guard (try? await target.queueFeedback(saved, for: row, library: library)) == nil, target.notes.isEmpty else {
         throw ReviewError("Failed export queued a snapshot.")
       }
       try FileManager.default.removeItem(at: local)
       try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+      guard (try? await target.queueFeedback(saved, for: row, library: "other")) == nil, target.notes.isEmpty else {
+        throw ReviewError("Feedback leaked across libraries.")
+      }
       var casting = saved
       casting.casting = CastingRound(role: "Reader", characters: [], characterShotID: nil, voices: 0,
                                     looks: nil, cues: [], poses: [], starts: [], duration: 2)
@@ -233,7 +237,7 @@
       castView.finish(.submit)
       guard queue.count == 2 else { throw ReviewError("Casting submission missing.") }
       for (index, edit) in queue.enumerated() {
-        try await target.queueFeedback(edit, for: row)
+        try await target.queueFeedback(edit, for: row, library: library)
         guard target.notes.count == index+1, let event = target.notes.first, event.action == "snapshot",
               let path = event.attachments.first, FileManager.default.fileExists(atPath: target.file("event-\(event.id).json").path)
         else { throw ReviewError("Wrong number of queued returns.") }
@@ -448,7 +452,14 @@
             doc = applied
             guard transferStatus(event).hasPrefix("Applied") else { throw ReviewError("Missing application.") }
             applied.applications = [event.id: ApplicationResult(state: .applied, sha256: String(repeating: "0", count: 64))]
-            doc = applied
+            guard (try? DeskStore.manifest(JSONEncoder().encode(applied))) == nil else {
+              throw ReviewError("Unbound application.")
+            }
+            for state: ApplicationResult.State in [.pending, .held, .rejected, .superseded] {
+              applied.applications = [event.id: ApplicationResult(state: state, sha256: hash)]
+              doc = try DeskStore.manifest(JSONEncoder().encode(applied))
+              guard !transferStatus(event).hasPrefix("Applied") else { throw ReviewError("False application.") }
+            }
             guard !transferStatus(event).hasPrefix("Applied") else { throw ReviewError("Stale application.") }
             doc = previousDoc
             let wrong = DeskStore.Receipt(event: event.id, sha256: String(repeating: "0", count: 64))

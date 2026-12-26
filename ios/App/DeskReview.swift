@@ -96,6 +96,8 @@ struct DeskReview: View {
   @State private var marks: [Mark] = []
   @State private var attachment: UIImage?
   @State private var player: TimelinePlayer?
+  @State private var projectLibrary: String?
+  @State private var queueError: String?
   @State private var opening = false
   @State private var draftAnchor: [String: String] = [:]
   @State private var error: String?
@@ -533,6 +535,12 @@ struct DeskReview: View {
           ProjectView(p: player, opening: $opening, connected: true) { saved in
             if let saved { returnFeedback(saved) } else { self.player = nil }
           }
+          .disabled(opening)
+          .alert("Feedback remains on this device", isPresented: .constant(queueError != nil)) {
+            Button("OK") { queueError = nil }
+          } message: {
+            Text(queueError ?? "")
+          }
             .interactiveDismissDisabled()
         }
       }
@@ -544,6 +552,9 @@ struct DeskReview: View {
         Button("OK") { error = nil }
       } message: {
         Text(error ?? "")
+      }
+      .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
+        if voice != nil { cancelRetake() }
       }
       .activityClock(desk.doc, time: $activityTime)
       .onDisappear {
@@ -1008,8 +1019,9 @@ struct DeskReview: View {
     micRequest = request
     Task {
       let allowed = await AVAudioApplication.requestRecordPermission()
-      guard request == micRequest, compose else { return }
+      guard request == micRequest else { return }
       askingMic = false
+      guard compose else { return }
       guard VoiceReplacement.mayStart(request, current: micRequest, composing: compose, phase: phase) else {
         error = "Recording did not start. Tap Record when you return."
         return
@@ -1102,6 +1114,7 @@ struct DeskReview: View {
     } catch { self.error = error.localizedDescription }
   }
   func openProject(_ media: DeskItem.Media) {
+    guard let library = desk.doc?.id, desk.doc?.items.contains(item) == true, !opening else { return }
     stage.pause()
     opening = true
     let url = desk.file(media.file)
@@ -1131,6 +1144,8 @@ struct DeskReview: View {
           else { throw ReviewError("This item requires an OTIO project ZIP.") }
           return try await EditTimeline.read(file, in: folder)
         }.value
+        guard library == desk.doc?.id else { throw ReviewError("Reopen this library.") }
+        projectLibrary = library
         player = TimelinePlayer(project)
         opening = false
       } catch {
@@ -1140,20 +1155,22 @@ struct DeskReview: View {
     }
   }
   func returnFeedback(_ project: EditTimeline) {
-    player = nil
+    guard !opening, let projectLibrary else { return }
     opening = true
     Task {
       defer { opening = false }
       do {
-        try await desk.queueFeedback(project, for: item)
-      } catch { self.error = error.localizedDescription }
+        try await desk.queueFeedback(project, for: item, library: projectLibrary)
+        player?.close()
+        player = nil
+      } catch { queueError = error.localizedDescription }
     }
   }
 }
 
 extension ProductionDesk {
-  func queueFeedback(_ project: EditTimeline, for item: DeskItem) async throws {
-    guard let library = doc?.id, doc?.items.contains(item) == true else { throw ReviewError("Reopen this edition.") }
+  func queueFeedback(_ project: EditTimeline, for item: DeskItem, library: String) async throws {
+    guard library == doc?.id, doc?.items.contains(item) == true else { throw ReviewError("Reopen this edition.") }
     let export = try await Task.detached { try project.exportFeedback() }.value
     defer { try? FileManager.default.removeItem(at: export.url) }
     guard library == doc?.id, doc?.items.contains(item) == true, doc?.isArchived(item) == false else {
@@ -1161,6 +1178,12 @@ extension ProductionDesk {
     }
     let name = export.sha256 + ".zip"
     let target = file(name)
+    if FileManager.default.fileExists(atPath: target.path),
+       try Source.identify(Review.regularFile(target), name: name).sha256 != export.sha256 {
+      // Preserve the damaged file for diagnosis. Only verified bytes can replace it.
+      let damaged = file("damaged-" + UUID().uuidString + ".zip")
+      try FileManager.default.moveItem(at: target, to: damaged)
+    }
     if !FileManager.default.fileExists(atPath: target.path) {
       try FileManager.default.copyItem(at: export.url, to: target)
     }

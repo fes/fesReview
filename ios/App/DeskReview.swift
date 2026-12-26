@@ -5,6 +5,17 @@ import UniformTypeIdentifiers
 import SceneKit
 import SwiftUI
 
+private final class VoiceCompletion: NSObject, AVAudioRecorderDelegate {
+  let complete: @MainActor @Sendable (Bool) -> Void
+  init(_ complete: @escaping @MainActor @Sendable (Bool) -> Void) { self.complete = complete }
+  func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+    Task { @MainActor [complete] in complete(flag) }
+  }
+  func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+    Task { @MainActor [complete] in complete(false) }
+  }
+}
+
 enum VoiceReplacement {
   static func mayStart(_ request: UUID, current: UUID, composing: Bool, phase: ScenePhase) -> Bool {
     request == current && composing && phase == .active
@@ -105,6 +116,8 @@ struct DeskReview: View {
   @State private var askingMic = false
   @State private var micRequest = UUID()
   @State private var voice: AVAudioRecorder?
+  @State private var completion: VoiceCompletion?
+  @State private var stopping = false
   @State private var clip: URL?
   @State private var playback: AVAudioPlayer?
   @StateObject private var stage = DeskStage()
@@ -553,8 +566,10 @@ struct DeskReview: View {
       } message: {
         Text(error ?? "")
       }
-      .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
-        if voice != nil { cancelRetake() }
+      .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+        .receive(on: RunLoop.main)) { notice in
+        if let type = notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+           type == AVAudioSession.InterruptionType.began.rawValue, voice != nil { cancelRetake() }
       }
       .activityClock(desk.doc, time: $activityTime)
       .onDisappear {
@@ -977,7 +992,7 @@ struct DeskReview: View {
             Button(
               voice != nil ? "Stop recording" : (clip == nil ? "Record voice" : "Record again"),
               systemImage: voice == nil ? "mic" : "stop.fill"
-            ) { record() }.disabled(askingMic)
+            ) { record() }.disabled(askingMic || stopping)
             if clip != nil, voice == nil { Text("Recording attached").font(.caption) }
             if voice != nil { Button("Cancel recording") { cancelRetake() } }
             if let attachment {
@@ -1002,15 +1017,9 @@ struct DeskReview: View {
   }
   func record() {
     if let voice {
-      let active = voice.isRecording
+      guard voice.isRecording else { cancelRetake(); return }
+      stopping = true
       voice.stop()
-      self.voice = nil
-      do {
-        try VoiceReplacement.finish(voice.url, active: active, clip: &clip)
-      } catch {
-        self.error = error.localizedDescription
-      }
-      try? AVAudioSession.sharedInstance().setCategory(.playback)
       return
     }
     guard !askingMic else { return }
@@ -1040,7 +1049,19 @@ struct DeskReview: View {
           settings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1,
           ])
+        let listener = VoiceCompletion { success in
+          guard micRequest == request, voice?.url == url else { return }
+          let finished = success && stopping && compose && phase == .active
+          voice = nil
+          completion = nil
+          stopping = false
+          try? AVAudioSession.sharedInstance().setCategory(.playback)
+          do { try VoiceReplacement.finish(url, active: finished, clip: &clip) }
+          catch { self.error = error.localizedDescription }
+        }
+        rec.delegate = listener
         guard rec.record() else { throw ReviewError("Unable to record.") }
+        completion = listener
         voice = rec
       } catch {
         try? FileManager.default.removeItem(at: url)
@@ -1052,6 +1073,8 @@ struct DeskReview: View {
   func cancelRetake() {
     micRequest = UUID()
     askingMic = false
+    completion = nil
+    stopping = false
     guard let pending = voice else { return }
     pending.stop()
     voice = nil
@@ -1144,7 +1167,8 @@ struct DeskReview: View {
           else { throw ReviewError("This item requires an OTIO project ZIP.") }
           return try await EditTimeline.read(file, in: folder)
         }.value
-        guard library == desk.doc?.id else { throw ReviewError("Reopen this library.") }
+        guard library == desk.doc?.id, desk.doc?.items.contains(selection) == true,
+              desk.doc?.isArchived(selection) == false else { throw ReviewError("Reopen this edition.") }
         projectLibrary = library
         player = TimelinePlayer(project)
         opening = false
@@ -1178,19 +1202,25 @@ extension ProductionDesk {
     }
     let name = export.sha256 + ".zip"
     let target = file(name)
-    if FileManager.default.fileExists(atPath: target.path),
-       try Source.identify(Review.regularFile(target), name: name).sha256 != export.sha256 {
-      // Preserve the damaged file for diagnosis. Only verified bytes can replace it.
-      let damaged = file("damaged-" + UUID().uuidString + ".zip")
-      try FileManager.default.moveItem(at: target, to: damaged)
-    }
-    if !FileManager.default.fileExists(atPath: target.path) {
-      try FileManager.default.copyItem(at: export.url, to: target)
-    }
-    guard try Source.identify(Review.regularFile(target), name: name).sha256 == export.sha256 else {
-      throw ReviewError("Feedback package changed. Check the saved copy.")
+    let damaged = file("damaged-" + UUID().uuidString + ".zip")
+    try await Task.detached {
+      try ProductionDesk.storeFeedback(export.url, hash: export.sha256, at: target, damaged: damaged)
+    }.value
+    guard library == doc?.id, doc?.items.contains(item) == true, doc?.isArchived(item) == false else {
+      throw ReviewError("Reopen this edition. Saved feedback stays on this device.")
     }
     try add(item, action: "snapshot", text: "Project feedback", anchor: ["project": project.id], attachments: [name])
+  }
+
+  nonisolated static func storeFeedback(_ source: URL, hash: String, at target: URL, damaged: URL) throws {
+    if FileManager.default.fileExists(atPath: target.path) {
+      if try Source.identify(Review.regularFile(target), name: target.lastPathComponent).sha256 == hash { return }
+      try FileManager.default.moveItem(at: target, to: damaged)
+    }
+    try FileManager.default.copyItem(at: source, to: target)
+    guard try Source.identify(Review.regularFile(target), name: target.lastPathComponent).sha256 == hash else {
+      throw ReviewError("Feedback package changed. Check the saved copy.")
+    }
   }
 }
 

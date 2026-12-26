@@ -2007,7 +2007,7 @@ extension ProductionDesk {
        let raw = try? DeskStore.bytes(file("event-\(event.id).json")),
        DeskStore.hash(raw) == result.sha256, doc?.acknowledgments?[event.id] == result.sha256 {
       switch result.state {
-      case .applied: return "Applied to this revision · further checks may remain"
+      case .applied: return "Applied to this revision · reported by the library"
       case .held: return "On hold · production must reconcile"
       case .rejected: return "Not applied · check the return with production"
       case .superseded: return "Earlier revision · check My Work"

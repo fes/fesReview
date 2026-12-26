@@ -222,6 +222,14 @@
       guard (try? await target.queueFeedback(saved, for: row, library: "other")) == nil, target.notes.isEmpty else {
         throw ReviewError("Feedback leaked across libraries.")
       }
+      let targetZip = local.appendingPathComponent("test.zip")
+      let damaged = local.appendingPathComponent("damaged.zip")
+      let original = notes.appendingPathComponent("review.json")
+      let sourceBytes = try Data(contentsOf: original)
+      try Data([1]).write(to: targetZip)
+      try ProductionDesk.storeFeedback(original, hash: DeskStore.hash(sourceBytes), at: targetZip, damaged: damaged)
+      guard try Data(contentsOf: targetZip) == sourceBytes, try Data(contentsOf: damaged) == Data([1])
+      else { throw ReviewError("Failed ZIP repair.") }
       var casting = saved
       casting.casting = CastingRound(role: "Reader", characters: [], characterShotID: nil, voices: 0,
                                     looks: nil, cues: [], poses: [], starts: [], duration: 2)
@@ -460,7 +468,9 @@
               doc = try DeskStore.manifest(JSONEncoder().encode(applied))
               guard !transferStatus(event).hasPrefix("Applied") else { throw ReviewError("False application.") }
             }
-            guard !transferStatus(event).hasPrefix("Applied") else { throw ReviewError("Stale application.") }
+            applied.applications = nil
+            doc = try DeskStore.manifest(JSONEncoder().encode(applied))
+            guard transferStatus(event).hasPrefix("Received") else { throw ReviewError("Stale application.") }
             doc = previousDoc
             let wrong = DeskStore.Receipt(event: event.id, sha256: String(repeating: "0", count: 64))
             try JSONEncoder().encode(wrong).write(to: receiptURL, options: .atomic)

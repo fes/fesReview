@@ -1642,6 +1642,13 @@ private struct DeskAudioRoom: View {
   @State private var undoGroup = [Int]()
   @State private var reviewGroup: TakeSequence.Group?
 
+  init(desk: ProductionDesk, item: DeskItem, offer: AudioDeskOffer, directory: URL) {
+    self.desk = desk
+    self.item = item
+    self.offer = offer
+    self.directory = directory
+  }
+
   private var draft: URL { directory.appendingPathComponent("choices-" + offer.token + ".json") }
   private var savedTakes: URL {
     let scope = DeskStore.hash(Data((item.id + "/" + String(item.revision)).utf8))

@@ -184,6 +184,54 @@ struct AudioDeskOffer: Codable {
   }
 }
 
+// One protected draft per library, episode, revision, assignment and audio digest.
+struct ListenDraft: Codable, Equatable {
+  let binding: String
+  var answers: [String:String] = [:]
+  var page = 0
+  var complete = false
+  var position = 0.0
+
+  static func key(_ item: DeskItem, _ offer: AudioDeskOffer) -> String {
+    let parts = [item.id, String(item.revision), offer.token, offer.sha256,
+                 String(offer.frames), String(offer.fps)] +
+      offer.questions.keys.sorted().flatMap { [$0, offer.questions[$0] ?? ""] }
+    return DeskStore.hash(Data(parts.map { "\($0.utf8.count):\($0)" }.joined().utf8))
+  }
+  static func file(_ root: URL, _ key: String) -> URL {
+    root.appendingPathComponent("listen-" + key + ".json")
+  }
+  static func load(_ root: URL, _ key: String) throws -> Self {
+    let url = file(root, key)
+    guard FileManager.default.fileExists(atPath: url.path) else { return Self(binding: key) }
+    let candidate = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    guard candidate.binding == key, candidate.position >= 0, candidate.page >= 0 else {
+      throw ReviewError("The saved listen belongs to a different assignment.")
+    }
+    return candidate
+  }
+  func persist(_ root: URL) throws {
+    try JSONEncoder().encode(self).write(to: Self.file(root, binding), options: [.atomic, .completeFileProtection])
+  }
+  func payload(_ item: DeskItem, _ offer: AudioDeskOffer) throws -> [String:String] {
+    let required = ["retelling", "heard", "score"] + Array(offer.questions.keys)
+    guard offer.listen, binding == Self.key(item, offer), complete,
+      required.allSatisfy({ answers[$0]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }),
+      ["3","2","1","0","?"].contains(answers["score"] ?? "") else {
+      throw ReviewError("Finish playback and answer each question for this edition.")
+    }
+    var result = answers.filter { required.contains($0.key) }
+    if let fix = answers["correction"], !fix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      result["correction"] = fix
+    }
+    if let time = answers["frame"], let n = Int(time), (0..<offer.frames).contains(n) {
+      result["frame"] = time
+    }
+    result["$playback"] = offer.sha256
+    return result
+  }
+}
+
 struct RightsChecklist: Codable {
   struct Detail: Codable {
     let title, origin, preview, basis, need, credit, lane: String
@@ -271,12 +319,15 @@ struct RightsChecklist: Codable {
   }
   func allowsBatch(_ decisions: [Decision]) -> Bool {
     guard !decisions.isEmpty, decisions.count <= max(1, sources.count) else { return false }
-    for (offset, decision) in decisions.enumerated() {
+    var covered = Set<String>()
+    for decision in decisions {
       let text = decision.note.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard accepts(decision.target), (1...1000).contains(text.count),
+      let scope = targets(decision.target)
+      guard accepts(decision.target), (1...1000).contains(text.unicodeScalars.count),
         allows(decision.operation, target: decision.target, note: text),
-        !decisions.prefix(offset).contains(where: { overlaps($0.target, decision.target) })
+        covered.isDisjoint(with: scope), decision.operation != "refresh" || decisions.count == 1
       else { return false }
+      covered.formUnion(scope)
     }
     return true
   }
@@ -374,6 +425,7 @@ struct DeskStep: Codable {
     if let assignment {
       if let offer = assignment.mobile {
         if offer.outcome == "blocked" { return "Production needs to check the return" }
+        if offer.listen && offer.outcome == "held" { return "First listen received · editor review needed" }
         if offer.outcome != nil { return "Review received by production" }
         if let plan = assignment.generation {
           switch plan.state {
@@ -395,7 +447,7 @@ struct DeskStep: Codable {
           default: break
           }
         }
-        if offer.listen { return "Start a private first listen" }
+        if offer.listen { return "Private first listen" }
         return offer.required.isEmpty ? "Request recordings" : "Audition and choose takes"
       }
       if kind == .listen {
@@ -1322,7 +1374,7 @@ final class ProductionDesk: ObservableObject {
 
   func add(
     _ row: DeskItem, action: String, text: String, anchor: [String: String], parent: String? = nil,
-    attachments: [String] = [], autoSync: Bool = true
+    attachments: [String] = []
   ) throws {
     guard let doc, doc.items.contains(row),
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1344,13 +1396,10 @@ final class ProductionDesk: ObservableObject {
     try DeskStore.immutable(data, file("event-\(e.id).json"))
     notes.insert(e, at: 0)
     unchangedChecks = 0
-    if autoSync { scheduleFeedbackSync(library: e.library) }
-  }
-  private func scheduleFeedbackSync(library: String) {
     Task {
       // A foreground refresh may already be awaiting Files when the editor saves.
       for _ in 0..<60 where busy { try? await Task.sleep(for: .milliseconds(250)) }
-      if self.doc?.id == library { await sync(quiet: true) }
+      if self.doc?.id == e.library { await sync(quiet: true) }
     }
   }
   func save(_ data: Data, ext: String) throws -> String {
@@ -1586,35 +1635,38 @@ extension ProductionDesk {
       self.error = error.localizedDescription
     }
   }
-  func sentRights(_ row: DeskItem, _ token: String) -> Bool {
-    notes.contains { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision
-      && $0.author == Self.author && $0.action == "note" && $0.anchor["rightsV1"] == token }
+  func pendingRights(_ row: DeskItem, _ token: String) -> Set<String> {
+    var result = Set<String>()
+    for event in notes where event.library == doc?.id && event.item == row.id &&
+      event.revision == row.revision && event.author == Self.author && event.action == "note" {
+      if event.anchor["rightsV1"] == token { result.insert(event.anchor["target"] ?? "all") }
+      if event.anchor["rightsV2"] == token, let json = event.anchor["decisions"],
+         let batch = try? JSONDecoder().decode([RightsChecklist.Decision].self, from: Data(json.utf8)) {
+        result.formUnion(batch.map(\.target))
+      }
+    }
+    return result
   }
+  func sentRights(_ row: DeskItem, _ token: String) -> Bool { !pendingRights(row, token).isEmpty }
   func resolveRights(_ row: DeskItem, _ token: String, target: String, operation: String, note: String) throws {
     try resolveRightsBatch(row, token, decisions: [.init(target: target, operation: operation, note: note)])
   }
   func resolveRightsBatch(_ row: DeskItem, _ token: String, decisions: [RightsChecklist.Decision]) throws {
-    guard let library = doc?.id, paired, doc?.requests[row.id]?.state == .waiting,
+    guard paired, doc?.requests[row.id]?.state == .waiting,
       doc?.items.contains(row) == true,
       let plan = doc?.steps?[row.id]?.assignment?.generation, plan.state == "requested",
       let report = plan.rights, report.token == token, report.valid, !sentRights(row, token),
       report.allowsBatch(decisions)
     else { throw ReviewError("Check your choices and sync for the current rights report.") }
-    // Write all independent events synchronously, then send once. Sending between
-    // choices can advance the Mac report token and make later events stale.
-    var saved = 0
-    defer { if saved > 0 { scheduleFeedbackSync(library: library) } }
-    do {
-      for decision in decisions {
-        try add(row, action: "note", text: decision.note.trimmingCharacters(in: .whitespacesAndNewlines),
-          anchor: ["rightsV1":token, "operation":decision.operation, "target":decision.target], autoSync: false)
-        saved += 1
-      }
-    } catch {
-      if saved > 0 {
-        throw ReviewError("Saved \(saved) of \(decisions.count) choices. Sync before reviewing unsent choices.")
-      }
-      throw error
+    // One immutable event prevents an interrupted save or sync from splitting the batch.
+    if decisions.count == 1, let only = decisions.first {
+      try add(row, action: "note", text: only.note,
+              anchor: ["rightsV1":token, "operation":only.operation, "target":only.target])
+    } else {
+      let data = try JSONEncoder().encode(decisions)
+      guard data.count <= 4_000_000 else { throw ReviewError("Shorten the source notes.") }
+      try add(row, action: "note", text: "Submitted \(decisions.count) source decisions",
+              anchor: ["rightsV2":token, "decisions":String(decoding: data, as: UTF8.self)])
     }
   }
   func sentEstimate(_ row: DeskItem, _ quote: RecordingEstimate) -> Bool {
@@ -1635,15 +1687,24 @@ extension ProductionDesk {
       "estimate":String(quote.credits), "limit":String(limit ?? 0)])
   }
 
-  func audioSubmitted(_ row: DeskItem, token: String) -> Bool {
-    notes.contains { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision
-      && $0.action == "note" && $0.anchor["audioV1"] == token }
+  func audioStatus(_ row: DeskItem, token: String) -> String? {
+    guard let event = notes.first(where: { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision
+      && $0.action == "note" && $0.anchor["audioV1"] == token }) else { return nil }
+    return FileManager.default.fileExists(atPath: file("receipt-\(event.id).json").path)
+      ? "Receipt received · awaiting production processing"
+      : "Submitted on this device · awaiting receipt"
   }
+  func audioSubmitted(_ row: DeskItem, token: String) -> Bool { audioStatus(row, token: token) != nil }
   func returnAudio(_ row: DeskItem, offer: AudioDeskOffer, fields: [String: String]) throws {
     guard paired, doc?.requests[row.id]?.state == .waiting,
       let current = doc?.steps?[row.id]?.assignment?.mobile, current.token == offer.token,
-      current.outcome == nil, !audioSubmitted(row, token: offer.token)
+      current.outcome == nil, ListenDraft.key(row, current) == ListenDraft.key(row, offer),
+      !audioSubmitted(row, token: offer.token)
     else { throw ReviewError("This assignment changed or was submitted. Sync to see its status.") }
+    if offer.listen {
+      let saved = try ListenDraft.load(root, ListenDraft.key(row, offer))
+      guard try saved.payload(row, current) == fields else { throw ReviewError("Reopen the saved first listen.") }
+    }
     let data = try JSONEncoder().encode(fields)
     guard data.count < 64_000 else { throw ReviewError("Please shorten the feedback.") }
     try add(row, action: "note", text: offer.listen ? "First listen submitted" : "Recording choices submitted",

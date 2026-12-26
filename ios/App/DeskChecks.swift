@@ -69,6 +69,31 @@
   }
 
   extension ProductionDesk {
+    private func checkListenSave(_ item: DeskItem, _ offer: AudioDeskOffer, _ changed: AudioDeskOffer) throws {
+      let binding = ListenDraft.key(item, offer)
+      var draft = ListenDraft(binding: binding)
+      draft.answers = ["retelling":"A turn", "heard":"At the bell", "score":"2"]
+      draft.position = 0.5
+      draft.page = 2
+      try draft.persist(root)
+      guard try ListenDraft.load(root, binding) == draft,
+        (try? draft.payload(item, offer)) == nil else { throw ReviewError("Incomplete listen sent.") }
+      draft.complete = true
+      guard (try? draft.payload(item, offer)) == nil else { throw ReviewError("Missing question bypassed.") }
+      draft.answers["clue"] = "The sound"
+      try draft.persist(root)
+      let restored = try ListenDraft.load(root, binding)
+      let fields = try restored.payload(item, offer)
+      guard restored == draft, fields["$playback"] == offer.sha256, fields["clue"] == "The sound",
+        fields["reviewer"] == nil, fields["confirmed"] == nil, fields["frame"] == nil,
+        (try? restored.payload(item, changed)) == nil,
+        try ListenDraft.load(root, ListenDraft.key(item, changed)).answers.isEmpty
+      else { throw ReviewError("First listen changed identity or cut.") }
+      try returnAudio(item, offer: offer, fields: fields)
+      guard audioStatus(item, token: offer.token)?.contains("awaiting receipt") == true
+      else { throw ReviewError("First listen was not queued.") }
+    }
+
     private func checkSequence() throws {
       let lines = (1...7).map { n in
         AudioDeskOffer.Line(number: n, role: "Reader", text: "Cue", take: n == 4 ? nil : "demo", flags: n == 2 ? 1 : 0)
@@ -518,7 +543,7 @@
               (try? ReviewAudioFiles.check(media, sha: priority)) == nil,
               (try? returnAudio(row, offer: listening, fields: [:])) == nil
             else { throw ReviewError("Incorrect audio scope.") }
-            try returnAudio(reference, offer: listening, fields: ["reviewer": "Synthetic"])
+            try checkListenSave(reference, listening, extra)
             guard audioSubmitted(reference, token: check),
               (try? returnAudio(reference, offer: listening, fields: [:])) == nil else {
               throw ReviewError("Repeated listening response.")
@@ -558,6 +583,23 @@
             enabled.mobile = AudioDeskOffer(token: priority, sha256: "",
               lines: [.init(number: 1, role: "Reader", text: "Example", take: nil, flags: 0)],
               questions: [:], frames: 0, fps: 0)
+            enabled.generation = RecordingEstimate(token: priority, state: "requested", credits: 10, reserved: 8,
+              limit: 0, numbers: [1], preserved: [], rights: report)
+            updated.steps = [reference.id: DeskStep(kind: .recordings, key: check, claims: nil,
+              checked: 1000, ok: true, assignment: enabled)]
+            try JSONEncoder().encode(updated).write(to: index)
+            await sync()
+            let countBeforeRights = notes.count
+            guard (try? resolveRightsBatch(reference, priority, decisions: [creditChoice])) == nil,
+              (try? resolveRightsBatch(reference, check, decisions: [creditChoice, visualChoice])) == nil
+            else { throw ReviewError("Accepted stale or overlapping sources.") }
+            try resolveRightsBatch(reference, check, decisions: [creditChoice, evidenceChoice])
+            guard notes.count == countBeforeRights + 1, notes.first?.anchor["rightsV2"] == check,
+              pendingRights(reference, check) == ["S002","S003"],
+              (try? resolveRightsBatch(reference, check, decisions: [creditChoice])) == nil
+            else { throw ReviewError("Split or repeated source instructions.") }
+            await Task.yield()
+            for _ in 0..<80 where busy { try await Task.sleep(for: .milliseconds(90)) }
             enabled.generation = quote
             updated.steps = [reference.id: DeskStep(kind: .recordings, key: check, claims: nil,
               checked: 1000, ok: true, assignment: enabled)]
@@ -627,7 +669,7 @@
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
-            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 6),
+            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 7),
             d.assigned(notes, author: Self.author).isEmpty
           else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }
         } else if step == "index" {

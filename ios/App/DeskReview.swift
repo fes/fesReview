@@ -106,15 +106,20 @@ struct DeskReview: View {
     }
     if let offer = job.mobile {
       if let outcome = offer.outcome {
-        Text(outcome == "blocked" ? "Production must check this return before you retry." : "Production received your feedback.")
-      } else if desk.audioSubmitted(item, token: offer.token) {
-        Label("Saved · Sync to check production", systemImage: "checkmark.circle")
+        if outcome == "blocked" { Text("Production must check this return. Don’t resubmit.") }
+        else if offer.listen && outcome == "held" {
+          Text("Processed · An editor must check the feedback and listener independence. No repeat listen requested.")
+        } else { Text("Processed by production.") }
+      } else if let status = desk.audioStatus(item, token: offer.token) {
+        Label(status, systemImage: "checkmark.circle")
       } else if desk.paired {
         if let plan = job.generation {
           GenerationPanel(desk: desk, item: item, plan: plan, audio: offer)
         }
         if !offer.required.isEmpty || job.generation == nil {
-          Button(offer.listen ? "Set up first listen" : offer.required.isEmpty ? "Request readings" : "Review takes",
+          let saved = offer.listen && FileManager.default.fileExists(atPath:
+            ListenDraft.file(desk.root, ListenDraft.key(item, offer)).path)
+          Button(offer.listen ? (saved ? "Resume saved first listen" : "Start first listen") : offer.required.isEmpty ? "Request readings" : "Review takes",
                systemImage: offer.listen ? "headphones" : "waveform") { audioRoom = offer }
             .buttonStyle(.borderedProminent)
         }
@@ -975,6 +980,13 @@ private struct RightsPanel: View {
     let decision: RightsChecklist.Decision
   }
   @State private var drafts: [String: Draft] = [:]
+  @State private var marked = Set<String>()
+  @State private var choosing = false
+  @State private var unreadable = false
+  private var waiting: Set<String> { desk.pendingRights(item, report.token) }
+  private func covers(_ key: String, _ source: RightsChecklist.Source) -> Bool {
+    key == "all" || key == source.id || key == source.kind
+  }
 
   init(desk: ProductionDesk, item: DeskItem, report: RightsChecklist) {
     self.desk = desk
@@ -988,9 +1000,10 @@ private struct RightsPanel: View {
   private func loadDrafts() {
     guard FileManager.default.fileExists(atPath: draftFile.path) else { return }
     do { drafts = try JSONDecoder().decode([String: Draft].self, from: Data(contentsOf: draftFile)) }
-    catch { issue = "Could not read saved source choices. No choices have been sent." }
+    catch { unreadable = true; issue = "Could not read saved source choices. No choices have been sent." }
   }
   private func persist(_ next: [String: Draft]) throws {
+    guard !unreadable else { throw ReviewError("Saved drafts are unavailable.") }
     if next.isEmpty {
       if FileManager.default.fileExists(atPath: draftFile.path) { try FileManager.default.removeItem(at: draftFile) }
     } else {
@@ -1007,24 +1020,23 @@ private struct RightsPanel: View {
   private var pending: Bool { desk.sentRights(item, report.token) }
   private var staleDrafts: Bool { drafts.values.contains { $0.token != report.token } }
   private func stage(_ target: String, _ operation: String, _ note: String) {
-    let decision = RightsChecklist.Decision(target: target, operation: operation, note: note)
-    guard report.allowsBatch([decision]) else {
-      issue = "This choice is no longer available. Review the current source."
-      selected = nil
-      return
-    }
-    // An independent source can be reviewed while another instruction is pending.
-    // Stale drafts must be explicitly reviewed against the new report before sending.
-    guard !drafts.values.contains(where: { $0.decision.target != target &&
-      report.overlaps($0.decision.target, target) }) else {
-      issue = "This choice overlaps another draft. Remove the overlapping draft first."
-      selected = nil
-      return
-    }
+    let ids = target == "selection" ? marked.sorted() : [target]
     var next = drafts
-    next[target] = Draft(token: report.token, decision: decision)
+    for id in ids {
+      let decision = RightsChecklist.Decision(target: id, operation: operation, note: note)
+      guard report.allowsBatch([decision]), !waiting.contains(where: { report.overlaps($0, id) }),
+        !next.values.contains(where: { $0.decision.target != id && report.overlaps($0.decision.target, id) })
+      else {
+        issue = "This choice overlaps a pending decision or another draft. Review that source first."
+        selected = nil
+        return
+      }
+      next[id] = Draft(token: report.token, decision: decision)
+    }
     do {
       try persist(next)
+      marked.removeAll()
+      choosing = false
       selected = nil
       issue = nil
     } catch {
@@ -1051,19 +1063,26 @@ private struct RightsPanel: View {
   }
   @ViewBuilder private func list(_ rows: [RightsChecklist.Source]) -> some View {
     ForEach(rows) { source in
-      Button { selected = source } label: {
+      Button {
+        if choosing {
+          if !marked.insert(source.id).inserted { marked.remove(source.id) }
+        } else { selected = source }
+      } label: {
         HStack {
           VStack(alignment: .leading, spacing: 4) {
             Text(source.name).font(.subheadline.bold())
             Text(source.detail?.outcome ?? source.detail?.need ?? source.explanation)
               .font(.footnote).foregroundStyle(.secondary)
-            if let draft = drafts[source.id] {
+            if waiting.contains(where: { covers($0, source) }) {
+              Label("Submitted · awaiting updated report", systemImage: "clock").font(.caption)
+            }
+            if let draft = drafts.values.first(where: { covers($0.decision.target, source) }) {
               Text(draft.token == report.token ? "Decision drafted" : "Draft needs review against the updated report")
                 .font(.caption).foregroundStyle(.tint)
             }
           }
           Spacer()
-          Image(systemName: "chevron.right").font(.caption)
+          Image(systemName: choosing ? (marked.contains(source.id) ? "checkmark.circle.fill" : "circle") : "chevron.right").font(.caption)
         }.padding(.vertical, 6).contentShape(Rectangle())
       }.buttonStyle(.plain)
       Divider()
@@ -1072,6 +1091,18 @@ private struct RightsPanel: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       if report.state == "blocked" {
+        Text("Save choices for individual sources, then submit them together.").font(.footnote)
+        HStack {
+          Button(choosing ? "Cancel selection" : "Select sources") {
+            choosing.toggle()
+            marked.removeAll()
+          }
+          if choosing {
+            Button("Apply to \(marked.count)") {
+              selected = .init(id: "selection", kind: "\(marked.count) selected sources", reason: "group", shots: [])
+            }.disabled(marked.isEmpty)
+          }
+        }.buttonStyle(.bordered)
         if report.last == "refresh" {
           Label("Mac checked the register again. Remaining uses still need clearance.", systemImage: "checkmark.circle")
             .font(.footnote)
@@ -1128,7 +1159,7 @@ private struct RightsPanel: View {
         if staleDrafts {
           Text("The report changed. Reopen each affected source and save the choice again, or remove the draft.").font(.footnote)
         }
-        Button(drafts.count == 1 ? "Send decision" : "Send \(drafts.count) decisions") { sendDrafts() }
+        Button("Submit all (\(drafts.count))") { sendDrafts() }
           .buttonStyle(.borderedProminent)
           .disabled(pending || staleDrafts || !report.allowsBatch(drafts.values.map(\.decision)))
       }
@@ -1140,9 +1171,9 @@ private struct RightsPanel: View {
       if let issue { Text(issue).foregroundStyle(.orange) }
     }
     .onAppear { loadDrafts() }
-    .onChange(of: report.token) { _, _ in selected = nil }
+    .onChange(of: report.token) { _, _ in selected = nil; marked.removeAll(); choosing = false }
     .sheet(item: $selected) { source in
-      SourceDecision(source: source, pending: pending, sync: { _ = Task { await desk.sync() } }) { op, text in
+      SourceDecision(source: source, pending: pending, prior: drafts[source.id]?.token == report.token ? drafts[source.id]?.decision : nil, sync: { _ = Task { await desk.sync() } }) { op, text in
         stage(source.id, op, text)
       }
     }
@@ -1153,6 +1184,7 @@ private struct SourceDecision: View {
   let source: RightsChecklist.Source
   let pending: Bool
   let sync: () -> Void
+  let prior: RightsChecklist.Decision?
   let submit: (String, String) -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var action = "verify"
@@ -1160,9 +1192,10 @@ private struct SourceDecision: View {
   @State private var credit = ""
   @State private var confirm = false
 
-  init(source: RightsChecklist.Source, pending: Bool, sync: @escaping () -> Void, submit: @escaping (String, String) -> Void) {
+  init(source: RightsChecklist.Source, pending: Bool, prior: RightsChecklist.Decision?, sync: @escaping () -> Void, submit: @escaping (String, String) -> Void) {
     self.source = source
     self.pending = pending
+    self.prior = prior
     self.sync = sync
     self.submit = submit
   }
@@ -1228,7 +1261,7 @@ private struct SourceDecision: View {
         Section("What should happen?") {
             Picker("Next step", selection: $action) {
               if detail != nil { Text("Verify automatically").tag("verify") }
-              Text("Find a cleared replacement").tag("replace")
+              Text("Use another source").tag("replace")
               if detail != nil {
                 Text("Use with attribution (corner credit)").tag("credit")
                 Text("Confirm ownership").tag("own")
@@ -1238,7 +1271,7 @@ private struct SourceDecision: View {
                 if detail?.credits != nil { Text("Review replacement estimate").tag("authorize") }
               }
               Text("Provide evidence").tag("evidence")
-            }.pickerStyle(.inline).labelsHidden().onChange(of: action) { _, _ in note = "" }
+            }.pickerStyle(.inline).labelsHidden()
             Text(instructions).font(.footnote)
             if action == "credit" {
               TextField("Short credit", text: $credit)
@@ -1254,17 +1287,25 @@ private struct SourceDecision: View {
               TextField(action == "evidence" ? "Document or catalog reference" : "Optional directions",
                         text: $note, axis: .vertical).lineLimit(1...4)
             }
-            Button("Draft: " + button) {
+            Button(action == "authorize" ? "Save budget authorization" : "Save choice") {
               if ["own","permit","authorize"].contains(action) { confirm = true }
               else { submit(action, message) }
             }.disabled(message.count > 1000 || (action == "evidence" && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
               || (action == "credit" && !RightsChecklist.Detail.clean(message, limit: 72)))
-            Text("This saves a draft. Send choices together from Source rights; attribution does not itself establish permission.").font(.caption)
+            Text("Submit all sends your saved choices together. Attribution alone does not grant permission.").font(.caption)
         }
       }
       .navigationTitle("Source rights").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
-      .onAppear { credit = detail?.credit ?? ""; if detail == nil { action = "replace" } }
+      .onAppear {
+        credit = detail?.credit ?? ""
+        action = prior?.operation ?? (detail == nil ? "replace" : "verify")
+        if let prior {
+          if action == "credit" { credit = prior.note }
+          else if action == "authorize" && detail?.credits == nil { action = "verify" }
+          else if prior.note.hasPrefix(instructions) { note = String(prior.note.dropFirst(instructions.count)).trimmingCharacters(in: .whitespaces) }
+        }
+      }
       .confirmationDialog(source.name, isPresented: $confirm, titleVisibility: .visible) {
         Button(button) { submit(action, message) }
       } message: { Text(message) }
@@ -1665,7 +1706,7 @@ private final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDeleg
     uninterrupted = false
   }
 
-  func toggle(_ key: String, url: URL, start: Double = 0) {
+  func toggle(_ key: String, url: URL, start: Double = 0, resuming: Bool = false) {
     if active == key && playing { pause(); return }
     do {
       let session = AVAudioSession.sharedInstance()
@@ -1680,7 +1721,7 @@ private final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDeleg
         player = audio
         duration = audio.duration
         active = key
-        uninterrupted = start == 0
+        uninterrupted = start == 0 || resuming
         audio.currentTime = start
       }
       guard let audio = player, audio.play() else { throw ReviewError("Unable to play this recording.") }
@@ -1733,15 +1774,11 @@ private struct DeskAudioRoom: View {
   @State private var ready = false
   @State private var blind = false
   @State private var submitted = false
-  @State private var pin = ""
-  @State private var unlock = ""
-  @State private var fields = [String: String]()
-  @State private var rated = false
-  @State private var attested = false
-  @State private var frame = 0.0
-  @State private var setup = 0.0
-  @State private var correction = ""
-  @State private var decision = "edit"
+  @State private var listen: ListenDraft
+  @State private var draftProblem: String?
+  @State private var saveFailed = false
+  @State private var returning = false
+  @FocusState private var answering: Bool
   @State private var choices = [String: String]()
   @State private var reason = ""
   @State private var confirm = false
@@ -1760,6 +1797,7 @@ private struct DeskAudioRoom: View {
     self.item = item
     self.offer = offer
     self.directory = directory
+    _listen = State(initialValue: ListenDraft(binding: ListenDraft.key(item, offer)))
   }
 
   private var draft: URL { directory.appendingPathComponent("choices-" + offer.token + ".json") }
@@ -1771,20 +1809,7 @@ private struct DeskAudioRoom: View {
     DeskStore.hash(Data([String(line.number),line.role,line.text,line.take ?? ""].joined(separator: "\u{0}").utf8))
   }
   private func file(_ sha: String) -> URL { directory.appendingPathComponent(sha + ".wav") }
-  private var heard: Bool { player.completed.contains(offer.sha256) }
-  private var needsFix: Bool { ["0","1","2"].contains(fields["score"] ?? "") }
   private func nonempty(_ text: String?) -> Bool { !(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-  private var answered: Bool {
-    (["reviewer","retelling","heard","evidence","score"] + Array(offer.questions.keys))
-      .allSatisfy { nonempty(fields[$0]) } && attested && heard
-  }
-  private func field(_ key: String, _ prompt: String) -> some View {
-    VStack(alignment: .leading) {
-      Text(prompt).font(.subheadline.bold())
-      TextField("Your answer", text: Binding(get: { fields[key] ?? "" }, set: { fields[key] = $0 }),
-                axis: .vertical).textFieldStyle(.roundedBorder)
-    }
-  }
   private func clock(_ secs: Double) -> String { String(format: "%d:%02d", Int(secs)/60, Int(secs)%60) }
 
   var body: some View {
@@ -1819,29 +1844,37 @@ private struct DeskAudioRoom: View {
           }
         } else if !offer.listen {
           recordingList
+        } else if let draftProblem {
+          Text(draftProblem)
+        } else if submitted || desk.audioSubmitted(item, token: offer.token) {
+          Section {
+            Label(desk.audioStatus(item, token: offer.token) ?? "Submitted on this device", systemImage: "checkmark.circle")
+            Text("Please return the device to its owner.")
+          }
         } else if !blind {
-          Section("Hand this device to a fresh listener") {
-            Text("Choose someone who hasn’t heard or been briefed on this episode. Enter a temporary return PIN, then give them the device after the clean player opens.")
-            SecureField("Return PIN · at least 4 digits", text: $pin).keyboardType(.numberPad)
-            Button("Open private player") { blind = true }
-              .disabled(pin.count < 4 || !pin.allSatisfy(\.isNumber))
+          Section {
+            Text("Give the device to someone new to this episode. Only the player and questions will appear.")
+            if returning { Label("Draft saved on this device", systemImage: "bookmark") }
+            Button(returning ? "Resume with the same listener" : "Open private player") { blind = true }
           }
-        } else {
-          if submitted {
-            Section { Label("Saved. Please return the device.", systemImage: "checkmark.circle") }
-          } else { firstListen }
-          Section("Return to owner") {
-            SecureField("Owner PIN", text: $unlock).keyboardType(.numberPad)
-            Button(submitted ? "Return to My Work" : "End session without submitting") {
-              if unlock == pin { player.stop(); dismiss() } else { unlock = ""; player.issue = "Check the return PIN." }
-            }
-          }
+        } else { firstListen }
+      }
+      .onChange(of: listen.page) { _, _ in proxy.scrollTo("listen-question", anchor: .top) }
+      .onChange(of: player.position) { _, position in
+        if offer.listen && !listen.complete && position >= listen.position + 3 {
+          listen.position = position
+          saveListen()
         }
       }
       .onChange(of: following) { _, number in
         if let number { proxy.scrollTo(number, anchor: .center) }
       }
-      .onChange(of: player.finished) { _, _ in finishTake() }
+      .onChange(of: player.finished) { _, _ in
+        if offer.listen && player.completed.contains(offer.sha256) {
+          listen.complete = true
+          saveListen()
+        } else { finishTake() }
+      }
       .safeAreaInset(edge: .bottom) {
         if ready && !offer.listen && !playable.isEmpty { playbackBar }
       }
@@ -1849,7 +1882,13 @@ private struct DeskAudioRoom: View {
       .navigationTitle(blind ? "First listen" : offer.listen ? "Private listening" : "Recordings")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        if !blind { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+        ToolbarItem(placement: .cancellationAction) {
+          Button(blind && !submitted ? "Save & close" : "Close") {
+            if blind && !submitted && !saveListen() { player.issue = "Couldn’t save. Keep this screen open and retry."; return }
+            player.stop()
+            dismiss()
+          }
+        }
       }
     }
     .interactiveDismissDisabled()
@@ -1885,7 +1924,12 @@ private struct DeskAudioRoom: View {
     .confirmationDialog("Submit recording choices for this edition?", isPresented: $confirm) {
       Button("Submit choices") { sendChoices() }
     } message: { Text("Selected takes go to production for validation. Replacement requests do not spend credits.") }
-    .onChange(of: phase) { _, phase in if phase != .active { player.pause() } }
+    .onChange(of: phase) { _, phase in
+      if phase != .active {
+        player.pause()
+        if blind && !submitted { saveListen() }
+      }
+    }
     .onChange(of: desk.doc?.steps?[item.id]?.assignment?.mobile?.token) { _, token in
       if token != offer.token && !blind { player.stop(); dismiss() }
     }
@@ -1905,6 +1949,13 @@ private struct DeskAudioRoom: View {
         }
         try ReviewAudioFiles.open(current, library: library, root: dir, selected: input, mode: mode)
       }.value
+      if current.listen {
+        do {
+          listen = try ListenDraft.load(dir, ListenDraft.key(item, current))
+          returning = FileManager.default.fileExists(atPath: ListenDraft.file(dir, listen.binding).path)
+          draftProblem = nil
+        } catch { draftProblem = "Saved answers couldn’t be opened. Unlock the device and reopen this review. Your draft was kept." }
+      }
       if !current.listen, let data = try? Data(contentsOf: draft),
          let stored = try? JSONDecoder().decode([String: String].self, from: data) {
         choices = stored.filter { key, value in current.lines.contains {
@@ -1936,76 +1987,119 @@ private struct DeskAudioRoom: View {
     loading = false
   }
 
+  @discardableResult private func saveListen() -> Bool {
+    guard offer.listen, draftProblem == nil, !submitted else { return false }
+    do {
+      try listen.persist(directory)
+      saveFailed = false
+      return true
+    } catch { saveFailed = true; return false }
+  }
+  private var prompts: [(String, String)] {
+    var pages = [("retelling", "What happened, and what changed by the end?"),
+                 ("heard", "Which moment helped you follow the story or left you confused? What happened there?")]
+    for key in offer.questions.keys.sorted() {
+      if let prompt = offer.questions[key] { pages.append((key, prompt)) }
+    }
+    pages.append(("score", "How easy was it to follow on the first listen?"))
+    pages.append(("correction", "What would you change, if anything?"))
+    return pages
+  }
+  private func answer(_ key: String) -> Binding<String> {
+    Binding(get: { listen.answers[key] ?? "" }, set: { value in
+      listen.answers[key] = value
+      saveListen()
+    })
+  }
+  private func go(_ page: Int) {
+    answering = false
+    player.stop()
+    listen.page = page
+    saveListen()
+  }
+  private func submitListen() {
+    do {
+      guard saveListen() else { throw ReviewError("Couldn’t save the draft. Please retry.") }
+      try desk.returnAudio(item, offer: offer, fields: listen.payload(item, offer))
+      submitted = true
+      player.stop()
+    } catch { player.issue = error.localizedDescription }
+  }
   @ViewBuilder private var firstListen: some View {
-    if !heard {
-      Section("Listen once with sound") {
-        Text("You’ll be asked what happened after the recording ends.")
-        Button(player.playing ? "Pause" : player.active == nil ? "Play" : "Resume",
+    if saveFailed {
+      Text("Couldn’t save this draft. Keep this screen open and try again.").foregroundStyle(.orange)
+      Button("Retry save") { saveListen() }
+    }
+    if !listen.complete {
+      Section {
+        Text("Listen to the whole recording. Questions will appear at the end.")
+        Button(player.playing ? "Pause" : player.active == nil && listen.position == 0 ? "Play" : "Resume",
                systemImage: player.playing ? "pause.fill" : "play.fill") {
-          player.toggle(offer.sha256, url: file(offer.sha256))
+          player.toggle(offer.sha256, url: file(offer.sha256), start: max(0, listen.position - 1), resuming: true)
         }.buttonStyle(.borderedProminent)
-        ProgressView(value: min(player.position, max(1, player.duration)), total: max(1, player.duration))
-        Text(clock(player.position) + " / " + clock(player.duration)).monospacedDigit()
-      }
-    } else if !rated {
-      Section("First impressions") {
-        field("reviewer", "Your name or private reviewer ID")
-        field("retelling", "What happened, why, and what changed by the end?")
-        field("heard", "What helped you follow the story? What was unclear?")
-        ForEach(offer.questions.keys.sorted(), id: \.self) { key in field(key, offer.questions[key]!) }
-        field("evidence", "Where did you lose the thread or understand the ending?")
-        Picker("Easy to follow?", selection: Binding(get: { fields["score"] ?? "" }, set: { fields["score"] = $0 })) {
-          Text("Choose").tag("")
-          Text("Clear the first time").tag("3")
-          Text("One small gap").tag("2")
-          Text("Several gaps").tag("1")
-          Text("Lost the story").tag("0")
-          Text("Unsure").tag("?")
-        }
-        Toggle("I’m a new listener. I heard it all with sound and had no briefing.", isOn: $attested)
-        Button("Save impressions and locate the moment") { rated = true }.disabled(!answered)
+        ProgressView(value: player.active == nil ? listen.position : player.position,
+                     total: max(1, player.duration, Double(offer.frames) / Double(offer.fps)))
+        Text(clock(player.active == nil ? listen.position : player.position) + " / " +
+             clock(max(player.duration, Double(offer.frames) / Double(offer.fps)))).monospacedDigit()
       }
     } else {
-      Section("Locate your observation") {
-        Text("Story moment · " + clock(frame / Double(offer.fps)))
-        Slider(value: $frame, in: 0...Double(offer.frames - 1), step: 1)
-        Button(player.playing ? "Stop replay" : "Replay from here") {
-          if player.playing { player.stop() } else {
-            player.stop()
-            player.toggle(offer.sha256, url: file(offer.sha256), start: frame / Double(offer.fps))
+      let pages = prompts
+      let index = min(listen.page, pages.count)
+      Section {
+        Text(index < pages.count ? "Question \(index + 1) of \(pages.count)" : "Ready to submit")
+          .font(.subheadline).foregroundStyle(.secondary).id("listen-question")
+        if index < pages.count {
+          let (key, title) = pages[index]
+          Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
+          if key == "score" {
+            Picker("Clarity", selection: answer(key)) {
+              Text("Clear the first time").tag("3")
+              Text("One small gap").tag("2")
+              Text("Several gaps").tag("1")
+              Text("Lost the story").tag("0")
+              Text("Unsure").tag("?")
+            }.pickerStyle(.inline).labelsHidden()
+          } else {
+            Text(key == "correction" ? "Optional. Type or use the keyboard microphone." :
+              "Type or use the keyboard microphone to dictate.").font(.footnote).foregroundStyle(.secondary)
+            TextField("Your answer", text: answer(key), axis: .vertical)
+              .lineLimit(3...12).focused($answering).textFieldStyle(.roundedBorder)
+            if key == "correction" { moment }
           }
+        } else {
+          Text("Send your answers to production? You can still go back and change them.")
+          Button("Submit first listen") { submitListen() }.buttonStyle(.borderedProminent)
         }
-        if player.playing {
-          Button("Mark current moment · " + clock(player.position)) {
-            frame = min(Double(offer.frames - 1), floor(player.position * Double(offer.fps)))
+        HStack {
+          Button("Previous") { go(index - 1) }.disabled(index == 0)
+          Spacer()
+          if index < pages.count {
+            Button("Next") { go(index + 1) }
+              .disabled(pages[index].0 != "correction" && !nonempty(listen.answers[pages[index].0]))
           }
-        }
-        if needsFix {
-          Text("Earliest missing clue · " + clock(setup / Double(offer.fps)))
-          Slider(value: $setup, in: 0...max(1, frame), step: 1)
-          Picker("Change", selection: $decision) {
-            Text("Timing or mix").tag("edit")
-            Text("Spoken line").tag("voice")
-          }
-          TextField("What would have helped?", text: $correction, axis: .vertical)
-        }
-        Button("Submit first listen") {
-          var result = fields
-          result["frame"] = String(Int(frame))
-          result["confirmed"] = "complete-first-listen"
-          if needsFix {
-            result["setup"] = String(Int(setup))
-            result["correction"] = correction
-            result["action"] = decision
-          }
-          do {
-            try desk.returnAudio(item, offer: offer, fields: result)
-            player.stop()
-            submitted = true
-          } catch { player.issue = error.localizedDescription }
-        }.buttonStyle(.borderedProminent).disabled(!answered || (needsFix && (!nonempty(correction) || setup > frame)))
+        }.buttonStyle(.bordered)
+        if !saveFailed { Label("Draft saved on this device · not submitted", systemImage: "bookmark").font(.footnote) }
       }
     }
+  }
+  @ViewBuilder private var moment: some View {
+    DisclosureGroup("Mark a moment (optional)") {
+      let frame = Double(listen.answers["frame"] ?? "0") ?? 0
+      Text(clock(frame / Double(offer.fps))).monospacedDigit()
+      Slider(value: Binding(get: { frame }, set: { v in
+        listen.answers["frame"] = String(Int(v))
+        saveListen()
+      }), in: 0...Double(offer.frames - 1), step: 1)
+      Button(player.playing ? "Stop replay" : "Replay from here") {
+        if player.playing { player.stop() } else {
+          player.stop()
+          player.toggle(offer.sha256, url: file(offer.sha256), start: frame / Double(offer.fps))
+        }
+      }
+      if listen.answers["frame"] != nil {
+        Button("Clear marker") { listen.answers.removeValue(forKey: "frame"); saveListen() }
+      }
+    }.buttonStyle(.borderless)
   }
 
   private var group: TakeSequence.Group {

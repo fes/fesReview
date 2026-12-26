@@ -5,6 +5,16 @@ import UniformTypeIdentifiers
 import SceneKit
 import SwiftUI
 
+enum VoiceReplacement {
+  static func commit(_ candidate: URL, replacing original: URL?, active: Bool) throws -> URL {
+    guard active, candidate != original, let audio = try? AVAudioPlayer(contentsOf: candidate),
+          audio.duration.isFinite, audio.duration > 0, audio.prepareToPlay() else {
+      throw ReviewError("Recording interrupted or empty. Your earlier attachment is unchanged.")
+    }
+    return candidate
+  }
+}
+
 struct DeskReview: View {
   @ObservedObject var desk: ProductionDesk
   let item: DeskItem
@@ -48,7 +58,7 @@ struct DeskReview: View {
     }
   }
   private var canSave: Bool {
-    if voice != nil { return false }
+    if voice != nil || askingMic { return false }
     if scoped {
       if item.isEvidence && decision == "pass" && !trimmed.isEmpty { return false }
       return item.decisionMode?.choice(decision, reviewed: reviewed, note: trimmed) != nil
@@ -75,6 +85,8 @@ struct DeskReview: View {
   @State private var draftAnchor: [String: String] = [:]
   @State private var error: String?
   @State private var inspecting: URL?
+  @State private var askingMic = false
+  @State private var micRequest = UUID()
   @State private var voice: AVAudioRecorder?
   @State private var clip: URL?
   @State private var playback: AVAudioPlayer?
@@ -503,7 +515,9 @@ struct DeskReview: View {
         isPresented: Binding(get: { player != nil }, set: { if !$0 { player = nil } })
       ) {
         if let player {
-          ProjectView(p: player, opening: $opening) { returnFeedback(player.project) }
+          ProjectView(p: player, opening: $opening, connected: true) { saved in
+            if let saved { returnFeedback(saved) } else { self.player = nil }
+          }
             .interactiveDismissDisabled()
         }
       }
@@ -524,8 +538,7 @@ struct DeskReview: View {
       .onChange(of: phase) { _, p in
         if p != .active {
           stage.pause()
-          voice?.stop()
-          voice = nil
+          cancelRetake()
         }
       }
   }
@@ -539,6 +552,7 @@ struct DeskReview: View {
             Text(line.text).font(.system(.title2, design: .serif)).lineSpacing(4)
               .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             Text(item.details).font(.subheadline)
+            Text("A plan may describe a proposal. Check the date and viewpoint. Missing evidence calls for a hold. Conflicting evidence calls for a correction.").font(.footnote)
             ForEach(desk.doc?.items.filter { item.refs.contains($0.id) } ?? []) { page in
               Button(page.title, systemImage: "doc.richtext") {
                 Task { await desk.open(page) }
@@ -716,6 +730,9 @@ struct DeskReview: View {
         e.text != decisionTitle(choice)
       { Text(decisionTitle(choice)).font(.headline) }
       Text(e.text).textSelection(.enabled)
+      if e.author == ProductionDesk.author {
+        Text(desk.transferStatus(e)).font(.caption.bold()).foregroundStyle(.secondary)
+      }
       if let suggestion = e.anchor["suggestion"] {
         Text("Suggested · " + suggestion).foregroundStyle(.mint)
       }
@@ -934,8 +951,9 @@ struct DeskReview: View {
             Button(
               voice != nil ? "Stop recording" : (clip == nil ? "Record voice" : "Record again"),
               systemImage: voice == nil ? "mic" : "stop.fill"
-            ) { record() }
+            ) { record() }.disabled(askingMic)
             if clip != nil, voice == nil { Text("Recording attached").font(.caption) }
+            if voice != nil { Button("Cancel recording") { cancelRetake() } }
             if let attachment {
               Image(uiImage: attachment).resizable().scaledToFit().frame(maxHeight: 150)
             }
@@ -958,22 +976,37 @@ struct DeskReview: View {
   }
   func record() {
     if let voice {
+      let active = voice.isRecording
       voice.stop()
       self.voice = nil
+      do {
+        let old = clip
+        clip = try VoiceReplacement.commit(voice.url, replacing: old, active: active)
+        if let old { try? FileManager.default.removeItem(at: old) }
+      } catch {
+        try? FileManager.default.removeItem(at: voice.url)
+        self.error = error.localizedDescription
+      }
+      try? AVAudioSession.sharedInstance().setCategory(.playback)
       return
     }
+    guard !askingMic else { return }
+    askingMic = true
+    let request = UUID()
+    micRequest = request
     Task {
-      guard await AVAudioApplication.requestRecordPermission() else {
+      let allowed = await AVAudioApplication.requestRecordPermission()
+      guard request == micRequest, compose else { return }
+      askingMic = false
+      guard allowed else {
         error = "Allow microphone access in Settings."
         return
       }
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
       do {
-        cleanVoice()
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, options: [.defaultToSpeaker])
         try session.setActive(true)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(
-          UUID().uuidString + ".m4a")
         let rec = try AVAudioRecorder(
           url: url,
           settings: [
@@ -981,13 +1014,24 @@ struct DeskReview: View {
           ])
         guard rec.record() else { throw ReviewError("Unable to record.") }
         voice = rec
-        clip = url
-      } catch { self.error = error.localizedDescription }
+      } catch {
+        try? FileManager.default.removeItem(at: url)
+        try? AVAudioSession.sharedInstance().setCategory(.playback)
+        self.error = error.localizedDescription
+      }
     }
   }
-  func cleanVoice() {
-    voice?.stop()
+  func cancelRetake() {
+    micRequest = UUID()
+    askingMic = false
+    guard let pending = voice else { return }
+    pending.stop()
     voice = nil
+    try? FileManager.default.removeItem(at: pending.url)
+    try? AVAudioSession.sharedInstance().setCategory(.playback)
+  }
+  func cleanVoice() {
+    cancelRetake()
     if let clip { try? FileManager.default.removeItem(at: clip) }
     clip = nil
     try? AVAudioSession.sharedInstance().setCategory(.playback)

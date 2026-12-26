@@ -141,6 +141,17 @@ class ReviewTest(unittest.TestCase):
             attachments=[],
         )
 
+    def test_application_requires_exact_transport_receipt(self):
+        result = dict(state="applied", sha256="a"*64)
+        doc = dict(self.doc, applications={"evt": result})
+        with self.assertRaises(ValueError):
+            r.validate(doc)
+        doc["acknowledgments"] = {"evt": "a"*64}
+        r.validate(doc)
+        for bad in [dict(state="verified"), dict(sha256="b"*64), dict(note="private")]:
+            with self.assertRaises(ValueError):
+                r.validate(dict(doc, applications={"evt": dict(result, **bad)}))
+
     def test_scoped_decisions_and_legacy_forms(self):
         spec = self.folder / "example.json"
         raw = r.read(spec)

@@ -82,6 +82,19 @@ final class TimelinePlayer: ObservableObject {
     let a = AVPlayer()
     let b = AVPlayer()
     @Published var project: EditTimeline
+    private(set) var committed: EditTimeline
+    enum Exit { case back, discard, submit }
+    func feedbackOnExit(_ reason: Exit) -> EditTimeline? {
+        guard !working else { return nil }
+        if reason == .discard {
+            project = committed
+            dirty = false
+            history.removeAll()
+            future.removeAll()
+            index = min(index, max(0, project.shots.count - 1))
+        }
+        return reason == .submit && !dirty ? committed : nil
+    }
     @Published var index = 0
     @Published var mode: Mode = .review
     @Published var layout: Layout = .side
@@ -123,6 +136,7 @@ final class TimelinePlayer: ObservableObject {
     }
     init(_ timeline: EditTimeline) {
         project = timeline
+        committed = timeline
         for player in [a, b] { player.automaticallyWaitsToMinimizeStalling = false }
         b.isMuted = true
         if !timeline.shots.isEmpty { resetPair() }
@@ -404,6 +418,7 @@ final class TimelinePlayer: ObservableObject {
             defer { working = false }
             do {
                 project = try await Task.detached { [project] in try project.saved(newRevision: newRevision) }.value
+                committed = project
                 dirty = false
                 notice = "Saved " + (project.fileName ?? project.name) + " · " + project.locationLabel
             } catch { problem = error.localizedDescription }

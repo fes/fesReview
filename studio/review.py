@@ -447,6 +447,13 @@ def validate(doc):
         ),
         "Invalid receipt summary",
     )
+    applications = doc.get("applications", {})
+    need(isinstance(applications, dict) and all(
+        event in receipts and isinstance(result, dict) and set(result) == {"state", "sha256"}
+        and result["sha256"] == receipts[event]
+        and result["state"] in ("applied", "held", "pending", "superseded", "rejected")
+        for event, result in applications.items()
+    ), "Invalid application summary")
     done = set()
     for key, parents in links.items():
         need(set(parents) <= done, "Unknown, cyclic or forward asset dependency")

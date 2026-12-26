@@ -34,7 +34,8 @@ private struct StillTile: View {
 struct ProjectView: View {
     @ObservedObject var p: TimelinePlayer
     @Binding var opening: Bool
-    let close: () -> Void
+    var connected = false
+    let close: (EditTimeline?) -> Void
     @Environment(\.scenePhase) private var phase
     @State private var wipe = 0.5
     @State private var picker = false
@@ -52,7 +53,7 @@ struct ProjectView: View {
 
     var body: some View {
         if let round = p.project.casting {
-            CastingView(p: p, round: round, close: finish).onAppear { opening = false }
+            CastingView(p: p, round: round, close: { finish() }, submit: connected ? { finish(.submit) } : nil).onAppear { opening = false }
         } else {
             timeline
         }
@@ -156,7 +157,7 @@ struct ProjectView: View {
         .confirmationDialog(
             "Leave without saving these timeline changes?", isPresented: $leave, titleVisibility: .visible
         ) {
-            Button("Discard Changes", role: .destructive) { finish() }
+            Button("Discard Changes", role: .destructive) { finish(.discard) }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Save updates the current timeline. Your notes are already saved separately.")
@@ -176,9 +177,12 @@ struct ProjectView: View {
         }
     }
 
-    func finish() {
+    func finish(_ reason: TimelinePlayer.Exit = .back) {
+        guard !p.working else { return }
+        let feedback = p.feedbackOnExit(reason)
+        if reason == .submit && feedback == nil { return }
         p.close()
-        close()
+        close(feedback)
     }
     func choose(_ insert: Bool) {
         p.pause()
@@ -206,6 +210,12 @@ struct ProjectView: View {
             Button(p.dirty ? "Save •" : "Save") { p.save() }.font(.subheadline.bold()).frame(minHeight: 44)
                 .padding(.horizontal, 4)
             Menu {
+                if connected {
+                    Button("Queue saved feedback and close", systemImage: "paperplane") { finish(.submit) }
+                        .disabled(p.dirty || p.working)
+                    Text(p.dirty ? "Save changes before sending." : "Includes saved timeline choices and notes. Auto-Send may deliver immediately.")
+                    Divider()
+                }
                 Button("Save New Revision", systemImage: "doc.badge.plus") { p.save(newRevision: true) }
                 Divider()
                 Button("Undo", systemImage: "arrow.uturn.backward") { p.undo() }.disabled(p.history.isEmpty)

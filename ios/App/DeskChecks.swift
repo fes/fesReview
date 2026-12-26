@@ -179,6 +179,14 @@
         let offer = AudioDeskOffer(token: token, sha256: "", lines: cues, questions: [:], frames: 0, fps: 0)
         return TakeDraft(directory: folder, itemID: "sample", revision: 1, offer: offer)
       }
+      let first = folder.appendingPathComponent("original.m4a")
+      let bad = folder.appendingPathComponent("empty.m4a")
+      try Data("previous clip".utf8).write(to: first)
+      try Data().write(to: bad)
+      guard (try? VoiceReplacement.commit(bad, replacing: first, active: true)) == nil,
+            (try? VoiceReplacement.commit(bad, replacing: first, active: false)) == nil,
+            try Data(contentsOf: first) == Data("previous clip".utf8)
+      else { throw ReviewError("Failed retake replaced a saved clip.") }
       let original = draft("first", "old")
       let saved = Dictionary(uniqueKeysWithValues: (1...93).map { (String($0), "use") })
       try original.save(saved, note: "")
@@ -312,6 +320,17 @@
           if step == "decisionReceipt", let event = notes.first(where: { $0.action == "decision" }) {
             let receiptURL = file("receipt-\(event.id).json")
             let validReceipt = try Data(contentsOf: receiptURL)
+            let hash = DeskStore.hash(try Data(contentsOf: file("event-\(event.id).json")))
+            let previousDoc = doc
+            var applied = DeskManifest(work: d.work, acknowledgments: [event.id:hash],
+              version: 1, id: d.id, title: d.title, items: d.items)
+            applied.applications = [event.id: ApplicationResult(state: .applied, sha256: hash)]
+            doc = applied
+            guard transferStatus(event).hasPrefix("Applied") else { throw ReviewError("Missing application.") }
+            applied.applications = [event.id: ApplicationResult(state: .applied, sha256: String(repeating: "0", count: 64))]
+            doc = applied
+            guard !transferStatus(event).hasPrefix("Applied") else { throw ReviewError("Stale application.") }
+            doc = previousDoc
             let wrong = DeskStore.Receipt(event: event.id, sha256: String(repeating: "0", count: 64))
             try JSONEncoder().encode(wrong).write(to: receiptURL, options: .atomic)
             defer { try? validReceipt.write(to: receiptURL, options: .atomic) }

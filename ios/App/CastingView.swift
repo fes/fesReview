@@ -109,6 +109,7 @@ struct CastingView: View {
     @ObservedObject var p: TimelinePlayer
     let round: CastingRound
     let close: () -> Void
+    var submit: (() -> Void)? = nil
     @StateObject private var audio = CastingAudio()
     @Environment(\.scenePhase) private var phase
     @State private var ballot: CastingBallot?
@@ -360,8 +361,14 @@ struct CastingView: View {
                 let selected = ballot.choices.filter { $0.status == .select }.map(\.label)
                 Text(selected.isEmpty ? "No selections yet" : "Selected · " + selected.joined(separator: " + "))
                     .font(.subheadline.bold())
+                if let submit {
+                    Button("Queue saved ballot and notes") { audio.stop(); submit() }
+                        .disabled(p.working)
+                    Text("Auto-Send may deliver immediately.").font(.footnote)
+                } else {
                 Text("Decisions autosave. Share the feedback ZIP to return your ballot and notes.")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
             } else { Text("Ballot unavailable").foregroundStyle(.secondary) }
         }.padding(.bottom)
     }

@@ -70,7 +70,7 @@ struct LibraryView: View {
         ZStack {
             Color.ink.ignoresSafeArea()
             if let player {
-                ProjectView(p: player, opening: $openingTimeline) {
+                ProjectView(p: player, opening: $openingTimeline) { _ in
                     openingTimeline = false
                     if projectAccess { player.project.directory.stopAccessingSecurityScopedResource() }
                     projectAccess = false

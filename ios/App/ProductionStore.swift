@@ -691,7 +691,14 @@ struct DeskAdministration: Codable {
   }
 }
 
+struct ApplicationResult: Codable {
+  enum State: String, Codable { case applied, held, rejected, superseded, pending }
+  let state: State
+  let sha256: String
+}
+
 struct DeskManifest: Codable {
+  var applications: [String: ApplicationResult]? = nil
   var administration: DeskAdministration? = nil
   let work: [DeskRequest]?
   let acknowledgments: [String: String]?
@@ -798,6 +805,10 @@ struct DeskStore {
     let doc = try JSONDecoder().decode(DeskManifest.self, from: data)
     let bad = ReviewError("Invalid production index. Check revision IDs, media and dependencies.")
     guard doc.version == 1, valid(doc.id), !doc.title.isEmpty else { throw bad }
+    for (id, result) in doc.applications ?? [:] {
+      guard valid(id), result.sha256.count == 64, result.sha256.allSatisfy({ $0.isHexDigit }),
+            doc.acknowledgments?[id] == result.sha256 else { throw bad }
+    }
     var seen = Set<String>()
     var versions = Set<String>()
     for i in doc.items {
@@ -1974,7 +1985,19 @@ extension ProductionDesk {
   private func received(_ event: DeskEvent) -> Bool {
     DeskStore.received(event.id, in: root)
   }
-  private func transferStatus(_ event: DeskEvent) -> String {
+  func transferStatus(_ event: DeskEvent) -> String {
+    if event.library == doc?.id, received(event),
+       let result = doc?.applications?[event.id],
+       let raw = try? DeskStore.bytes(file("event-\(event.id).json")),
+       DeskStore.hash(raw) == result.sha256, doc?.acknowledgments?[event.id] == result.sha256 {
+      switch result.state {
+      case .applied: return "Applied to this revision · further checks may remain"
+      case .held: return "On hold · production must reconcile"
+      case .rejected: return "Not applied · check the return with production"
+      case .superseded: return "Earlier revision · check My Work"
+      case .pending: return "Received by production · processing pending"
+      }
+    }
     if received(event) { return "Received by production · processing pending" }
     let link = autoLink
     if link?.delivered?.contains(event.id) == true {

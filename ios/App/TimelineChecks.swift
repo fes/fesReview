@@ -12,6 +12,13 @@
                 }
                 if let problem { throw ReviewError(problem) }
                 guard ready else { throw ReviewError("Timeline preview timed out.") }
+                let before = project.shots[0].frames
+                project.shots[0].frames = max(1, before - 1)
+                dirty = true
+                guard feedbackOnExit(.submit) == nil, feedbackOnExit(.discard) == nil,
+                      project.shots[0].frames == before, feedbackOnExit(.back) == nil,
+                      feedbackOnExit(.submit)?.shots[0].frames == before
+                else { throw ReviewError("A discarded edit entered the export.") }
                 toggle()
                 try await Task.sleep(for: .milliseconds(1100))
                 tick()

@@ -575,13 +575,13 @@ struct DeskHome: View {
               let state = phase(item)
               let date = Date(timeIntervalSince1970: Double(activity.since))
               let step = desk.doc?.steps?[item.id]
-              let title = step?.heading ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
+              let title = desk.pendingAudio(item) != nil ? "Submission saved" : step?.heading ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
               let requested = step?.assignment.map { $0.state == .available && desk.requestedAssignment(item, $0) } ?? false
               Label(requested ? "Requested · Waiting for Mac" : title, systemImage: step?.needsHuman == true && step?.ok != false ? "person.badge.clock" : state.icon)
                 .font(.caption.bold())
                 .foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
             }
-            Text(work.label).font(.caption.bold()).foregroundStyle(
+            Text(desk.pendingAudio(item) ?? work.label).font(.caption.bold()).foregroundStyle(
               work.state == .action ? Color.accent : Color.white.opacity(0.75))
           } else if indexed {
             Text("Previous review").font(.caption).foregroundStyle(.secondary)

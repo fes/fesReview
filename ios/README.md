@@ -172,3 +172,12 @@ xcodebuild -project ios/fesReview.xcodeproj -scheme fesReview -configuration Rel
 For the simulator check, boot an iPhone in Simulator and run `scripts/smoke-ios.sh <UDID>` from the repository root with Rust on PATH. It uses a disposable bundle and a synthetic variable-frame-rate movie. It checks playback, frame bounds, screenshot resolution, edits, recovery, invalid imports, folder access, ZIP linking and copy import, conflicts, deletion, merging and reopening both the adjacent review and the exported ZIP through the desktop Rust model. Simulator checks are compiled out of normal builds.
 
 For physical acceptance, test microphone permission, Bluetooth routing, speech model installation and retry in airplane mode. Interrupt recording by locking the phone. Check the recovered audio after reopening. Verify Files import from your preferred provider, landscape rotation, text entry and sharing to your Mac.
+
+
+## Production tasks and delivery
+
+Open the episode to see saved feedback and tap **Sync now** to check delivery. Files can confirm a write to a local provider. **Sent to Google Drive** requires confirmation from Drive. **Received by production** means the receiver acknowledged this event. Further reviews can still be open.
+
+During a private first listen, **Note at this moment** pauses the mix and saves a note at the current frame. Resume to finish playback. **Save & close** keeps the draft on that device. Submit the questionnaire once to send the notes with that recording's review.
+
+For a rights hold, compare the remaining direction count with the open permissions. **Review next permission** opens the evidence and available choices. Save source choices, then submit them together. Recording a documented private use needs an enrolled producer, a matched source and explicit terms. Production must validate the register before any recording or publication decision.

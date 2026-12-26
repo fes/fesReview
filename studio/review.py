@@ -156,8 +156,13 @@ def validate_generation(job):
                 card = row["detail"]
                 keys = {"title", "origin", "preview", "basis", "need", "credit"}
                 quote = {"credits", "estimate", "until"}
-                need(isinstance(card, dict) and set(card) - {"outcome"} in (keys | {"lane"}, keys | {"lane"} | quote)
+                need(isinstance(card, dict) and set(card) - {"outcome", "territory", "fileCheck"} in (keys | {"lane"}, keys | {"lane"} | quote)
                      and card["lane"] in ("evidence", "check", "decision"), "Invalid source summary")
+                if "fileCheck" in card:
+                    need(card["fileCheck"] in ("matched","unknown","missing","changed"), "Invalid file check")
+                if "territory" in card:
+                    need(row["reason"] == "study" and card.get("fileCheck") == "matched" and isinstance(card["territory"], str)
+                         and len(card["territory"]) <= 80, "Invalid screening territory")
                 for field in set(card) - {"credits"}:
                     t = card[field]
                     need(isinstance(t, str) and t.strip() and t.isprintable()

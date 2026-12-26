@@ -191,6 +191,12 @@ struct ListenDraft: Codable, Equatable {
   var page = 0
   var complete = false
   var position = 0.0
+  struct Moment: Codable, Equatable {
+    let frame: Int
+    var text: String
+  }
+  // Optional for drafts saved before timed observations were supported.
+  var moments: [Moment]?
 
   static func key(_ item: DeskItem, _ offer: AudioDeskOffer) -> String {
     let parts = [item.id, String(item.revision), offer.token, offer.sha256,
@@ -227,6 +233,15 @@ struct ListenDraft: Codable, Equatable {
     if let time = answers["frame"], let n = Int(time), (0..<offer.frames).contains(n) {
       result["frame"] = time
     }
+    if let moments, !moments.isEmpty {
+      guard moments.count <= 32, moments.allSatisfy({
+        (0..<offer.frames).contains($0.frame) && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          && $0.text.utf8.count <= 1000
+      }) else { throw ReviewError("Finish or remove each timestamped note before submitting.") }
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+      result["$moments"] = String(decoding: try encoder.encode(moments), as: UTF8.self)
+    }
     result["$playback"] = offer.sha256
     return result
   }
@@ -236,6 +251,8 @@ struct RightsChecklist: Codable {
   struct Detail: Codable {
     let title, origin, preview, basis, need, credit, lane: String
     var outcome: String? = nil
+    var territory: String? = nil
+    var fileCheck: String? = nil
     var credits: Int? = nil
     var estimate: String? = nil
     var until: String? = nil
@@ -246,6 +263,8 @@ struct RightsChecklist: Codable {
     }
     var valid: Bool {
       guard ["evidence","check","decision"].contains(lane), Self.clean(credit, limit: 72),
+        fileCheck.map({ ["matched","missing","changed","unknown"].contains($0) }) != false,
+        territory.map({ Self.clean($0, limit: 80) && fileCheck == "matched" }) != false,
         [title,origin,preview,basis,need,outcome,estimate,until].compactMap({ $0 }).allSatisfy({ Self.clean($0) })
       else { return false }
       if let credits {
@@ -276,6 +295,13 @@ struct RightsChecklist: Codable {
   let token, state, last: String
   let count: Int
   let sources: [Source]
+  var openChoices: [Source] {
+    sources.filter { $0.detail?.lane == "decision" && $0.detail?.outcome == nil }
+  }
+  var progress: String {
+    let count = openChoices.count
+    return count > 0 ? "Rights · \(count) need direction" : "Producer review · \(sources.count) permissions open"
+  }
   var valid: Bool {
     DeskStore.blob(token + ".wav") && ["blocked","unavailable","enrollment"].contains(state)
       && ["none","evidence","replace","refresh","multiple"].contains(last) && (0...500).contains(count)
@@ -287,12 +313,26 @@ struct RightsChecklist: Codable {
           && s.shots.count <= 100 && s.shots.allSatisfy { $0 > 0 && $0 <= 100000 }
       }
   }
+  struct Terms: Codable {
+    let scope, territory, evidence, conditions, expires: String
+    func valid(in place: String?) -> Bool {
+      guard scope == "screening", place == territory, Detail.clean(evidence), Detail.clean(conditions),
+        expires.range(of: #"^\d{4}-\d{2}-\d{2}\z"#, options: .regularExpression) != nil else { return false }
+      let fmt = DateFormatter()
+      fmt.locale = Locale(identifier: "en_US_POSIX")
+      fmt.dateFormat = "yyyy-MM-dd"
+      return fmt.date(from: expires) != nil && expires >= fmt.string(from: Date())
+    }
+  }
   func allows(_ operation: String, target: String, note: String) -> Bool {
     if operation == "refresh" { return target == "all" }
     guard state == "blocked", accepts(target) else { return false }
     if ["evidence","replace"].contains(operation) { return true }
     guard let detail = sources.first(where: { $0.id == target })?.detail else { return false }
     switch operation {
+    case "screen":
+      guard detail.fileCheck == "matched", detail.territory != nil else { return false }
+      return (try? JSONDecoder().decode(Terms.self, from: Data(note.utf8)))?.valid(in: detail.territory) == true
     case "generate", "remove", "verify": return true
     case "own": return note.hasPrefix("I control the rights needed for this use, including commercial video.")
     case "permit": return note.hasPrefix("I have permission for this use, including commercial video.")
@@ -434,8 +474,7 @@ struct DeskStep: Codable {
           case "requested":
             if let report = plan.rights {
               if report.state == "blocked" {
-                let count = report.sources.filter { $0.detail?.lane == "decision" && $0.detail?.outcome == nil }.count
-                return count > 0 ? "Rights · \(count) need direction" : "Review source permissions"
+                return report.progress
               }
               return report.state == "unavailable" ? "Refresh rights report" : "Recording setup needed"
             }
@@ -1444,6 +1483,9 @@ struct FeedbackLink: Codable {
     }
   }
   var pairing: Pairing? = nil
+  // Contains only the immutable event IDs included in this successful write.
+  var delivered: [String]? = nil
+  var direct: Bool? = nil
   private struct Envelope: Codable {
     let format, library, slot: String
     var key, body, signature: Data?
@@ -1557,15 +1599,15 @@ struct FeedbackLink: Codable {
             guard try Data(contentsOf: value) == raw else { throw ReviewError("Could not verify the write.") }
           }
           if staged != nil {
-            return FeedbackLink(bookmark: link?.bookmark ?? Data(), slot: packet.slot, code: code, pairing: attempt)
+            return FeedbackLink(bookmark: link?.bookmark ?? Data(), slot: packet.slot, code: code, pairing: attempt, delivered: waiting.map(\.id), direct: staged != nil)
           }
           if url == nil, !stale, let link {
-            return FeedbackLink(bookmark: link.bookmark, slot: packet.slot, code: code, pairing: attempt)
+            return FeedbackLink(bookmark: link.bookmark, slot: packet.slot, code: code, pairing: attempt, delivered: waiting.map(\.id), direct: staged != nil)
           }
           var refreshed = target
           refreshed.removeAllCachedResourceValues()
           return FeedbackLink(bookmark: try refreshed.bookmarkData(options: .minimalBookmark,
-            includingResourceValuesForKeys: nil, relativeTo: nil), slot: packet.slot, code: code, pairing: attempt)
+            includingResourceValuesForKeys: nil, relativeTo: nil), slot: packet.slot, code: code, pairing: attempt, delivered: waiting.map(\.id), direct: staged != nil)
         }
       }
       if let failure { throw failure }
@@ -1690,9 +1732,21 @@ extension ProductionDesk {
   func audioStatus(_ row: DeskItem, token: String) -> String? {
     guard let event = notes.first(where: { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision
       && $0.action == "note" && $0.anchor["audioV1"] == token }) else { return nil }
-    return FileManager.default.fileExists(atPath: file("receipt-\(event.id).json").path)
-      ? "Receipt received · awaiting production processing"
-      : "Submitted on this device · awaiting receipt"
+    if let raw = try? Data(contentsOf: file("receipt-\(event.id).json")),
+       let receipt = try? JSONDecoder().decode(DeskStore.Receipt.self, from: raw),
+       receipt.event == event.id, let bytes = try? Data(contentsOf: file("event-\(event.id).json")),
+       receipt.sha256 == DeskStore.hash(bytes) {
+      return "Received by production · processing pending"
+    }
+    let link = autoLink
+    if link?.delivered?.contains(event.id) == true {
+      return link?.direct == true ? "Sent to Google Drive · awaiting receipt" : "Saved to Files · awaiting receipt"
+    }
+    return "Saved on this device · awaiting receipt"
+  }
+  func pendingAudio(_ row: DeskItem) -> String? {
+    guard let offer = doc?.steps?[row.id]?.assignment?.mobile, offer.outcome == nil else { return nil }
+    return audioStatus(row, token: offer.token)
   }
   func audioSubmitted(_ row: DeskItem, token: String) -> Bool { audioStatus(row, token: token) != nil }
   func returnAudio(_ row: DeskItem, offer: AudioDeskOffer, fields: [String: String]) throws {

@@ -81,10 +81,14 @@
       draft.complete = true
       guard (try? draft.payload(item, offer)) == nil else { throw ReviewError("Missing question bypassed.") }
       draft.answers["clue"] = "The sound"
+      draft.moments = [.init(frame: offer.frames, text: "Wrong frame")]
+      guard (try? draft.payload(item, offer)) == nil else { throw ReviewError("Out of range note sent.") }
+      draft.moments = [.init(frame: 0, text: "Start"), .init(frame: offer.frames - 1, text: "Quiet ending")]
       try draft.persist(root)
       let restored = try ListenDraft.load(root, binding)
       let fields = try restored.payload(item, offer)
-      guard restored == draft, fields["$playback"] == offer.sha256, fields["clue"] == "The sound",
+      guard restored == draft, fields["$moments"]?.contains("Quiet ending") == true,
+        fields["$playback"] == offer.sha256, fields["clue"] == "The sound",
         fields["reviewer"] == nil, fields["confirmed"] == nil, fields["frame"] == nil,
         (try? restored.payload(item, changed)) == nil,
         try ListenDraft.load(root, ListenDraft.key(item, changed)).answers.isEmpty
@@ -557,6 +561,21 @@
               sources: [.init(id: "S002", kind: "visual", reason: "study", shots: [1], detail: card),
                 .init(id: "S003", kind: "visual", reason: "study", shots: [2], detail: card),
                 .init(id: "S004", kind: "voice", reason: "study", shots: [3], detail: card)])
+            var recorded = card
+            recorded.outcome = "Draft prepared"
+            recorded.territory = "Local"
+            recorded.fileCheck = "matched"
+            let rightsHeld = RightsChecklist(token: check, state: "blocked", last: "multiple", count: 1,
+              sources: [.init(id: "S002", kind: "visual", reason: "study", shots: [1], detail: recorded)])
+            let terms = RightsChecklist.Terms(scope: "screening", territory: "Local", evidence: "Signed record",
+              conditions: "Credit on screen", expires: "2099-01-01")
+            let termsText = String(decoding: try JSONEncoder().encode(terms), as: UTF8.self)
+            guard rightsHeld.valid, rightsHeld.openChoices.isEmpty, rightsHeld.progress.contains("Producer review"),
+              report.openChoices.count == 3, rightsHeld.allows("screen", target: "S002", note: termsText),
+              !report.allows("screen", target: "S002", note: termsText),
+              !rightsHeld.allows("screen", target: "visual", note: termsText),
+              !rightsHeld.allows("screen", target: "S002", note: "Just an attribution")
+            else { throw ReviewError("Invalid producer routing.") }
             guard report.valid, report.allows("credit", target: "S002", note: "Museum"),
               !report.allows("credit", target: "all", note: "Museum"),
               !report.allows("credit", target: "S002", note: "{markup}"),
@@ -637,7 +656,8 @@
             await fixture.set([replyFile:blank])
             let saved = try await binding.send(updated, root: root, author: Self.author, link: original)
             _ = try await binding.send(updated, root: root, author: Self.author, link: saved)
-            guard saved.identifier == original.identifier, saved.bookmark == original.bookmark,
+            guard saved.direct == true, saved.delivered?.isEmpty == false, original.direct != true,
+              saved.identifier == original.identifier, saved.bookmark == original.bookmark,
               beforeWrite == outgoing, await fixture.updates == 1 else { throw ReviewError("Drive replay changed the device.") }
             await fixture.set([replyFile:try JSONSerialization.data(withJSONObject:
               ["format":"feedback-v1", "library":d.id, "slot":UUID().uuidString])])

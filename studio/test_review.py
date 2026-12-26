@@ -366,6 +366,11 @@ class WorkListTests(unittest.TestCase):
         def check(card):
             r.validate_generation(dict(job, generation=dict(plan, rights=dict(report, sources=[dict(row, detail=card)]))))
         check(detail)
+        check(dict(detail, territory="Local", fileCheck="matched"))
+        for extra in [dict(territory="Local"),dict(territory="Local",fileCheck="missing"),
+                      dict(fileCheck="approved"),dict(fileCheck="matched",territory="/private")]:
+            with self.assertRaises(ValueError):
+                check(dict(detail, **extra))
         check(dict(detail, credits=75, estimate="New still", until="2099-12-24"))
         for change in [dict(credit="{code}"),dict(credit="x"*73),dict(origin="/secret"),
                        dict(proof="hidden"),dict(credits=True),dict(lane="cleared"),dict(outcome="\n")]:

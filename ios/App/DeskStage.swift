@@ -21,6 +21,7 @@ final class DeskStage: ObservableObject {
   init() {
     for player in [a, b] { player.automaticallyWaitsToMinimizeStalling = false }
   }
+  var continuousListen = false
   var projection = false
   var files = [URL]()
   var paired: Bool { files.count > 1 }
@@ -126,7 +127,7 @@ final class DeskStage: ObservableObject {
       pause()
       issue = "Playback interrupted. Reopen the item."
     }
-    if time >= duration - 0.008 {
+    if time >= duration - 0.008 && !continuousListen {
       pause()
       if loop {
         seek(0)
@@ -171,11 +172,13 @@ struct DeskStageView: View {
   @ObservedObject var stage: DeskStage
   let item: DeskItem
   let files: [URL]
+  var firstPass: Double? = nil
+  var onEnd: (() -> Void)? = nil
   @State private var controls = false
   private let timer = Timer.publish(every: 0.033, on: .main, in: .common).autoconnect()
   var body: some View {
     VStack(spacing: 12) {
-      if item.kind == "audio" {
+      if firstPass != nil || item.kind == "audio" {
         Canvas { ctx, size in
           for (n, peak) in stage.samples.enumerated() {
             let h = max(2, peak * size.height)
@@ -213,6 +216,17 @@ struct DeskStageView: View {
           if stage.projection { Text("Combined").tag(2) }
         }.pickerStyle(.segmented).onChange(of: stage.mode) { _, _ in stage.route() }
       }
+      if firstPass != nil {
+        ProgressView(value: stage.time, total: max(stage.time, stage.duration, 0.01))
+        HStack {
+          Text(timecode(stage.time)).monospacedDigit()
+          Spacer()
+          Button(stage.playing ? "Pause" : stage.time == 0 ? "Play" : "Resume",
+                 systemImage: stage.playing ? "pause.fill" : "play.fill") {
+            stage.playing ? stage.pause() : stage.play()
+          }.buttonStyle(.borderedProminent).disabled(stage.duration <= 0)
+        }
+      } else {
       HStack {
         Text(timecode(stage.time)).font(.caption.monospacedDigit())
         Slider(
@@ -241,6 +255,7 @@ struct DeskStageView: View {
           stage.play()
         }
       }.disabled(stage.duration <= 0)
+      }
       if stage.projection {
         DisclosureGroup("Alignment", isExpanded: $controls) {
           Toggle("Projector guides", isOn: $stage.guides)
@@ -264,7 +279,19 @@ struct DeskStageView: View {
         }.font(.subheadline)
       }
       if let issue = stage.issue { Text(issue).foregroundStyle(.orange) }
-    }.task { await stage.install(files, kind: item.kind) }.onReceive(timer) { _ in stage.tick() }
+    }.task {
+      let start = firstPass
+      stage.continuousListen = start != nil
+      await stage.install(files, kind: start == nil ? item.kind : "audio")
+      if let start, start > 0 { stage.seek(max(0, min(start, stage.duration) - 1)) }
+    }.onReceive(timer) { _ in stage.tick() }
+      .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { event in
+        guard firstPass != nil, let current = stage.a.currentItem,
+              event.object as? AVPlayerItem === current, current.status == .readyToPlay,
+              stage.duration > 0, stage.a.currentTime().seconds >= stage.duration - 0.05 else { return }
+        stage.pause()
+        onEnd?()
+      }
       .onDisappear { stage.pause() }
   }
 }

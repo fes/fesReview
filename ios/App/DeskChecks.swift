@@ -560,6 +560,15 @@
             guard indexIssue == nil, sendIssue == nil, pending == 1 else {
               throw ReviewError("A refresh incorrectly cleared a pending event.")
             }
+            let member = DeskAdministration.Member(id: check, user: "Tester", label: "Phone", enabled: true,
+              owner: false, rules: ["series":["audio":false], "series/E02":["audio":true,"generation":false]], research: [])
+            let directory = DeskAdministration(token: check, admins: [], scopes: [.init(id:"series", title:"Example")],
+              members:[member], limits:[:], history:[])
+            guard directory.denies(member, role:"audio", show:"Example", episode:"E01"),
+              !directory.denies(member, role:"audio", show:"Example", episode:"E02"),
+              directory.denies(member, role:"generation", show:"Example", episode:"E02"),
+              directory.denies(member, role:"research", show:"Example", episode:"E02")
+            else { throw ReviewError("Incorrect role inheritance.") }
             let job = DeskAssignment(token: priority, state: .available, cues: [])
             var action = DeskStep(kind: .listen, key: check, claims: nil, checked: 1000, ok: true)
             action.assignment = job
@@ -665,6 +674,9 @@
             try audioFixture.write(to: take)
             let outstanding = outgoing
             let slot = autoLink?.identifier
+            await Task.yield()
+            for _ in 0..<200 where busy { try await Task.sleep(for: .milliseconds(100)) }
+            guard !busy else { throw ReviewError("Earlier feedback sync did not finish.") }
             await sync(libraryFolder: library)
             guard ReviewLibraryFolder.saved(d.id) != nil, self.paired, indexOnly,
               slot == autoLink?.identifier, outgoing == outstanding else {
@@ -817,6 +829,24 @@
               hold.valid(enabled), !hold.mayApprove
             else { throw ReviewError("Episode cap allowed an order or interfered with a valid hold.") }
             guard retry.valid(enabled) else { throw ReviewError("Missing retry.") }
+            let beforeRouting = doc
+            recording.assignment?.generation = retry
+            doc?.steps = [reference.id: recording]
+            notes.append(DeskEvent(version: 1, library: d.id, id: "saved-recovery", author: Self.author,
+              item: reference.id, action: "note", text: "Request", revision: reference.revision,
+              parent: nil, created: 1000, anchor: ["recoverV1": check], attachments: []))
+            guard productionPhase(reference, at: sampleTime) == .sent else { throw ReviewError("Repeated recovery.") }
+            notes.removeLast()
+            for (state, delay) in [("running", 300.0), ("queued", 600.0)] {
+              _ = lane(state)
+              doc?.steps = [reference.id: recording]
+              let expired = sampleTime.addingTimeInterval(delay)
+              guard doc?.activityDeadlines.contains(expired) == true,
+                productionPhase(reference, at: sampleTime) == (state == "running" ? .running : .queued),
+                productionPhase(reference, at: expired) == .stale
+              else { throw ReviewError("Generation status did not expire offline.") }
+            }
+            doc = beforeRouting
             retry.recovery = .init(token:check,kind:"rate",missing:[2],cost:11)
             guard !retry.valid(enabled) else { throw ReviewError("Invalid retry.") }
             enabled.generation = RecordingEstimate(token: priority, state: "requested", credits: 10, reserved: 8,
@@ -831,7 +861,7 @@
             else { throw ReviewError("Accepted stale or overlapping sources.") }
             try resolveRightsBatch(reference, check, decisions: [creditChoice, evidenceChoice])
             guard notes.count == countBeforeRights + 1, notes.first?.anchor["rightsV2"] == check,
-              pendingRights(reference, check) == ["S002","S003"],
+              pendingRights(reference, check) == ["S002","S003"], productionPhase(reference, at: sampleTime) == .sent,
               rightsStatus(reference, token: check)?.contains("awaiting receipt") == true,
               rightsStatus(reference, token: priority) == nil,
               rightsStatus(row, token: check) == nil,
@@ -895,6 +925,9 @@
             try JSONEncoder().encode(expanded).write(to: library.appendingPathComponent("production.json"))
             try second.write(to: library.appendingPathComponent(blob))
             try FileManager.default.removeItem(at: file(blob))
+            await Task.yield()
+            for _ in 0..<200 where busy { try await Task.sleep(for: .milliseconds(100)) }
+            guard !busy else { throw ReviewError("Earlier feedback sync did not finish.") }
             await sync(libraryFolder: library)
             let before = path
             await open(sound, navigate: false)

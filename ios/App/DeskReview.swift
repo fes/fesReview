@@ -100,7 +100,7 @@ struct DeskReview: View {
 
   private var pairingHelp: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text(desk.deviceDisabled ? "The owner disabled this device. Ask the owner to restore access."
+      Text(desk.paired ? "Ask the owner to check this episode’s role in Users & Permissions." : desk.deviceDisabled ? "The owner disabled this device. Ask the owner to restore access."
         : desk.autoLink == nil
         ? "Ask production for this device’s feedback file, then pair it."
         : "Production must confirm this device first.")
@@ -155,7 +155,7 @@ struct DeskReview: View {
           if let issue = desk.sendIssue ?? desk.indexIssue { Text(issue).font(.footnote).foregroundStyle(.orange) }
         }
       } else if desk.paired {
-        if let plan = job.generation {
+        if let plan = job.generation, !desk.restricted(item, "generation") {
           GenerationPanel(desk: desk, item: item, plan: plan, audio: offer)
         }
         if !offer.required.isEmpty || job.generation == nil {
@@ -196,7 +196,9 @@ struct DeskReview: View {
   }
 
   @ViewBuilder private func nextStep(_ step: DeskStep) -> some View {
-    if let job = step.assignment {
+    if productionPhase == .access {
+      pairingHelp
+    } else if let job = step.assignment {
       assignmentControls(job, listen: step.kind == .listen)
     }
     if let claims = step.claims, !claims.isEmpty {
@@ -324,11 +326,11 @@ struct DeskReview: View {
       VStack(alignment: .leading, spacing: 6) {
         let step = desk.doc?.steps?[item.id]
         let prepared = desk.takesReady(item)
-        Label(productionPhase == .access ? "Access needed" : productionPhase == .sent ? "Saved · Sync for status" :
+        Label(productionPhase == .access || productionPhase == .stale ? productionPhase.rawValue : productionPhase == .sent ? "Saved · Sync for status" :
                 prepared ? "Ready to submit" : step?.heading ?? productionPhase.rawValue,
               systemImage: productionPhase.icon)
           .font(.headline)
-        if productionPhase != .sent && productionPhase != .access && step?.assignment?.generation?.rights?.state != "blocked"
+        if productionPhase != .stale && productionPhase != .sent && productionPhase != .access && step?.assignment?.generation?.rights?.state != "blocked"
              && step?.assignment?.mobile?.outcome != "held" {
           Text(prepared ? TakeDraft.nextStep : request.label).font(.body)
         }
@@ -340,7 +342,8 @@ struct DeskReview: View {
       }.frame(maxWidth: .infinity, alignment: .leading).padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
     } else if let request = desk.doc?.requests[item.id], request.state == .action,
       desk.decisionStatus(item) != nil {
-      Text("Decision saved · Sync to check whether production advanced.").font(.caption)
+      Text(desk.decisionRestricted(item) ? "Access needed · Ask the owner to check your role." :
+        "Decision saved · Sync to check whether production advanced.").font(.caption)
       handoff
     }
   }
@@ -1628,7 +1631,7 @@ private struct RecoveryPanel: View {
       if !recovery.missing.isEmpty {
         Text("Missing cues · " + recovery.missing.map(String.init).joined(separator: ", ")).font(.footnote)
       }
-      if desk.notes.contains(where: { $0.library == desk.doc?.id && $0.item == item.id && $0.anchor["recoverV1"] == recovery.token }) {
+      if desk.sentRecovery(item, recovery.token) {
         Text("Request saved. Sync for the Mac’s result.")
         Button("Sync now") { Task { await desk.sync() } }.disabled(desk.busy)
       } else {
@@ -2187,6 +2190,7 @@ private struct DeskAudioRoom: View {
   @FocusState private var answering: Bool
   @State private var choices = [String: String]()
   @State private var reason = ""
+  @State private var unsavedChoices = false
   @State private var confirm = false
   @State private var onlyOpen = false
   private var playback = TakePlaybackSettings()
@@ -2297,6 +2301,7 @@ private struct DeskAudioRoom: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button(blind && !submitted ? "Save & close" : "Close") {
+            if unsavedChoices && !submitted && !saveChoices() { return }
             if listenerWriteFailed {
               player.issue = "Retry saving listener details or discard the unsaved changes before closing."
               return
@@ -2697,10 +2702,12 @@ private struct DeskAudioRoom: View {
   @discardableResult private func saveChoices() -> Bool {
     do {
       try local.save(choices, note: reason)
+      unsavedChoices = false
       desk.objectWillChange.send()
       return true
     } catch {
-      player.issue = "Couldn’t save these choices on this device."
+      unsavedChoices = true
+      player.issue = "Couldn’t save choices or notes. Retry before closing."
       return false
     }
   }

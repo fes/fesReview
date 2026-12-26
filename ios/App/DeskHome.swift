@@ -37,6 +37,7 @@ struct DeskHome: View {
     if desk.doc?.activity?.isEmpty == false {
       let counts = Dictionary(grouping: waiting, by: phase)
       Section("Production activity") {
+        Text("Production tasks by status").font(.caption).foregroundStyle(.secondary)
         ForEach(phases, id: \.self) { state in
           if let rows = counts[state] {
             Button { browse("", state.rawValue) } label: {
@@ -70,7 +71,7 @@ struct DeskHome: View {
   private var indexed: Bool { desk.doc?.work != nil }
   private var submitted: [DeskItem] {
     let lookup = requests
-    let outstanding = Set(pending.map(\.id))
+    let outstanding = Set(due.map(\.id))
     return latest.filter {
       lookup[$0.id]?.state == .action && $0.decisionMode != nil && !outstanding.contains($0.id)
     }
@@ -96,9 +97,10 @@ struct DeskHome: View {
   @State private var library = ""
   private var items: [DeskItem] { desk.doc?.items ?? [] }
   private var latest: [DeskItem] { desk.doc?.latest ?? [] }
-  private var pending: [DeskItem] {
+  private var due: [DeskItem] {
     desk.doc?.assigned(desk.notes, author: ProductionDesk.author) ?? []
   }
+  private var pending: [DeskItem] { due.filter { !desk.decisionRestricted($0) } }
   private var groups: [String: [DeskItem]] {
     let current = Set(latest.map(\.id))
     let active = Set(pending.map(\.id))
@@ -197,7 +199,7 @@ struct DeskHome: View {
             }
           }
         }
-        if pending.isEmpty { Text(waiting.isEmpty ? "No new requests" : "No decisions assigned. See production activity.").foregroundStyle(.secondary) }
+        if pending.isEmpty { Text(waiting.isEmpty ? "No new requests" : "No decisions assigned.").foregroundStyle(.secondary) }
       }.listRowBackground(Color.panel)
     }
   }
@@ -249,11 +251,18 @@ struct DeskHome: View {
               if !tasks.isEmpty {
                 ForEach(phases, id: \.self) { state in
                   if let rows = tasks[state] {
-                    Section("Production tasks · \(state.rawValue) · \(rows.count)") {
+                    Section("\(state.rawValue) · \(rows.count)") {
                       ForEach(rows) { row($0) }
                     }.listRowBackground(Color.panel)
                   }
                 }
+              }
+              let denied = due.filter { desk.decisionRestricted($0) }
+              if !denied.isEmpty {
+                Section("Access needed · Decisions") {
+                  Text("Ask the owner to check your role in Users & Permissions.")
+                  ForEach(denied) { row($0) }
+                }.listRowBackground(Color.panel)
               }
               decisionRows
               if latest.contains(where: { $0.kind == "classification" }) {
@@ -624,12 +633,17 @@ struct DeskHome: View {
               let date = Date(timeIntervalSince1970: Double(activity.since))
               let step = desk.doc?.steps?[item.id]
               let title = desk.pendingAudio(item) != nil ? "Submission saved" : prepared ? "Ready to submit" : step?.heading ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
-              let requested = step?.assignment.map { $0.state == .available && desk.requestedAssignment(item, $0) } ?? false
-              Label(state == .access ? "Connect an authorized device" : state == .sent || requested ? "Saved · Sync for status" : title, systemImage: state.icon)
+              let isListen = state == .listener && step?.assignment?.mobile != nil
+              let heading = state == .access ? "Access needed" : state == .sent ? "Saved · Sync for status" : title
+              Label(state == .stale ? state.rawValue : isListen ? "Set up first listen" : heading, systemImage: state.icon)
                 .font(.caption.bold())
                 .foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
             }
-            Text(desk.pendingAudio(item) ?? (prepared ? TakeDraft.nextStep : work.label)).font(.caption.bold()).foregroundStyle(
+            let lane = work.state == .waiting ? phase(item) : nil
+            let pendingUpdate = lane == .sent
+            let description = lane == .stale ? "Sync to check progress." : lane == .access ? "Ask the owner to check this device’s access." : work.label
+            Text(desk.pendingAudio(item) ?? (pendingUpdate ? "Wait for production before submitting again." :
+              prepared ? TakeDraft.nextStep : description)).font(.caption.bold()).foregroundStyle(
               work.state == .action ? Color.accent : Color.white.opacity(0.75))
           } else if indexed {
             Text("Previous review").font(.caption).foregroundStyle(.secondary)
@@ -684,7 +698,7 @@ private struct DeskExport: UIViewControllerRepresentable {
 // Recalculate cached running states at their deadlines, even when sync is offline.
 extension View {
   func activityClock(_ doc: DeskManifest?, time: Binding<Date>) -> some View {
-    let deadlines = Set(doc?.activity?.values.compactMap(\.expires) ?? []).sorted()
+    let deadlines = doc?.activityDeadlines ?? []
     return task(id: deadlines) {
       time.wrappedValue = Date()
       for date in deadlines where date > Date() {

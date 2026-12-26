@@ -582,8 +582,8 @@ struct DeskStep: Codable {
   // The legacy wire state "stalled" also carries normal handoffs. A published
   // assignment describes what can happen next. It never grants permission.
   func handoff(paired: Bool, submitted: Bool = false) -> DeskActivity.Display {
-    if assignment == nil && ok == false { return .stalled }
     if submitted { return .sent }
+    if assignment == nil && ok == false { return .stalled }
     guard let job = assignment else {
       switch kind {
       case .inspect: return .stalled
@@ -681,6 +681,13 @@ struct DeskAdministration: Codable {
   let members: [Member]
   let limits: [String:Int]
   let history: [Change]
+  func denies(_ member: Member, role: String, show: String, episode: String) -> Bool {
+    if !member.enabled { return true }
+    let matches = scopes.filter { $0.title == show && !$0.id.contains("/") }
+    guard matches.count == 1, let series = matches.first?.id else { return !matches.isEmpty }
+    if role == "research" && !member.research.contains(series) { return true }
+    return (member.rules[series + "/" + episode]?[role] ?? member.rules[series]?[role]) == false
+  }
 }
 
 struct DeskManifest: Codable {
@@ -695,6 +702,16 @@ struct DeskManifest: Codable {
   var followUps: [String: String]? = nil
   var pairingAdmins: [String]? = nil
   var pairingResults: [String: String]? = nil
+  var activityDeadlines: [Date] {
+    let dates = (activity ?? [:]).compactMap { id, report -> Date? in
+      if let deadline = report.expires { return deadline }
+      guard let state = steps?[id]?.assignment?.generation?.state,
+        state == "running" || state == "queued" else { return nil }
+      return DeskActivity(state: state == "running" ? .running : .queued, since: report.since,
+                          checked: report.checked).expires
+    }
+    return Set(dates).sorted()
+  }
   var requests: [String: DeskRequest] {
     Dictionary(uniqueKeysWithValues: (work ?? []).map { ($0.item, $0) })
   }
@@ -1593,7 +1610,7 @@ final class ProductionDesk: ObservableObject {
         $0.library == doc.id && $0.author == Self.author && $0.action == "decision"
           && $0.item == row.id && $0.revision == row.revision
       })
-    else { return nil }
+    else { return decisionRestricted(row) ? "Access needed · Ask the owner to check your role." : nil }
     if received(event) { return "Decision received" }
     return indexOnly && autoLink == nil ? "Decision saved · Export feedback" : "Decision saved · Awaiting receipt"
   }
@@ -1610,6 +1627,13 @@ final class ProductionDesk: ObservableObject {
     guard let doc, doc.items.contains(row),
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { throw ReviewError("Enter feedback for this item.") }
+    if action == "note" {
+      let audio = anchor["audioV1"] != nil || anchor["listenerV1"] != nil || anchor["assignmentV1"] != nil
+      let order = ["recoverV1", "generationV1", "rightsV1", "rightsV2"].contains { anchor[$0] != nil }
+      if (audio && restricted(row, "audio")) || (order && restricted(row, "generation")) {
+        throw ReviewError("Ask the owner to enable this role in Users & Permissions.")
+      }
+    }
     // A sync can retire a form while the composer is open. Keep existing events readable.
     if action == "decision", let reason = decisionStatus(row) {
       throw ReviewError(reason)
@@ -1957,6 +1981,23 @@ extension ProductionDesk {
     }
     return "Saved on this device · awaiting receipt"
   }
+  // Use only explicit restrictions in the current directory. Matching a title
+  // never grants a role. The receiver verifies each signed return independently.
+  func restricted(_ item: DeskItem, _ role: String) -> Bool {
+    guard let id = autoLink?.identifier, let panel = doc?.administration,
+      let member = panel.members.first(where: { $0.id == id }) else { return false }
+    return panel.denies(member, role: role, show: item.show, episode: item.episode)
+  }
+  func decisionRestricted(_ item: DeskItem) -> Bool {
+    guard let mode = item.decisionMode else { return false }
+    return restricted(item, mode == .stage ? "research" : "creative")
+  }
+
+  func sentRecovery(_ item: DeskItem, _ token: String) -> Bool {
+    notes.contains { $0.library == doc?.id && $0.item == item.id && $0.revision == item.revision &&
+      $0.action == "note" && $0.anchor["recoverV1"] == token }
+  }
+
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
     guard let activity = doc?.activity?[item.id] else { return .unknown }
     let phase = activity.display(at: date)
@@ -1964,7 +2005,7 @@ extension ProductionDesk {
     let job = step.assignment
     var submitted = pendingAudio(item) != nil
     if let job, job.state == .available { submitted = requestedAssignment(item, job) }
-    if let key = step.key, step.canRequestCheck, step.ok != false, requestedCheck(item, key: key) {
+    if let key = step.key, step.canRequestCheck, requestedCheck(item, key: key) {
       submitted = true
     }
     if let offer = job?.mobile, offer.listen, offer.outcome == "held" {
@@ -1972,14 +2013,11 @@ extension ProductionDesk {
     }
     if let plan = job?.generation, job?.mobile?.required.isEmpty == true {
       if plan.mayApprove || plan.state == "rights" { submitted = submitted || sentEstimate(item, plan) }
-      if let report = plan.rights, !report.openChoices.isEmpty {
-        let pending = pendingRights(item, report.token)
-        submitted = submitted || report.openChoices.allSatisfy { source in
-          pending.contains { report.overlaps($0, source.id) }
-        }
-      }
+      if let report = plan.rights { submitted = submitted || sentRights(item, report.token) }
+      if let recovery = plan.recovery { submitted = submitted || sentRecovery(item, recovery.token) }
     }
-    let lane = step.handoff(paired: paired, submitted: submitted)
+    let role = job?.generation != nil && job?.mobile?.required.isEmpty == true ? "generation" : "audio"
+    let lane = step.handoff(paired: paired && !restricted(item, role), submitted: submitted)
     if lane == .running || lane == .queued {
       return DeskActivity(state: lane == .running ? .running : .queued, since: activity.since,
                           checked: activity.checked).display(at: date)

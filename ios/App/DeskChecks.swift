@@ -529,7 +529,9 @@
             let card = RightsChecklist.Detail(title: "Station", origin: "Example museum", preview: "Waiting room",
               basis: "Catalog entry", need: "Check the print", credit: "Museum", lane: "decision")
             let report = RightsChecklist(token: check, state: "blocked", last: "none", count: 0,
-              sources: [.init(id: "S002", kind: "visual", reason: "study", shots: [1], detail: card)])
+              sources: [.init(id: "S002", kind: "visual", reason: "study", shots: [1], detail: card),
+                .init(id: "S003", kind: "visual", reason: "study", shots: [2], detail: card),
+                .init(id: "S004", kind: "voice", reason: "study", shots: [3], detail: card)])
             guard report.valid, report.allows("credit", target: "S002", note: "Museum"),
               !report.allows("credit", target: "all", note: "Museum"),
               !report.allows("credit", target: "S002", note: "{markup}"),
@@ -538,6 +540,14 @@
               report.allows("verify", target: "S002", note: "Check"),
               report.allows("remove", target: "S002", note: "Cut"),
               !RightsChecklist.Detail.clean("file:///secret") else { throw ReviewError("Unsafe rights action.") }
+            let creditChoice = RightsChecklist.Decision(target: "S002", operation: "credit", note: "Museum")
+            let evidenceChoice = RightsChecklist.Decision(target: "S003", operation: "evidence", note: "Example catalog")
+            let visualChoice = RightsChecklist.Decision(target: "visual", operation: "replace", note: "Find cleared sources")
+            let refreshChoice = RightsChecklist.Decision(target: "all", operation: "refresh", note: "Refresh")
+            guard report.allowsBatch([creditChoice, evidenceChoice]), !report.allowsBatch([creditChoice, creditChoice]),
+              !report.allowsBatch([creditChoice, visualChoice]), !report.allowsBatch([creditChoice, refreshChoice]),
+              !report.allowsBatch([]), !report.overlaps("S002", "S004"), report.overlaps("visual", "S003"),
+              report.overlaps("unknown", "S002") else { throw ReviewError("Unsafe rights batch.") }
             guard checklist.valid, checklist.accepts("voice"), !checklist.accepts("S002"),
               (try? resolveRights(reference, check, target: "all", operation: "replace", note: "Choose another")) == nil
             else { throw ReviewError("Unbound rights action.") }

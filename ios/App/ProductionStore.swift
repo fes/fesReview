@@ -22,7 +22,22 @@ struct ReviewAccess: Codable, Equatable {
 }
 
 struct DeskItem: Codable, Identifiable, Equatable {
-  struct Block: Codable, Identifiable, Equatable { let id, text: String }
+  struct Block: Codable, Identifiable, Equatable {
+    let id, text: String
+
+    // Never preview or fetch an imported URL. Opening the displayed host is explicit.
+    var publicSource: URL? {
+      guard id.hasPrefix("link"), text.utf8.count <= 2048,
+        let u = URLComponents(string: text), u.scheme == "https",
+        u.user == nil, u.password == nil, u.port == nil, u.query == nil,
+        let host = u.host, host.range(of: #"^(?:[a-z0-9-]+\.)+[a-z]{2,}$"#, options: .regularExpression) != nil,
+        !host.hasSuffix(".local"), !host.hasSuffix(".internal"), !host.hasSuffix(".localhost"),
+        u.percentEncodedHost == host, !u.path.contains("\\")
+      else { return nil }
+      return u.url
+    }
+  }
+  var isEvidence: Bool { kind == "direction" && blocks.first?.id == "claim" }
   struct Media: Codable, Equatable { let file, label: String }
   let id, subject, title, kind, show, season, episode, details: String
   let revision: Int

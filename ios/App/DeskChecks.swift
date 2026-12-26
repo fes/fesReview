@@ -452,6 +452,14 @@
             guard takes.valid(for: .recordings), !takes.valid(for: .listen) else {
               throw ReviewError("Wrong recording list.")
             }
+            let scheme = "https" + "://"
+            let record = "archive.example.org/volume.pdf#page=6"
+            guard DeskItem.Block(id: "link1", text: scheme + record).publicSource?.fragment == "page=6",
+              DeskItem.Block(id: "claim", text: scheme + record).publicSource == nil,
+              ["file:/tmp/index", scheme + "reader@" + record, scheme + "127.0.0.1/x",
+               scheme + String(record.split(separator: "#")[0]) + "?auth=private"].allSatisfy({
+                 DeskItem.Block(id: "link1", text: String($0)).publicSource == nil
+               }) else { throw ReviewError("Unsafe source link.") }
             let audioFixture = Data("synthetic audio".utf8)
             let media = root.appendingPathComponent("sample.wav")
             try audioFixture.write(to: media)

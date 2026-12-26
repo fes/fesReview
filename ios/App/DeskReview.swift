@@ -24,7 +24,12 @@ struct DeskReview: View {
   @State private var decisionSaved = false
   private var trimmed: String { comment.trimmingCharacters(in: .whitespacesAndNewlines) }
   private func decisionTitle(_ choice: String) -> String {
-    switch choice {
+    if item.isEvidence {
+      if choice == "pass" { return "Sources support the claim" }
+      if choice == "rework" { return "Request a correction" }
+      if choice == "uncertain" { return "Hold for more evidence" }
+    }
+    return switch choice {
     case "pass": item.decisionMode?.approval ?? "Pass"
     case "notes": "Approve with notes"
     case "check": "Check in draft"
@@ -44,6 +49,7 @@ struct DeskReview: View {
   private var canSave: Bool {
     if voice != nil { return false }
     if scoped {
+      if item.isEvidence && decision == "pass" && !trimmed.isEmpty { return false }
       return item.decisionMode?.choice(decision, reviewed: reviewed, note: trimmed) != nil
     }
     return clip != nil || !trimmed.isEmpty
@@ -334,13 +340,14 @@ struct DeskReview: View {
           }
           Color.clear.frame(height: 1).id("desk-top")
           productionStatus
+          if item.isEvidence { evidence }
           if item.kind != "story" {
-            if activity != nil {
+            if activity != nil || item.isEvidence {
               DisclosureGroup("AI data access") { accessPanel }.font(.subheadline)
             } else { accessPanel }
           }
-          if !item.details.isEmpty { Text(item.details).foregroundStyle(.secondary) }
-          if !item.blocks.isEmpty { script }
+          if !item.isEvidence && !item.details.isEmpty { Text(item.details).foregroundStyle(.secondary) }
+          if !item.isEvidence && !item.blocks.isEmpty { script }
           if let media {
             if ["zip", "fesrev"].contains(ext) {
               Button("Open " + item.kind.capitalized, systemImage: item.icon) { openProject(media) }
@@ -360,7 +367,7 @@ struct DeskReview: View {
               gallery
             }
           }
-          relationships
+          if !item.isEvidence { relationships }
           if !hidden {
             Divider()
             Text("Feedback · \(entries.count)").font(.headline)
@@ -389,7 +396,9 @@ struct DeskReview: View {
             Menu {
               if let mode = item.decisionMode {
                 Button(decisionTitle("pass")) { start("decision", "pass") }
-                Button(decisionTitle("notes")) { start("decision", "notes") }
+                if !item.isEvidence {
+                  Button(decisionTitle("notes")) { start("decision", "notes") }
+                }
                 if mode == .draft {
                   Button(decisionTitle("check")) { start("decision", "check") }
                 }
@@ -487,6 +496,47 @@ struct DeskReview: View {
           voice = nil
         }
       }
+  }
+
+  private var evidence: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      ForEach(item.blocks.filter { !$0.id.hasPrefix("L") }) { line in
+        VStack(alignment: .leading, spacing: 8) {
+          if line.id == "claim" {
+            Text("Claim").font(.headline).foregroundStyle(Color.accent)
+            Text(line.text).font(.system(.title2, design: .serif)).lineSpacing(4)
+              .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            Text(item.details).font(.subheadline)
+            ForEach(desk.doc?.items.filter { item.refs.contains($0.id) } ?? []) { page in
+              Button(page.title, systemImage: "doc.richtext") {
+                Task { await desk.open(page) }
+              }.buttonStyle(.bordered)
+            }
+          } else if let url = line.publicSource {
+            Link(destination: url) {
+              Label("Open original · \(url.host ?? "")", systemImage: "arrow.up.right.square")
+            }
+          } else if line.id.hasPrefix("link") {
+            Text("Source link unavailable. Request a replacement in a note.").foregroundStyle(.orange)
+          } else {
+            Text(line.text).font(line.id.hasPrefix("source") ? .headline : .body)
+              .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+          }
+          if !line.id.hasPrefix("link") {
+            Button("Annotate", systemImage: "text.bubble") {
+              block = line.id
+              start()
+            }.font(.caption)
+          }
+        }.id(line.id)
+      }
+      DisclosureGroup("Supporting references") {
+        ForEach(item.blocks.filter { $0.id.hasPrefix("L") }) { line in
+          Text(line.text).font(.callout).textSelection(.enabled).padding(.vertical, 4)
+        }
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading).padding()
+      .background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
   }
 
   private var script: some View {
@@ -737,6 +787,7 @@ struct DeskReview: View {
     }
   }
   func start(_ kind: String = "note", _ initial: String = "", _ reply: String? = nil) {
+    if item.isEvidence && kind == "decision" { block = "" }
     prepare(kind, initial, reply)
     compose = true
   }
@@ -791,7 +842,13 @@ struct DeskReview: View {
         }
         if scoped {
           Section(decisionTitle(decision)) {
-            Text(scopeExplanation).font(.subheadline)
+            if item.isEvidence {
+              Text(item.blocks[0].text).fixedSize(horizontal: false, vertical: true)
+              if decision == "pass" {
+                Text("To add a note, use Annotate separately. Approval requires an unchanged claim.")
+                  .font(.subheadline)
+              }
+            } else { Text(scopeExplanation).font(.subheadline) }
             ForEach(item.questions ?? []) { question in
               Label(question.text, systemImage: "circle.small.filled").font(.subheadline)
             }
@@ -828,20 +885,28 @@ struct DeskReview: View {
         {
           Text("Proposed AI review · " + level.label + ". Enter your reason below.")
         }
-        Section(scoped ? "Notes" : (action == "decision" ? decision.capitalized : action.capitalized)) {
-          TextField(scoped ? notePrompt : "What should happen here?", text: $comment, axis: .vertical)
-            .lineLimit(3...12)
-          if scoped && decision != "pass" {
-            Text("Type or dictate a short note. Recordings are optional attachments.")
-              .font(.footnote).foregroundStyle(.secondary)
+        if scoped && item.isEvidence {
+          if decision != "pass" {
+            Section("What should production check?") {
+              TextField(notePrompt, text: $comment, axis: .vertical).lineLimit(3...12)
+            }
           }
-          Button(
-            voice != nil ? "Stop recording" : (clip == nil ? "Record voice" : "Record again"),
-            systemImage: voice == nil ? "mic" : "stop.fill"
-          ) { record() }
-          if clip != nil, voice == nil { Text("Recording attached").font(.caption) }
-          if let attachment {
-            Image(uiImage: attachment).resizable().scaledToFit().frame(maxHeight: 150)
+        } else {
+          Section(scoped ? "Notes" : (action == "decision" ? decision.capitalized : action.capitalized)) {
+            TextField(scoped ? notePrompt : "What should happen here?", text: $comment, axis: .vertical)
+              .lineLimit(3...12)
+            if scoped && decision != "pass" {
+              Text("Type or dictate a short note. Recordings are optional attachments.")
+                .font(.footnote).foregroundStyle(.secondary)
+            }
+            Button(
+              voice != nil ? "Stop recording" : (clip == nil ? "Record voice" : "Record again"),
+              systemImage: voice == nil ? "mic" : "stop.fill"
+            ) { record() }
+            if clip != nil, voice == nil { Text("Recording attached").font(.caption) }
+            if let attachment {
+              Image(uiImage: attachment).resizable().scaledToFit().frame(maxHeight: 150)
+            }
           }
         }
       }

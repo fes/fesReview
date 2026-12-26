@@ -311,11 +311,7 @@ struct DeskDrive: Codable {
     _ = try DeskStore.refresh(mirror, local: root, expected: doc.id, request: request)
     var sent = Set<String>()
     for e in try DeskStore.events(root, doc) where e.author == ProductionDesk.author {
-      if FileManager.default.fileExists(
-        atPath: root.appendingPathComponent("receipt-" + e.id + ".json").path)
-      {
-        continue
-      }
+      if DeskStore.received(e.id, in: root) { continue }
       for name in e.attachments + ["event-\(e.id).json"] where sent.insert(name).inserted {
         try await session.send(root.appendingPathComponent(name), known: remote)
       }

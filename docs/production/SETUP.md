@@ -138,6 +138,10 @@ python3 -m venv "$HOME/.review-tools"
 
 Use a private desktop client JSON path and a new private state directory per library, both outside shared storage. Restrict permissions to the operator. This process runs the receiver as well. Complete sign-in and read the folder ID from `binding.json` in that directory. Keep tokens, IDs, OAuth configuration and private logs out of source, tickets and examples.
 
+Choose the intended single owner at first sign-in. The first sync creates a private folder and binds it to the library and Drive account. Omit `--watch` for one sync. With `--watch` the connector repeats every 45 seconds. For an existing exchange use `--check` instead to verify the signed-in owner, folder and visible exchange files without transferring content or changing the binding. Sign-in may refresh local credentials. A legacy binding acquires the verified owner on the next normal sync, retaining its folder and queued work.
+
+The connector checks private ownership at each listing and before uploading. It also rechecks the existing index before overwriting it. If access fails, keep the state directory and local queue, check the original account and folder permissions with the operator, then run `--check` before resuming. The connector never adjusts sharing. These checks cannot prevent a sharing change during an upload. Use a dedicated private account and keep the folder private throughout.
+
 For a separately configured iOS build set `REVIEW_DRIVE_CLIENT` to the public iOS client ID and `REVIEW_DRIVE_SCHEME` to its dot-separated components in reverse order using an external Xcode configuration or command-line settings. Never embed the desktop secret. Use **Connection → Advanced → App-created Drive exchange**, enter the authorized folder ID and sign in. This legacy exchange sends separate event files. Use the existing-library flow above for signed device slots. Test access revocation, interruption during attachment upload, retry and receipts from a second device before relying on it. Keep the connector running for automatic returns. No ticket tracker or public service receives feedback.
 
 ## Recovery and release
@@ -271,6 +275,8 @@ The optional `generation` field identifies the exact offer, new and preserved li
 
 
 ## Production rights checklist
+
+For matched sources needing a decision, **Submit private approval** immediately queues just the selected edits through the displayed date and starts sync. It skips saved drafts. Confirm the territory and conditions before submitting. Production verifies producer access for this edition. A receipt only confirms delivery. If the report stays unchanged, ask the operator to check your device’s access.
 
 Use **Save choice** for each source, or **Select sources** to apply a common evidence reference or replacement search. **Submit all** queues the saved choices as one signed response and starts sync. Each affected source shows its status. You can draft additional choices while production processes the report. Recheck stale drafts before sending them. An older receiver needs the batch and anonymous listening update before enabling this workflow.
 

@@ -8,6 +8,7 @@ import SwiftUI
 struct DeskReview: View {
   @ObservedObject var desk: ProductionDesk
   let item: DeskItem
+  let connectionView: () -> AnyView
   @State private var audioRoom: AudioDeskOffer?
   @State private var confirmListener: AudioDeskOffer?
   @State private var activityTime = Date()
@@ -97,6 +98,18 @@ struct DeskReview: View {
     return UIImage(contentsOfFile: desk.file(media.file).path)
   }
 
+  private var pairingHelp: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(desk.deviceDisabled ? "The owner disabled this device. Ask the owner to restore access."
+        : desk.autoLink == nil
+        ? "Ask production for this device’s feedback file, then pair it."
+        : "Production must confirm this device first.")
+      NavigationLink("Open connection and pairing") { connectionView() }
+        .buttonStyle(.borderedProminent)
+      Text("No access? Ask the operator to check your assignment.").font(.footnote)
+    }
+  }
+
   @ViewBuilder private func assignmentControls(_ job: DeskAssignment, listen: Bool) -> some View {
     if !listen && job.mobile == nil {
       DisclosureGroup("Recording candidates · \(job.cues.count) cues") {
@@ -115,17 +128,22 @@ struct DeskReview: View {
       if let outcome = offer.outcome {
         if outcome == "blocked" { Text("Production must check this return. Don’t resubmit.") }
         else if offer.listen && outcome == "held" {
-          if desk.notes.contains(where: { $0.library == desk.doc?.id && $0.item == item.id && $0.anchor["listenerV1"] == offer.token }) {
-            Label("Listener confirmation saved. Sync for the result.", systemImage: "clock")
+          if let status = desk.listenStatus(item, offer: offer) {
+            Label("Listener confirmation · " + status, systemImage: "clock")
             Button("Sync now") { Task { await desk.sync() } }
           } else if desk.paired {
-            Text("The answers arrived without a listener ID. If someone outside production listened without a briefing, hand them the device they used to confirm their answers.")
-            if desk.audioSubmitted(item, token: offer.token) {
+            Text("The answers arrived without a listener ID. Only the original independent listener can confirm them on the device they used.")
+            if desk.audioEvent(item, token: offer.token) != nil {
               Button("Original listener · Confirm answers") { confirmListener = offer }.buttonStyle(.borderedProminent)
             }
-            Text("If you made the episode, heard it before, or can’t verify who listened, give a new listener the clean player.")
-            Button("Start with a new listener") { audioRoom = offer }.buttonStyle(.bordered)
-          } else { Text("Use a paired device to finish this listener review.") }
+            if FileManager.default.fileExists(atPath: ListenDraft.file(desk.root, ListenDraft.key(item, offer)).path) {
+              Text("An unfinished listen is saved. Return this device to the listener who started it.")
+              Button("Resume with the same listener") { audioRoom = offer }.buttonStyle(.bordered)
+            } else {
+              Text("Otherwise, open the private player here for someone outside production who hasn’t heard the mix. Earlier answers stay hidden.")
+              Button("Start with a new listener") { audioRoom = offer }.buttonStyle(.bordered)
+            }
+          } else { pairingHelp }
         } else { Text("Processed by production.") }
       } else if let status = desk.audioStatus(item, token: offer.token) {
         Label(status, systemImage: "clock")
@@ -147,7 +165,7 @@ struct DeskReview: View {
                systemImage: offer.listen ? "headphones" : "waveform") { audioRoom = offer }
             .buttonStyle(.borderedProminent)
         }
-      } else { Text("Pair Auto-Send to return this review.") }
+      } else { pairingHelp }
     } else if let code = job.code {
       let path = "~/Library/Application Support/fesReview/Assignments/\(code)/index.html"
       Text("On the production Mac, use Finder → Go → Go to Folder. Open this file.")
@@ -173,7 +191,7 @@ struct DeskReview: View {
         : "The Mac checks available takes and lists missing lines. No take is selected and no credits are spent.")
         .font(.caption).foregroundStyle(.secondary)
     } else {
-      Text("Pair Auto-Send to create this assignment.").font(.subheadline)
+      pairingHelp
     }
   }
 
@@ -222,7 +240,7 @@ struct DeskReview: View {
         Text("Checks status only. It can’t approve this step.").font(.caption).foregroundStyle(.secondary)
       }
     } else if step.canRequestCheck {
-      Text("Pair Auto-Send to request a check.").font(.caption)
+      pairingHelp
     } else if step.key == nil && step.ok != true {
       Text("Production must restore processing on the Mac.").font(.caption)
     }
@@ -340,9 +358,17 @@ struct DeskReview: View {
           }
           Color.clear.frame(height: 1).id("desk-top")
           productionStatus
+          if desk.decisionStatus(item) == nil, let mode = item.decisionMode {
+            Text(item.isEvidence
+              ? "Compare the claim with original sources. Choose Decide to record a finding or request evidence."
+              : mode == .draft
+                ? "Is this ready for a draft? Read the script and direction, then choose Decide. Approval covers this draft only."
+                : "Choose Decide after review. Notes leave the decision open.")
+              .font(.subheadline)
+          }
           if item.isEvidence { evidence }
           if item.kind != "story" {
-            if activity != nil || item.isEvidence {
+            if activity != nil || item.isEvidence || item.decisionMode != nil {
               DisclosureGroup("AI data access") { accessPanel }.font(.subheadline)
             } else { accessPanel }
           }
@@ -426,7 +452,7 @@ struct DeskReview: View {
       .sheet(item: $confirmListener) { offer in
         NavigationStack {
           List {
-            if let message = desk.notes.first(where: { $0.library == desk.doc?.id && $0.item == item.id && $0.anchor["audioV1"] == offer.token }),
+            if let message = desk.audioEvent(item, token: offer.token),
                let raw = message.anchor["response"],
                let answers = try? JSONDecoder().decode([String:String].self, from: Data(raw.utf8)) {
               ListenerConfirmation(desk: desk, item: item, offer: offer, answers: answers, original: message.id)
@@ -1175,6 +1201,36 @@ private struct RightsPanel: View {
       issue = "Could not save the draft on this device. No choice was sent."
     }
   }
+  @State private var useThrough = Calendar.current.date(byAdding: .day, value: 30, to: Date()) ?? Date()
+  @State private var loaded = false
+  @ViewBuilder private func quickApproval(_ ids: Set<String>) -> some View {
+    if let region = report.sharedTerritory(ids),
+       report.sources.filter({ ids.contains($0.id) }).allSatisfy({ $0.reason == "study" && $0.detail?.lane == "decision" && $0.detail?.outcome == nil }) {
+      VStack(alignment: .leading, spacing: 7) {
+        DatePicker("Private use through", selection: $useThrough, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: .date)
+          .font(.subheadline)
+        if let member = desk.doc?.administration?.members.first(where: { $0.id == desk.autoLink?.identifier }) {
+          Text("Submitting from \(member.user) · \(member.label)").font(.caption)
+        }
+        Text("I confirm permission for this edit and private screening in \(region) through the date shown. Existing credits and conditions apply.")
+          .font(.footnote)
+        Text("Submits now for producer access checks. No public release or spending.").font(.caption)
+        Button(ids.count == 1 ? "Submit private approval" : "Submit private approval · \(ids.count) sources") {
+          do {
+            guard loaded, !unreadable, !pending, ids.isSubset(of: selectable) else {
+              throw ReviewError("Check outstanding choices before approving.")
+            }
+            let choices = try report.privateOverride(ids, through: useThrough)
+            try desk.resolveRightsBatch(item, report.token, decisions: choices)
+            marked.removeAll()
+            choosing = false
+            issue = nil
+            Task { await desk.sync() }
+          } catch { issue = error.localizedDescription }
+        }.buttonStyle(.borderedProminent).disabled(!loaded || unreadable || pending || desk.busy || !ids.isSubset(of: selectable))
+      }
+    }
+  }
   private func sendDrafts() {
     guard !staleDrafts else { return }
     do {
@@ -1199,7 +1255,7 @@ private struct RightsPanel: View {
       } label: {
         HStack {
           VStack(alignment: .leading, spacing: 4) {
-            Text(source.name).font(.subheadline.bold())
+            Text(source.detail == nil ? source.name : source.id + " · " + source.name).font(.subheadline.bold())
             Text(source.detail?.need ?? source.explanation)
               .font(.footnote).foregroundStyle(.secondary)
             if waiting.contains(where: { covers($0, source) }) {
@@ -1214,6 +1270,8 @@ private struct RightsPanel: View {
           Image(systemName: choosing ? (marked.contains(source.id) ? "checkmark.circle.fill" : "circle") : "chevron.right").font(.caption)
         }.padding(.vertical, 6).contentShape(Rectangle())
       }.buttonStyle(.plain)
+        .accessibilityAddTraits(choosing && marked.contains(source.id) ? .isSelected : [])
+        .disabled(choosing && !selectable.contains(source.id))
       Divider()
     }
   }
@@ -1230,7 +1288,8 @@ private struct RightsPanel: View {
             Text("Use a shared decision only if the same terms cover every selected source. Existing drafts are skipped.").font(.footnote)
             if !marked.isEmpty {
               if report.sharedTerritory(marked) != nil {
-                Button("Approve use of \(marked.count)…") { group("screen") }.buttonStyle(.borderedProminent)
+                quickApproval(marked)
+                Button("Enter detailed terms…") { group("screen") }
               } else {
                 Text("Group approval requires matching files and one territory for all selected sources. Open each source for details.").font(.footnote)
               }
@@ -1239,16 +1298,19 @@ private struct RightsPanel: View {
             }
             Button("Cancel selection") { choosing = false; marked.removeAll() }
           } else {
-            Text("\(report.sources.count) permissions open · \(drafts.count) drafts").font(.headline)
-            Text("Review permission for production and private screening. Public release and spending are separate.").font(.footnote)
-            if let next = report.sources.first(where: { selectable.contains($0.id) }) {
-              Text(next.name).bold()
+            if report.openChoices.isEmpty {
+              Text("No decision due. Production must check the remaining sources.").font(.footnote)
+            }
+            if let next = report.openChoices.first(where: { selectable.contains($0.id) }) {
+              Text(next.detail == nil ? next.name : next.id + " · " + next.name).bold()
               Text(next.detail?.need ?? next.explanation).font(.footnote)
               if next.detail?.territory != nil {
-                Button("Approve use…") { startAction = "screen"; selected = next }
-                  .buttonStyle(.borderedProminent)
+                quickApproval([next.id])
+                Button("Enter detailed terms…") { startAction = "screen"; selected = next }
               }
               Button("See evidence and other options") { startAction = ""; selected = next }
+            }
+            if !selectable.isEmpty {
               HStack {
                 Button("Select sources") { choosing = true }
                 Button("Select all (\(selectable.count))") { marked = selectable; choosing = true }
@@ -1257,12 +1319,12 @@ private struct RightsPanel: View {
           }
         }
         if report.last == "refresh" {
-          Text("File check complete. Each use still needs a decision.").font(.footnote)
+          Text("File check complete. Existing use limits still apply.").font(.footnote)
         }
         if choosing {
           list(report.sources)
         } else {
-          DisclosureGroup("Review individual sources (\(report.sources.count))") { list(report.sources) }
+          DisclosureGroup("Source details (\(report.sources.count))") { list(report.sources) }
         }
       } else if report.state == "unavailable" {
         Text("Production couldn’t read the report. Run the check again.")
@@ -1270,7 +1332,8 @@ private struct RightsPanel: View {
         Text("Source checks passed. Production must verify the recording edition before a fresh estimate.")
       }
       if pending {
-        Label("Saved · Waiting for production’s updated report", systemImage: "clock")
+        Label(desk.rightsStatus(item, token: report.token) ?? "Saved on this device", systemImage: "clock")
+        Text("Waiting for an updated report. If it stays unchanged, ask the operator to check this device’s access for this edition.").font(.footnote)
         Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
           .buttonStyle(.bordered).disabled(desk.busy)
       }
@@ -1280,7 +1343,7 @@ private struct RightsPanel: View {
           if let draft = drafts[target] {
             HStack {
               VStack(alignment: .leading) {
-                Text(report.sources.first(where: { $0.id == target })?.name ?? target).font(.subheadline.bold())
+                Text(draft.token != report.token ? "Earlier report · " + target : report.sources.first(where: { $0.id == target })?.name ?? target).font(.subheadline.bold())
                 Text(draft.decision.operation == "screen" ? "Record private screening terms" : draft.decision.note)
                   .font(.caption).foregroundStyle(.secondary)
                 if draft.token != report.token { Text("Review again before sending").font(.caption).foregroundStyle(.orange) }
@@ -1292,14 +1355,16 @@ private struct RightsPanel: View {
           }
         }
         if staleDrafts {
-          Text("The report changed. Reopen each affected source and save the choice again, or remove the draft.").font(.footnote)
+          Text("Earlier drafts stay on this device. Remove a draft if its source has already cleared. Only open sources still need attention.").font(.footnote)
         }
+        if drafts.values.contains(where: { $0.token == report.token }) {
         Button("Submit all (\(drafts.count))") { confirmBatch = true }
           .confirmationDialog("Send \(drafts.count) saved choices to production?", isPresented: $confirmBatch, titleVisibility: .visible) {
             Button("Submit all") { sendDrafts() }
           } message: { Text("Only the drafts listed here will be sent. Production will validate each permission.") }
           .buttonStyle(.borderedProminent)
           .disabled(pending || staleDrafts || !report.allowsBatch(drafts.values.map(\.decision)))
+        }
       }
       if report.state != "enrollment", !pending {
         Button("Check all sources on Mac", systemImage: "arrow.clockwise") { refresh() }
@@ -1308,7 +1373,7 @@ private struct RightsPanel: View {
       }
       if let issue { Text(issue).foregroundStyle(.orange) }
     }
-    .onAppear { loadDrafts() }
+    .onAppear { loadDrafts(); loaded = true }
     .onChange(of: report.token) { _, _ in selected = nil; marked.removeAll(); choosing = false }
     .sheet(item: $selected, onDismiss: { startAction = "" }) { source in
       SourceDecision(source: source, initial: startAction,
@@ -1577,7 +1642,7 @@ private struct GenerationPanel: View {
       if let recovery = plan.recovery {
         RecoveryPanel(desk: desk, item: item, plan: plan, recovery: recovery)
       } else if let ceiling = plan.ceiling {
-        Text("Episode cap · \(ceiling) credits. Open Connection → Users & Permissions to review it.")
+        Text("Episode cap · \(ceiling) credits. Ask the owner to review it in Connection → Users & Permissions.")
       } else {
       Text("Estimated \(plan.credits) credits").font(.headline)
       Text("ElevenLabs · \(plan.numbers.count) new readings").font(.subheadline)
@@ -1602,7 +1667,7 @@ private struct GenerationPanel: View {
         if plan.limit > 0 || plan.reserved > 0 {
           Text("Already committed · \(plan.reserved) credits. Episode limit · \(plan.limit).").font(.footnote)
         }
-        Toggle("Set an episode credit limit", isOn: $allowMore)
+        Toggle("Allow future batches up to an episode limit", isOn: $allowMore)
         if allowMore {
           TextField("Total credits · minimum \(plan.minimum)", text: $budget)
             .keyboardType(.numberPad).textFieldStyle(.roundedBorder)
@@ -1620,7 +1685,11 @@ private struct GenerationPanel: View {
     }
     .confirmationDialog("Authorize an estimated \(plan.credits) ElevenLabs credits?", isPresented: $confirm, titleVisibility: .visible) {
       Button(limit.map { "Authorize with \($0)-credit episode limit" } ?? "Authorize this batch only") { submit() }
-    } message: { Text("Only the listed lines will be sent for speech generation. Playback and selection remain separate.") }
+    } message: {
+      Text(limit == nil
+        ? "Only the listed lines will be sent for speech generation. Playback and selection remain separate."
+        : "This batch and future batches for this episode and cast can run up to the limit without asking again. Playback and selection remain separate.")
+    }
     .alert("Recording request", isPresented: .constant(issue != nil)) {
       Button("OK") { issue = nil }
     } message: { Text(issue ?? "") }
@@ -2023,6 +2092,7 @@ private struct DeskAudioRoom: View {
   @State private var submitted = false
   @State private var listen: ListenDraft
   @State private var draftProblem: String?
+  @State private var listenerWriteFailed = false
   @State private var saveFailed = false
   @State private var returning = false
   @FocusState private var answering: Bool
@@ -2093,18 +2163,22 @@ private struct DeskAudioRoom: View {
           recordingList
         } else if let draftProblem {
           Text(draftProblem)
-        } else if submitted || desk.audioSubmitted(item, token: offer.token) {
+        } else if submitted || desk.listenStatus(item, offer: offer) != nil {
           Section {
-            Label(desk.audioStatus(item, token: offer.token) ?? "Submitted on this device", systemImage: "checkmark.circle")
-            if desk.pendingAudio(item) != nil {
+            Label(desk.listenStatus(item, offer: offer) ?? "Submitted on this device", systemImage: "checkmark.circle")
+            if desk.pendingAudio(item) != nil || offer.outcome == "held" {
               Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
             }
             Text("Please return the device to its owner.")
           }
         } else if !blind {
           Section {
-            Text("Give the device to someone new to this episode. Only the player and questions will appear.")
-            if returning { Label("Draft saved on this device", systemImage: "bookmark") }
+            if returning {
+              Label("Draft saved on this device", systemImage: "bookmark")
+              Text("Only the listener who started this draft should reopen it.")
+            } else {
+              Text("Give the device to someone new to this episode. Only the player and questions will appear.")
+            }
             Button(returning ? "Resume with the same listener" : "Open private player") { blind = true }
           }
         } else { firstListen }
@@ -2131,6 +2205,10 @@ private struct DeskAudioRoom: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button(blind && !submitted ? "Save & close" : "Close") {
+            if listenerWriteFailed {
+              player.issue = "Retry saving listener details or discard the unsaved changes before closing."
+              return
+            }
             pauseFirstListen()
             if blind && !submitted && !saveListen() { player.issue = "Couldn’t save. Keep this screen open and retry."; return }
             player.stop()
@@ -2371,11 +2449,13 @@ private struct DeskAudioRoom: View {
           Text("Send your answers to production? You can still go back and change them.")
           if !(listen.moments ?? []).isEmpty {
             Text("Timed notes will be sent with these answers.").font(.footnote)
-            momentEditor
+            // Keep the confirmation form mounted until its pending edits are saved or discarded.
+            momentEditor.disabled(listenerWriteFailed)
           }
           if offer.outcome == "held" {
-            if let fields = try? listen.payload(item, offer), momentsFinished {
-              ListenerConfirmation(desk: desk, item: item, offer: offer, answers: fields, original: "fresh")
+            if (!saveFailed || listenerWriteFailed), let fields = try? listen.payload(item, offer), momentsFinished {
+              ListenerConfirmation(desk: desk, item: item, offer: offer, answers: fields, original: "fresh",
+                reportSaveFailure: { listenerWriteFailed = $0 })
             } else { Text("Complete the answers and timed notes first.") }
           } else {
             Button("Submit first listen") { submitListen() }.buttonStyle(.borderedProminent)
@@ -2383,14 +2463,14 @@ private struct DeskAudioRoom: View {
           }
         }
         HStack {
-          Button("Previous") { go(index - 1) }.disabled(index == 0)
+          Button("Previous") { go(index - 1) }.disabled(index == 0 || listenerWriteFailed)
           Spacer()
           if index < pages.count {
             Button("Next") { go(index + 1) }
               .disabled(pages[index].0 != "correction" && !nonempty(listen.answers[pages[index].0]))
           }
         }.buttonStyle(.bordered)
-        if !saveFailed { Label("Draft saved on this device · not submitted", systemImage: "bookmark").font(.footnote) }
+        if !saveFailed && !listenerWriteFailed { Label("Draft saved on this device · not submitted", systemImage: "bookmark").font(.footnote) }
       }
     }
   }
@@ -2706,13 +2786,36 @@ private struct ListenerConfirmation: View {
   let offer: AudioDeskOffer
   let answers: [String:String]
   let original: String
+  var reportSaveFailure: (Bool) -> Void = { _ in }
   @Environment(\.dismiss) private var dismiss
-  @State private var reviewer = ""
-  @State private var evidence = ""
-  @State private var seconds = ""
-  @State private var setup = ""
-  @State private var repair = ""
-  @State private var kind = "edit"
+  @State private var discardDetails = false
+  @State private var details = ListenerDetails(binding: "")
+  @State private var loadFailed = false
+  @State private var saveFailed = false
+  private var key: String {
+    ListenerDetails.key(item, offer, original: original, author: ProductionDesk.author)
+  }
+  private func restore() {
+    confirmed = false
+    do {
+      details = try ListenerDetails.load(desk.root, key)
+      loadFailed = false
+    } catch { loadFailed = true }
+  }
+  private func save() {
+    guard details.binding == key, !loadFailed else { return }
+    do {
+      try details.persist(desk.root)
+      saveFailed = false
+    } catch { saveFailed = true }
+  }
+  private func field(_ path: WritableKeyPath<ListenerDetails, String>) -> Binding<String> {
+    Binding(get: { details[keyPath: path] }, set: { value in
+      details[keyPath: path] = value
+      confirmed = false
+      save()
+    })
+  }
   @State private var confirmed = false
   @State private var issue = ""
   private var needsRepair: Bool { !["3","?"].contains(answers["score"] ?? "") }
@@ -2721,28 +2824,46 @@ private struct ListenerConfirmation: View {
     return n * offer.fps
   }
   private func send() {
-    guard confirmed, desk.paired, let time = frame(seconds), !reviewer.trimmingCharacters(in: .whitespaces).isEmpty,
+    let reviewer = details.reviewer, evidence = details.evidence
+    guard confirmed, !saveFailed, !loadFailed, details.binding == key, desk.paired, let time = frame(details.seconds), !reviewer.trimmingCharacters(in: .whitespaces).isEmpty,
       !evidence.trimmingCharacters(in: .whitespaces).isEmpty, let current = desk.doc?.steps?[item.id]?.assignment?.mobile,
       current.token == offer.token, current.outcome == "held", current.sha256 == offer.sha256 else {
       issue = "Check your listener ID, example and time, or sync to check this episode."; return
     }
     var fields = ["reviewer":reviewer, "evidence":evidence, "frame":String(time), "confirmed":"complete-first-listen"]
     if needsRepair {
-      guard let start = frame(setup), start <= time, !repair.trimmingCharacters(in: .whitespaces).isEmpty else {
+      guard let start = frame(details.setup), start <= time, !details.repair.trimmingCharacters(in: .whitespaces).isEmpty else {
         issue = "Give an earlier setup time and a suggested correction."; return
       }
-      fields["setup"] = String(start); fields["action"] = kind; fields["correction"] = repair
+      fields["setup"] = String(start); fields["action"] = details.kind; fields["correction"] = details.repair
     }
     do {
-      let data = try JSONEncoder().encode(["answers":answers,"fields":fields])
-      guard data.count < 64000 else { throw ReviewError("Shorten your example.") }
-      try desk.add(item, action: "note", text: "Independent listener confirmation",
-        anchor: ["listenerV1":offer.token,"original":original,"response":String(decoding:data,as:UTF8.self)])
+      try desk.confirmListen(item, offer: offer, original: original, answers: answers, fields: fields)
+      try? FileManager.default.removeItem(at: ListenerDetails.file(desk.root, key))
       dismiss()
     } catch { issue = error.localizedDescription }
   }
   var body: some View {
     Section("For the listener only") {
+      if loadFailed {
+        Text("Unlock the device to recover the saved listener details.")
+        Button("Retry") { restore() }
+      } else if details.binding == key {
+        confirmationForm
+      } else { ProgressView() }
+    }
+    .task(id: key) { restore() }
+    .onChange(of: saveFailed) { _, failed in reportSaveFailure(failed) }
+    .interactiveDismissDisabled(saveFailed)
+    .confirmationDialog("Discard only the latest unsaved listener details?",
+      isPresented: $discardDetails, titleVisibility: .visible) {
+      Button("Discard unsaved changes", role: .destructive) {
+        saveFailed = false
+        restore()
+      }
+    }
+  }
+  @ViewBuilder private var confirmationForm: some View {
       Text("Use a consistent listener ID, different from the editor. Your ID and answers go to production through the private review folder.")
       ForEach(answers.keys.filter { !$0.hasPrefix("$") }.sorted(), id: \.self) { key in
         VStack(alignment: .leading) {
@@ -2750,17 +2871,21 @@ private struct ListenerConfirmation: View {
           Text(answers[key] ?? "")
         }
       }
-      TextField("Listener ID", text: $reviewer)
-      TextField("What sound or line helped or confused you?", text: $evidence, axis: .vertical)
-      TextField("When, in seconds from the start (0–\((offer.frames - 1) / offer.fps))", text: $seconds).keyboardType(.numberPad)
+      TextField("Listener ID", text: field(\.reviewer))
+      TextField("What sound or line helped or confused you?", text: field(\.evidence), axis: .vertical)
+      TextField("When, in seconds from the start (0–\((offer.frames - 1) / offer.fps))", text: field(\.seconds)).keyboardType(.numberPad)
       if needsRepair {
-        TextField("Setup time in seconds", text: $setup).keyboardType(.numberPad)
-        Picker("Suggested change",selection:$kind) { Text("Edit").tag("edit"); Text("Voice").tag("voice") }
-        TextField("What needs to change?",text:$repair)
+        TextField("Setup time in seconds", text: field(\.setup)).keyboardType(.numberPad)
+        Picker("Suggested change",selection:field(\.kind)) { Text("Edit").tag("edit"); Text("Voice").tag("voice") }
+        TextField("What needs to change?",text:field(\.repair))
       }
       Toggle("These are my answers. I heard the full mix for the first time without a briefing and had no production role.", isOn: $confirmed)
       if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
-      Button("Confirm and submit") { send() }.disabled(!confirmed)
-    }
+      if saveFailed {
+        Text("Listener details couldn’t be saved. Retry before leaving.").foregroundStyle(.orange)
+        Button("Retry save") { save() }
+        Button("Discard unsaved changes…", role: .destructive) { discardDetails = true }
+      }
+      Button("Confirm and submit") { send() }.disabled(!confirmed || saveFailed)
   }
 }

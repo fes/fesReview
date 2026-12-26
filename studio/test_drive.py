@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 import drive
 import review as r
@@ -64,3 +65,108 @@ class TransportTest(unittest.TestCase):
                 r.digest(root / "event-a.json"),
             )
             self.assertEqual(len(list(inbox.rglob("event-*"))), 1)
+
+
+class DestinationTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.link = Path(tmp.name) / "binding.json"
+        self.doc = dict(id="library", title="Trial")
+        self.service = Mock()
+        self.user = self.service.about().get().execute
+        self.user.return_value = {"user": {"permissionId": "owner"}}
+        self.api = self.service.files()
+        self.info = dict(id="folder", mimeType=drive.FOLDER, shared=False,
+                         ownedByMe=True, trashed=False, owners=[{"permissionId": "owner"}])
+        self.index = dict(self.info, id="index", name="production.json", parents=["folder"],
+                          mimeType="application/json", sha256Checksum="old")
+        self.api.get.return_value.execute.side_effect = [self.info] * 10
+        self.api.create.return_value.execute.return_value = {"id": "folder"}
+        self.api.list.return_value.execute.return_value = {"files": []}
+        self.binding = dict(library="library", folder="folder", owner="owner")
+
+    def test_new_binding_pins_account_and_recovers_after_interruption(self):
+        self.api.get.return_value.execute.side_effect = [ConnectionError, self.info]
+        with self.assertRaises(ConnectionError):
+            drive.bind(self.service, self.link, self.doc)
+        self.assertEqual(r.read(self.link), self.binding)
+        self.assertEqual(drive.bind(self.service, self.link, self.doc), self.binding)
+        self.api.create.assert_called_once()
+        self.assertTrue(self.api.create.call_args.kwargs["ignoreDefaultVisibility"])
+
+    def test_private_legacy_binding_is_preserved_until_verified(self):
+        legacy = dict(library="library", folder="folder")
+        r.put(self.link, r.encode(legacy))
+        self.api.get.return_value.execute.side_effect = [dict(self.info, shared=True), self.info, self.info]
+        with self.assertRaises(drive.DestinationError):
+            drive.bind(self.service, self.link, self.doc)
+        self.assertEqual(r.read(self.link), legacy)
+        self.assertEqual(drive.bind(self.service, self.link, self.doc, check=True), self.binding)
+        self.assertEqual(r.read(self.link), legacy)
+        self.assertEqual(drive.bind(self.service, self.link, self.doc), self.binding)
+        self.assertEqual(r.read(self.link), self.binding)
+        self.api.create.assert_not_called()
+
+    def test_invalid_account_or_destination_prevents_transfers(self):
+        with self.assertRaises(drive.DestinationError):
+            drive.bind(self.service, self.link, self.doc, check=True)
+        self.assertFalse(self.link.exists())
+        for field, value in (("shared", True), ("shared", None), ("trashed", True),
+                             ("owners", [{"permissionId": "other"}]), ("ownedByMe", False),
+                             ("mimeType", "text/plain"), ("id", "other")):
+            with self.subTest(field=field):
+                self.api.get.return_value.execute.side_effect = [dict(self.info, **{field: value})]
+                with self.assertRaises(drive.DestinationError):
+                    drive.Drive(self.service, self.binding)
+        for account in ({}, {"user": {"permissionId": "other"}}):
+            self.user.return_value = account
+            with self.assertRaises(drive.DestinationError):
+                drive.Drive(self.service, self.binding)
+        self.api.list.assert_not_called()
+        self.api.create.assert_not_called()
+        self.api.update.assert_not_called()
+
+    def test_changed_access_between_listing_and_send(self):
+        path = self.link.parent / "production.json"
+        r.put(path, r.encode(self.doc))
+        remote = drive.Drive(self.service, self.binding)
+        self.user.return_value = {"user": {"permissionId": "other"}}
+        with self.assertRaises(drive.DestinationError):
+            remote.send(path)
+        self.user.return_value = {"user": {"permissionId": "owner"}}
+        self.api.get.return_value.execute.side_effect = [dict(self.info, shared=True)]
+        with self.assertRaises(drive.DestinationError):
+            remote.send(path)
+        self.api.create.assert_not_called()
+        self.api.update.assert_not_called()
+        self.assertEqual(r.read(path), self.doc)
+
+    def test_shared_or_moved_index_is_never_overwritten(self):
+        path = self.link.parent / "production.json"
+        r.put(path, r.encode(self.doc))
+        self.api.list.return_value.execute.return_value = {"files": [dict(self.index, shared=True)]}
+        with self.assertRaises(drive.DestinationError):
+            drive.Drive(self.service, self.binding)
+        self.api.list.return_value.execute.return_value = {"files": [self.index]}
+        remote = drive.Drive(self.service, self.binding)
+        for bad in (dict(self.index, shared=True), dict(self.index, parents=["other"])):
+            self.api.get.return_value.execute.side_effect = [self.info, bad]
+            with self.assertRaises(drive.DestinationError):
+                remote.send(path)
+        self.api.update.assert_not_called()
+        self.api.create.assert_not_called()
+
+    def test_private_index_update_and_replay(self):
+        path = self.link.parent / "production.json"
+        r.put(path, r.encode(self.doc))
+        self.api.list.return_value.execute.return_value = {"files": [self.index]}
+        self.api.get.return_value.execute.side_effect = [self.info, self.info, self.index]
+        remote = drive.Drive(self.service, self.binding)
+        updated = dict(self.index, sha256Checksum=r.digest(path))
+        self.api.update.return_value.next_chunk.return_value = (None, updated)
+        with patch.dict("sys.modules", {"googleapiclient.http": Mock()}):
+            remote.send(path)
+            remote.send(path)
+        self.api.update.assert_called_once()
+        self.api.create.assert_not_called()

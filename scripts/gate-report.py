@@ -6,6 +6,8 @@ from pathlib import Path
 import argparse
 import sys
 
+import context_review
+
 repo = Path(__file__).resolve().parents[1]
 
 
@@ -32,6 +34,21 @@ def status(graph, candidate, evidence, folder):
                     ):
                         result = "stale"
                         break
+        if key in {"comprehension", "release"} and result == "passed" and not blocked:
+            if row.get("parent_digest") != context_review.fingerprint(evidence[parents[0]]):
+                result = "stale"
+        if key == "comprehension" and result == "passed":
+            # A generic "passed" artifact cannot attest to a successful novice task.
+            try:
+                observations = context_review.report(
+                    row.get("base"), candidate, context_review.external(folder)
+                )
+                if any(r["states"]["verification"] != "passed" for r in observations.values()):
+                    result = "partial"
+                elif row.get("context_digest") != context_review.fingerprint(observations):
+                    result = "stale"
+            except (ValueError, OSError):
+                result = "stale"
         results[key] = result if not blocked else "blocked"
         print(
             key,

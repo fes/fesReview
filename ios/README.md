@@ -171,7 +171,7 @@ xcodebuild -project ios/fesReview.xcodeproj -scheme fesReview -configuration Rel
 
 For the simulator check, boot an iPhone in Simulator and run `scripts/smoke-ios.sh <UDID>` from the repository root with Rust on PATH. It uses a disposable bundle and a synthetic variable-frame-rate movie. It checks playback, frame bounds, screenshot resolution, edits, recovery, invalid imports, folder access, ZIP linking and copy import, conflicts, deletion, merging and reopening both the adjacent review and the exported ZIP through the desktop Rust model. Simulator checks are compiled out of normal builds.
 
-For physical acceptance, test microphone permission, Bluetooth routing, speech model installation and retry in airplane mode. Interrupt recording by locking the phone. Check the recovered audio after reopening. Verify Files import from your preferred provider, landscape rotation, text entry and sharing to your Mac.
+After TestFlight distribution, optional device testing can cover microphone permission, Bluetooth routing, speech model installation and retry in airplane mode. Interrupt recording by locking the phone. Check the recovered audio after reopening. Verify Files import from your preferred provider, landscape rotation, text entry and sharing to your Mac.
 
 
 ## Production tasks and delivery

@@ -10,7 +10,24 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: python3 -B scripts/check-boundary.py
+      - run: python3 -B scripts/context_review.py check
+      - run: python3 -B -m unittest discover -s scripts -p 'test_context*.py'
+      - name: Generate review loops and copy comparison
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]]; then BASE=$(git rev-list --max-parents=0 HEAD | head -1); fi
+          python3 -B scripts/context_review.py plan --base "$BASE" --candidate "$GITHUB_SHA" > "$RUNNER_TEMP/loops.json"
+          python3 -B scripts/context_review.py changes --base "$BASE" --candidate "$GITHUB_SHA" > "$RUNNER_TEMP/copy.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: context-review-plan
+          path: |
+            ${{ runner.temp }}/loops.json
+            ${{ runner.temp }}/copy.json
       - run: python3 -B -m unittest discover -s studio
       - uses: dtolnay/rust-toolchain@stable
         with:

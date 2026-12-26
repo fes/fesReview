@@ -98,6 +98,76 @@
       else { throw ReviewError("First listen was not queued.") }
     }
 
+    private func checkListenerDetails(_ item: DeskItem, _ held: AudioDeskOffer, _ prior: DeskEvent) throws {
+      let savedNotes = notes
+      defer { notes = savedNotes }
+      let other = "other-device"
+      let fresh = ListenerDetails.key(item, held, original: "fresh", author: Self.author)
+      let original = ListenerDetails.key(item, held, original: prior.id, author: Self.author)
+      let foreign = ListenerDetails.key(item, held, original: "fresh", author: other)
+      var details = ListenerDetails(binding: fresh)
+      details.reviewer = "Reader"
+      details.evidence = "Bell"
+      details.seconds = "3"
+      details.setup = "1"
+      details.repair = "Earlier cue"
+      details.kind = "voice"
+      try details.persist(root)
+      let bytes = try Data(contentsOf: ListenerDetails.file(root, fresh))
+      guard try ListenerDetails.load(root, fresh) == details,
+        try ListenerDetails.load(root, original) == ListenerDetails(binding: original),
+        try ListenerDetails.load(root, foreign) == ListenerDetails(binding: foreign),
+        !String(decoding: bytes, as: UTF8.self).contains("confirmed")
+      else { throw ReviewError("Listener details leaked or failed to resume.") }
+      func imported(_ anchor: [String:String]) -> DeskEvent {
+        DeskEvent(version: 1, library: prior.library, id: prior.id, author: other,
+          item: prior.item, action: "note", text: prior.text, revision: prior.revision,
+          parent: nil, created: prior.created, anchor: anchor, attachments: [])
+      }
+      notes = [imported(prior.anchor)]
+      let raw = Data((prior.anchor["response"] ?? "").utf8)
+      let answers = try JSONDecoder().decode([String:String].self, from: raw)
+      guard audioEvent(item, token: held.token) == nil,
+        (try? confirmListen(item, offer: held, original: prior.id, answers: answers, fields: [:])) == nil
+      else { throw ReviewError("Another device exposed the original listener.") }
+      notes = [imported(["listenerV1": held.token]), prior]
+      guard listenStatus(item, offer: held) != nil,
+        (try? confirmListen(item, offer: held, original: prior.id, answers: answers, fields: [:])) == nil
+      else { throw ReviewError("Another device already confirmed this listen.") }
+    }
+
+    private func checkHeldListen(_ item: DeskItem, _ original: AudioDeskOffer) throws {
+      let snapshot = doc
+      defer { doc = snapshot }
+      var held = original
+      held.outcome = "held"
+      guard let prior = audioEvent(item, token: original.token),
+        listenStatus(item, offer: original) != nil else { throw ReviewError("Missing original response.") }
+      let key = ListenDraft.key(item, held)
+      var fresh = try ListenDraft.load(root, key)
+      let fields = ["reviewer":"New listener", "evidence":"A bell", "frame":"0", "confirmed":"complete-first-listen"]
+      guard fresh == ListenDraft(binding: key),
+        (try? confirmListen(item, offer: held, original: "fresh", answers: [:], fields: fields)) == nil
+      else { throw ReviewError("First listener leaked into a new attempt.") }
+      doc?.steps?[item.id]?.assignment?.mobile = held
+      try checkListenerDetails(item, held, prior)
+      guard listenStatus(item, offer: held) == nil,
+        (try? confirmListen(item, offer: held, original: "fresh", answers: [:], fields: fields)) == nil,
+        (try? confirmListen(item, offer: held, original: prior.id, answers: [:], fields: fields)) == nil
+      else { throw ReviewError("Held listen blocked a new attempt or allowed incomplete answers.") }
+      fresh.complete = true
+      fresh.answers = ["retelling":"Different account", "heard":"A bell", "score":"3", "clue":"None"]
+      try fresh.persist(root)
+      let answers = try fresh.payload(item, held)
+      try confirmListen(item, offer: held, original: "fresh", answers: answers, fields: fields)
+      guard let sent = audioEvent(item, token: held.token, confirmation: true), sent.id != prior.id,
+        sent.anchor["original"] == "fresh", listenStatus(item, offer: held) != nil,
+        audioEvent(item, token: original.token)?.id == prior.id,
+        try ListenDraft.load(root, ListenDraft.key(item, original)).answers["retelling"] == "A turn",
+        (try? confirmListen(item, offer: held, original: "fresh", answers: answers, fields: fields)) == nil
+      else { throw ReviewError("Listener confirmation repeated or replaced the original.") }
+    }
+
     private func checkSequence() throws {
       let lines = (1...7).map { n in
         AudioDeskOffer.Line(number: n, role: "Reader", text: "Cue", take: n == 4 ? nil : "demo", flags: n == 2 ? 1 : 0)
@@ -203,6 +273,20 @@
               throw ReviewError(error ?? "Missing exact receipt after reopening.")
             }
           }
+          if step == "decisionReceipt", let event = notes.first(where: { $0.action == "decision" }) {
+            let receiptURL = file("receipt-\(event.id).json")
+            let validReceipt = try Data(contentsOf: receiptURL)
+            let wrong = DeskStore.Receipt(event: event.id, sha256: String(repeating: "0", count: 64))
+            try JSONEncoder().encode(wrong).write(to: receiptURL, options: .atomic)
+            defer { try? validReceipt.write(to: receiptURL, options: .atomic) }
+            guard decisionStatus(row) != "Decision received", pending == 1, outgoing.count == 1,
+              (try? DeskStore.acceptReceipt(JSONEncoder().encode(wrong), id: event.id, in: root)) == nil
+            else { throw ReviewError("Mismatched receipt treated as delivered.") }
+            try DeskStore.acceptReceipt(validReceipt, id: event.id, in: root)
+            guard decisionStatus(row) == "Decision received", pending == 0, outgoing.isEmpty,
+              try DeskStore.events(root, d).count == 1
+            else { throw ReviewError("Exact receipt did not recover the original decision.") }
+          }
           let output = docs.appendingPathComponent("tablet-feedback.json")
           if step == "decisions" {
             await connectFeedback(output)
@@ -224,6 +308,12 @@
             await sync(quiet: true)
             guard pollSeconds == 90, status == "Up to date · Auto-Send"
             else { throw ReviewError("Paired feedback did not become idle.") }
+            let beforeDisable = doc
+            doc?.administration = DeskAdministration(token: "fixture", admins: [], scopes: [],
+              members: [.init(id: link.identifier, user: "Tester", label: "Device", enabled: false,
+                              owner: false, rules: [:], research: [])], limits: [:], history: [])
+            guard deviceDisabled, !self.paired, !canPair else { throw ReviewError("Disabled device retained access.") }
+            doc = beforeDisable
             func changeState(_ state: DeskRequest.State) async throws -> DeskManifest {
               let updated = DeskManifest(work: paired.work?.map {
                 $0.item == reference.id ? DeskRequest(item: reference.id, label: "Source", state: state) : $0
@@ -560,6 +650,7 @@
               (try? returnAudio(reference, offer: listening, fields: [:])) == nil else {
               throw ReviewError("Repeated listening response.")
             }
+            try checkHeldListen(reference, listening)
             try checkSequence()
             let checklist = RightsChecklist(token: check, state: "blocked", last: "none", count: 0,
               sources: [.init(id: "S001", kind: "voice", reason: "study", shots: [])])
@@ -587,7 +678,26 @@
               !pair.allowsBatch([.init(target:"all",operation:"screen",note:termsText)]) else {
               throw ReviewError("Group approval lost source scope.")
             }
-            guard rightsHeld.valid, rightsHeld.openChoices.isEmpty, rightsHeld.progress.contains("Producer review"),
+            let limit = Date().addingTimeInterval(86400)
+            recorded.outcome = nil
+            let eligible = RightsChecklist(token: check, state: "blocked", last: "none", count: 2,
+              sources: pair.sources.map { var row = $0; row.detail = recorded; return row })
+            let evidenceOnly = RightsChecklist.Detail(title: "Sample", origin: "Collection", preview: "Image",
+              basis: "Source", need: "Verify", credit: "Museum", lane: "evidence", territory: "Local", fileCheck: "matched")
+            let evidenceReport = RightsChecklist(token: check, state: "blocked", last: "none", count: 1,
+              sources: [.init(id: "S002", kind: "visual", reason: "study", shots: [1], detail: evidenceOnly)])
+            guard evidenceReport.valid, evidenceReport.openChoices.isEmpty,
+              (try? evidenceReport.privateOverride(["S002"], through: limit)) == nil
+            else { throw ReviewError("Approved a source still awaiting evidence.") }
+            let overrides = try eligible.privateOverride(["S001","S002"], through: limit)
+            guard pair.allowsBatch(overrides), overrides.map(\.target) == ["S001","S002"],
+              overrides.allSatisfy({ $0.operation == "screen" && $0.note.contains("Producer override") && $0.note.contains("Museum") }),
+              (try? eligible.privateOverride(["S001","S003"], through: limit)) == nil,
+              (try? eligible.privateOverride(["S001"], through: .distantPast)) == nil,
+              (try? report.privateOverride(["S002"], through: limit)) == nil,
+              (try? rightsHeld.privateOverride(["S002"], through: limit)) == nil
+            else { throw ReviewError("Invalid producer override.") }
+            guard rightsHeld.valid, rightsHeld.openChoices.isEmpty, rightsHeld.progress.contains("Production checks"),
               report.openChoices.count == 3, rightsHeld.allows("screen", target: "S002", note: termsText),
               !report.allows("screen", target: "S002", note: termsText),
               !rightsHeld.allows("screen", target: "visual", note: termsText),
@@ -621,6 +731,16 @@
               questions: [:], frames: 0, fps: 0)
             var retry = RecordingEstimate(token: priority, state: "held", credits: 10, reserved: 10,
               limit: 0, numbers: [1], preserved: [], recovery: .init(token:check,kind:"rate",missing:[1],cost:10))
+            var capped = quote
+            capped.ceiling = 0
+            var mixed = retry
+            mixed.ceiling = 12
+            var hold = retry
+            hold.recovery = nil
+            hold.ceiling = 0
+            guard !capped.valid(enabled), !capped.mayApprove, !mixed.valid(enabled),
+              hold.valid(enabled), !hold.mayApprove
+            else { throw ReviewError("Episode cap allowed an order or interfered with a valid hold.") }
             guard retry.valid(enabled) else { throw ReviewError("Missing retry.") }
             retry.recovery = .init(token:check,kind:"rate",missing:[2],cost:11)
             guard !retry.valid(enabled) else { throw ReviewError("Invalid retry.") }
@@ -637,6 +757,9 @@
             try resolveRightsBatch(reference, check, decisions: [creditChoice, evidenceChoice])
             guard notes.count == countBeforeRights + 1, notes.first?.anchor["rightsV2"] == check,
               pendingRights(reference, check) == ["S002","S003"],
+              rightsStatus(reference, token: check)?.contains("awaiting receipt") == true,
+              rightsStatus(reference, token: priority) == nil,
+              rightsStatus(row, token: check) == nil,
               (try? resolveRightsBatch(reference, check, decisions: [creditChoice])) == nil
             else { throw ReviewError("Split or repeated source instructions.") }
             await Task.yield()
@@ -711,7 +834,7 @@
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
-            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 7),
+            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 8),
             d.assigned(notes, author: Self.author).isEmpty
           else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }
         } else if step == "index" {

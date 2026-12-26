@@ -10,6 +10,69 @@ import time
 import review as r
 
 SCOPE = "https://www.googleapis.com/auth/drive.file"
+FOLDER = "application/vnd.google-apps.folder"
+ACCESS = "id,name,mimeType,parents,trashed,ownedByMe,owners(permissionId),shared"
+
+
+class DestinationError(ValueError):
+    """Safe to display. Do not include remote metadata or account identifiers."""
+
+
+def account(service):
+    user = service.about().get(fields="user(permissionId)").execute().get("user", {})
+    owner = user.get("permissionId")
+    if not r.code(owner):
+        raise DestinationError("Cannot verify the signed-in Drive account.")
+    return owner
+
+
+def private_object(info, owner):
+    if not (
+        info.get("ownedByMe") is True
+        and info.get("shared") is False
+        and info.get("trashed") is False
+        and info.get("owners") == [{"permissionId": owner}]
+    ):
+        raise DestinationError("Check private ownership and sharing of the folder and files.")
+
+
+def verify_destination(service, folder, owner):
+    if not r.code(folder) or account(service) != owner:
+        raise DestinationError("Check the original folder and sign in with its owner account.")
+    info = service.files().get(fileId=folder, fields=ACCESS).execute()
+    if info.get("id") != folder or info.get("mimeType") != FOLDER:
+        raise DestinationError("Cannot verify the original exchange folder.")
+    private_object(info, owner)
+
+
+def bind(service, link, doc, check=False):
+    if link.exists() or link.is_symlink():
+        binding = r.read(link)
+        r.need(isinstance(binding, dict) and binding.get("library") == doc["id"],
+               "Wrong production binding")
+        # Older private bindings named just the folder and library. Only the
+        # verified owner of that same folder can upgrade them.
+        owner = binding["owner"] if "owner" in binding else account(service)
+        verify_destination(service, binding.get("folder"), owner)
+        if "owner" not in binding:
+            binding["owner"] = owner
+            if not check:
+                r.put(link, r.encode(binding), replace=True)
+        return binding
+    if check:
+        raise DestinationError("No binding yet. Start a normal sync to create a private folder.")
+    owner = account(service)
+    folder = service.files().create(
+        body=dict(name=doc["title"], mimeType=FOLDER),
+        ignoreDefaultVisibility=True,
+        fields="id",
+    ).execute()["id"]
+    r.need(r.code(folder), "Invalid folder")
+    binding = dict(library=doc["id"], folder=folder, owner=owner)
+    # Keep the folder ID even if verification is interrupted. Resume in place.
+    r.put(link, r.encode(binding))
+    verify_destination(service, folder, owner)
+    return binding
 
 
 def connect(client, home):
@@ -36,21 +99,22 @@ def connect(client, home):
             host="127.0.0.1", port=0, authorization_prompt_message=None
         )
     r.put(auth, credentials.to_json().encode(), replace=True)
-    return build("drive", "v3", credentials=credentials, cache_discovery=False).files()
+    return build("drive", "v3", credentials=credentials, cache_discovery=False)
 
 
 class Drive:
-    def __init__(self, api, folder):
-        r.need(r.code(folder), "Invalid folder")
-        self.api, self.folder = api, folder
+    def __init__(self, service, binding):
+        self.service, self.api = service, service.files()
+        self.folder, self.owner = binding["folder"], binding["owner"]
+        verify_destination(service, self.folder, self.owner)
         self.files = {}
         token = None
         while True:
-            page = api.list(
-                q=f"'{folder}' in parents and trashed = false",
+            page = self.api.list(
+                q=f"'{self.folder}' in parents and trashed = false",
                 pageToken=token,
                 pageSize=1000,
-                fields="nextPageToken,files(id,name,size,sha256Checksum)",
+                fields=f"nextPageToken,files({ACCESS},size,sha256Checksum)",
             ).execute()
             for f in page.get("files", []):
                 name = f["name"]
@@ -59,6 +123,7 @@ class Drive:
                     or re.fullmatch(r.BLOB, name)
                     or re.fullmatch(r"(event|receipt)-" + r.CODE + r"\.json", name)
                 ):
+                    private_object(f, self.owner)
                     r.need(
                         name not in self.files,
                         "Duplicate Drive filenames. Resolve manually.",
@@ -93,13 +158,20 @@ class Drive:
             r.put(target, file)
 
     def send(self, path):
-        from googleapiclient.http import MediaFileUpload
-
         name, digest = path.name, r.digest(path)
         old = self.files.get(name)
         if old and old["sha256Checksum"] == digest:
             return
         r.need(not old or name == "production.json", "Conflicting Drive object")
+        verify_destination(self.service, self.folder, self.owner)
+        if old:
+            current = self.api.get(fileId=old["id"], fields=ACCESS).execute()
+            private_object(current, self.owner)
+            if (current.get("id") != old["id"] or current.get("name") != name
+                    or current.get("parents") != [self.folder]):
+                raise DestinationError("The exchange index moved or changed. Check the original folder.")
+        from googleapiclient.http import MediaFileUpload
+
         params = dict(
             media_body=MediaFileUpload(
                 str(path), chunksize=4 * 1024 * 1024, resumable=True
@@ -110,7 +182,7 @@ class Drive:
             job = self.api.update(fileId=old["id"], **params)
         else:
             job = self.api.create(
-                body={"name": name, "parents": [self.folder]}, **params
+                body={"name": name, "parents": [self.folder]}, ignoreDefaultVisibility=True, **params
             )
         response = None
         while response is None:
@@ -152,7 +224,9 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ("root", "inbox", "client", "state"):
         parser.add_argument(name, type=r.private)
-    parser.add_argument("--watch", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--watch", action="store_true", help="Check and sync every 45 seconds")
+    modes.add_argument("--check", action="store_true", help="Verify an existing exchange without transferring data")
     args = parser.parse_args()
     r.need(
         all(
@@ -162,24 +236,26 @@ def main():
         "Keep credentials and inbox outside the exchange",
     )
     doc = r.load(args.root)
-    api = connect(args.client, args.state)
-    link = args.state / "binding.json"
-    if not link.exists():
-        folder = api.create(
-            body=dict(name=doc["title"], mimeType="application/vnd.google-apps.folder"),
-            fields="id",
-        ).execute()["id"]
-        r.put(link, r.encode(dict(library=doc["id"], folder=folder)))
-    binding = r.read(link)
-    r.need(binding["library"] == doc["id"], "Wrong production binding")
-    print("The private folder ID is in the local binding file.", flush=True)
+    service = connect(args.client, args.state)
+    try:
+        binding = bind(service, args.state / "binding.json", doc, args.check)
+    except DestinationError as exc:
+        raise SystemExit(str(exc)) from None
+    except Exception:
+        raise SystemExit("Cannot verify the binding. Check the account, library and original folder.") from None
     while True:
         try:
+            remote = Drive(service, binding)
+            if args.check:
+                print("Verified the account and private exchange. No transfers made.")
+                return
             print(
-                cycle(Drive(api, binding["folder"]), args.root, args.inbox),
+                cycle(remote, args.root, args.inbox),
                 "events verified",
                 flush=True,
             )
+        except DestinationError as exc:
+            raise SystemExit(str(exc)) from None
         except Exception as exc:
             print("Drive sync incomplete.", type(exc).__name__, flush=True)
             if not args.watch:

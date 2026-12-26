@@ -262,6 +262,30 @@ struct ListenDraft: Codable, Equatable {
   }
 }
 
+// The final attestation must be made again after reopening. Never store it here.
+struct ListenerDetails: Codable, Equatable {
+  let binding: String
+  var reviewer = "", evidence = "", seconds = "", setup = "", repair = "", kind = "edit"
+
+  static func key(_ item: DeskItem, _ offer: AudioDeskOffer, original: String, author: String) -> String {
+    let parts = [ListenDraft.key(item, offer), original, author]
+    return DeskStore.hash(Data(parts.map { "\($0.utf8.count):\($0)" }.joined().utf8))
+  }
+  static func file(_ root: URL, _ key: String) -> URL {
+    root.appendingPathComponent("confirmation-" + key + ".json")
+  }
+  static func load(_ root: URL, _ key: String) throws -> Self {
+    let url = file(root, key)
+    guard FileManager.default.fileExists(atPath: url.path) else { return Self(binding: key) }
+    let draft = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    guard draft.binding == key else { throw ReviewError("These details belong to another listen.") }
+    return draft
+  }
+  func persist(_ root: URL) throws {
+    try JSONEncoder().encode(self).write(to: Self.file(root, binding), options: [.atomic, .completeFileProtection])
+  }
+}
+
 struct RightsChecklist: Codable {
   struct Detail: Codable {
     let title, origin, preview, basis, need, credit, lane: String
@@ -323,7 +347,12 @@ struct RightsChecklist: Codable {
   }
   var progress: String {
     let count = openChoices.count
-    return count > 0 ? "Rights · \(count) need direction" : "Producer review · \(sources.count) permissions open"
+    if count > 0 { return count == 1 ? "One source needs your decision" : "\(count) sources need your decision" }
+    switch state {
+    case "blocked": return "Production checks · \(sources.count) open"
+    case "unavailable": return "Source report needs a refresh"
+    default: return "Source checks complete"
+    }
   }
   var valid: Bool {
     DeskStore.blob(token + ".wav") && ["blocked","unavailable","enrollment"].contains(state)
@@ -346,6 +375,31 @@ struct RightsChecklist: Codable {
       fmt.dateFormat = "yyyy-MM-dd"
       return fmt.date(from: expires) != nil && expires >= fmt.string(from: Date())
     }
+  }
+  // The producer sets a limit on this private use. It is not a provider expiry.
+  func privateOverride(_ ids: Set<String>, through day: Date, now: Date = Date()) throws -> [Decision] {
+    guard valid, state == "blocked", let place = sharedTerritory(ids) else {
+      throw ReviewError("Sync and check the selected files and territory.")
+    }
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.calendar = Calendar(identifier: .gregorian)
+    format.dateFormat = "yyyy-MM-dd"
+    let end = format.string(from: day)
+    let stamp = ISO8601DateFormatter().string(from: now)
+    let decisions = try sources.filter { ids.contains($0.id) }.map { source -> Decision in
+      guard source.reason == "study", let card = source.detail, card.lane == "decision", card.outcome == nil else {
+        throw ReviewError("Check this source individually before changing its terms.")
+      }
+      let terms = Terms(scope: "screening", territory: place,
+        evidence: "Producer override \(stamp) · \(source.id). I confirm permission for this edit and private use through \(end).",
+        conditions: "Private production and screening only. Keep source conditions and credit · \(card.credit). No public release or spending.",
+        expires: end)
+      let data = try JSONEncoder().encode(terms)
+      return Decision(target: source.id, operation: "screen", note: String(decoding: data, as: UTF8.self))
+    }
+    guard allowsBatch(decisions) else { throw ReviewError("Check the use date and refresh the source report.") }
+    return decisions
   }
   func allows(_ operation: String, target: String, note: String) -> Bool {
     if operation == "refresh" { return target == "all" }
@@ -415,9 +469,12 @@ struct RecordingEstimate: Codable {
   var recovery: Recovery? = nil
   var ceiling: Int? = nil
   var rights: RightsChecklist? = nil
-  var mayApprove: Bool { state == "ready" || state == "setup" }
+  var mayApprove: Bool { ceiling == nil && (state == "ready" || state == "setup") }
   var minimum: Int { reserved + credits }
   func valid(_ job: DeskAssignment) -> Bool {
+    if let ceiling {
+      guard state == "held", (0...100_000_000).contains(ceiling), recovery == nil else { return false }
+    }
     if let r = recovery {
       guard state == "held", DeskStore.blob(r.token + ".wav"), ["rate","checks","history"].contains(r.kind),
         (0...credits).contains(r.cost), Set(r.missing).isSubset(of: Set(numbers)),
@@ -640,6 +697,27 @@ struct DeskStore {
     else { throw ReviewError("This manifest is too large.") }
     return try Data(contentsOf: f)
   }
+  static func received(_ id: String, in folder: URL) -> Bool {
+    guard let data = try? bytes(folder.appendingPathComponent("receipt-\(id).json")),
+      let receipt = try? JSONDecoder().decode(Receipt.self, from: data), receipt.event == id,
+      let event = try? bytes(folder.appendingPathComponent("event-\(id).json")) else { return false }
+    return receipt.sha256 == hash(event)
+  }
+  // Repair only the local receipt cache after matching the exact immutable event.
+  static func acceptReceipt(_ data: Data, id: String, in folder: URL) throws {
+    let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+    guard receipt.event == id,
+      receipt.sha256 == (try hash(bytes(folder.appendingPathComponent("event-\(id).json"))))
+    else { throw ReviewError("Invalid receipt. Feedback remains pending.") }
+    let url = folder.appendingPathComponent("receipt-\(id).json")
+    if fm.fileExists(atPath: url.path) {
+      if received(id, in: folder) { return }
+      _ = try Review.regularFile(url)
+      try data.write(to: url, options: .atomic)
+    } else {
+      try immutable(data, url)
+    }
+  }
   static func manifest(_ data: Data) throws -> DeskManifest {
     let doc = try JSONDecoder().decode(DeskManifest.self, from: data)
     let bad = ReviewError("Invalid production index. Check revision IDs, media and dependencies.")
@@ -838,17 +916,12 @@ struct DeskStore {
         let name = "event-\(e.id).json"
         let payload = try bytes(local.appendingPathComponent(name))
         let receipt = "receipt-\(e.id).json"
-        if fm.fileExists(atPath: local.appendingPathComponent(receipt).path) { continue }
+        if received(e.id, in: local) { continue }
         for blob in e.attachments { try copy(blob, from: local, to: source) }
         try immutable(payload, source.appendingPathComponent(name))
         let remote = source.appendingPathComponent(receipt)
         if fm.fileExists(atPath: remote.path) {
-          let ack = try bytes(remote)
-          let r = try JSONDecoder().decode(Receipt.self, from: ack)
-          guard r.event == e.id, r.sha256 == hash(payload) else {
-            throw ReviewError("Invalid receipt. Feedback remains pending.")
-          }
-          try immutable(ack, local.appendingPathComponent(receipt))
+          try acceptReceipt(bytes(remote), id: e.id, in: local)
         }
       }
       for name in try fm.contentsOfDirectory(atPath: source.path)
@@ -966,7 +1039,7 @@ final class ProductionDesk: ObservableObject {
   var outgoing: [URL] {
     let files = notes.filter {
       $0.author == Self.author
-        && !FileManager.default.fileExists(atPath: file("receipt-\($0.id).json").path)
+        && !received($0)
     }
     return Set(files.flatMap { $0.attachments + ["event-\($0.id).json"] }).sorted().map(file)
   }
@@ -1045,10 +1118,9 @@ final class ProductionDesk: ObservableObject {
             try DeskStore.hash(DeskStore.bytes(dir.appendingPathComponent("event-\(e.id).json")))
               == hash
           {
-            let ack = dir.appendingPathComponent("receipt-\(e.id).json")
-            if !FileManager.default.fileExists(atPath: ack.path) {
-              try DeskStore.immutable(
-                JSONEncoder().encode(DeskStore.Receipt(event: e.id, sha256: hash)), ack)
+            if !DeskStore.received(e.id, in: dir) {
+              try DeskStore.acceptReceipt(
+                JSONEncoder().encode(DeskStore.Receipt(event: e.id, sha256: hash)), id: e.id, in: dir)
             }
           }
         }
@@ -1112,8 +1184,7 @@ final class ProductionDesk: ObservableObject {
   var pending: Int {
     notes.filter {
       $0.author == Self.author
-        && !FileManager.default.fileExists(
-          atPath: root.appendingPathComponent("receipt-\($0.id).json").path)
+        && !received($0)
     }.count
   }
   struct LibraryTitle: Decodable { let id, title: String }
@@ -1465,9 +1536,7 @@ final class ProductionDesk: ObservableObject {
           && $0.item == row.id && $0.revision == row.revision
       })
     else { return nil }
-    if FileManager.default.fileExists(atPath: file("receipt-\(event.id).json").path) {
-      return "Decision received"
-    }
+    if received(event) { return "Decision received" }
     return indexOnly && autoLink == nil ? "Decision saved · Export feedback" : "Decision saved · Awaiting receipt"
   }
 
@@ -1600,9 +1669,8 @@ struct FeedbackLink: Codable {
     let signing = try key(doc.id)
     let publicKey = signing.publicKey.derRepresentation
     let code = String(DeskStore.hash(publicKey).prefix(20)).uppercased()
-    let fm = FileManager.default
     let waiting = try DeskStore.events(folder, doc).filter {
-      $0.author == author && !fm.fileExists(atPath: folder.appendingPathComponent("receipt-\($0.id).json").path)
+      $0.author == author && !DeskStore.received($0.id, in: folder)
     }.sorted { $0.id < $1.id }
     var events = [Data](), attachments = [String: Data]()
     var total = 0
@@ -1700,8 +1768,12 @@ extension ProductionDesk {
     sendIssue = nil
     status = "Manual export"
   }
+  var deviceDisabled: Bool {
+    guard let id = autoLink?.identifier else { return false }
+    return doc?.administration?.members.contains { $0.id == id && !$0.enabled } == true
+  }
   var paired: Bool {
-    guard let link = autoLink else { return false }
+    guard let link = autoLink, !deviceDisabled else { return false }
     return doc?.processingDevices?.contains(link.identifier) == true
   }
   var canPair: Bool {
@@ -1794,15 +1866,33 @@ extension ProductionDesk {
       "estimate":String(quote.credits), "limit":String(limit ?? 0)])
   }
 
-  func audioStatus(_ row: DeskItem, token: String) -> String? {
-    guard let event = notes.first(where: { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision
-      && $0.action == "note" && $0.anchor["audioV1"] == token }) else { return nil }
-    if let raw = try? Data(contentsOf: file("receipt-\(event.id).json")),
-       let receipt = try? JSONDecoder().decode(DeskStore.Receipt.self, from: raw),
-       receipt.event == event.id, let bytes = try? Data(contentsOf: file("event-\(event.id).json")),
-       receipt.sha256 == DeskStore.hash(bytes) {
-      return "Received by production · processing pending"
-    }
+  func audioEvent(_ row: DeskItem, token: String, confirmation: Bool = false,
+                  statusOnly: Bool = false) -> DeskEvent? {
+    notes.first { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision
+      && (confirmation || statusOnly || $0.author == Self.author)
+      && $0.action == "note" && $0.anchor[confirmation ? "listenerV1" : "audioV1"] == token }
+  }
+  // A held response and its confirmation share a token, but have separate event IDs and receipts.
+  func listenStatus(_ row: DeskItem, offer: AudioDeskOffer) -> String? {
+    audioStatus(row, token: offer.token, confirmation: offer.listen && offer.outcome == "held")
+  }
+  func audioStatus(_ row: DeskItem, token: String, confirmation: Bool = false) -> String? {
+    guard let event = audioEvent(row, token: token, confirmation: confirmation, statusOnly: true) else { return nil }
+    return transferStatus(event)
+  }
+  func rightsStatus(_ row: DeskItem, token: String) -> String? {
+    guard let event = notes.first(where: {
+      $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
+      $0.action == "note" && $0.author == Self.author &&
+      ($0.anchor["rightsV1"] == token || $0.anchor["rightsV2"] == token)
+    }) else { return nil }
+    return transferStatus(event)
+  }
+  private func received(_ event: DeskEvent) -> Bool {
+    DeskStore.received(event.id, in: root)
+  }
+  private func transferStatus(_ event: DeskEvent) -> String {
+    if received(event) { return "Received by production · processing pending" }
     let link = autoLink
     if link?.delivered?.contains(event.id) == true {
       return link?.direct == true ? "Sent to Google Drive · awaiting receipt" : "Saved to Files · awaiting receipt"
@@ -1814,6 +1904,29 @@ extension ProductionDesk {
     return audioStatus(row, token: offer.token)
   }
   func audioSubmitted(_ row: DeskItem, token: String) -> Bool { audioStatus(row, token: token) != nil }
+  func confirmListen(_ row: DeskItem, offer: AudioDeskOffer, original: String,
+                     answers: [String:String], fields: [String:String]) throws {
+    guard paired, doc?.requests[row.id]?.state == .waiting, let step = doc?.steps?[row.id],
+      step.kind == .listen, let current = step.assignment?.mobile, current.outcome == "held",
+      offer.listen, offer.outcome == "held", ListenDraft.key(row, current) == ListenDraft.key(row, offer),
+      audioEvent(row, token: offer.token, confirmation: true) == nil
+    else { throw ReviewError("This listen changed or was confirmed. Sync to check its status.") }
+    if original == "fresh" {
+      let draft = try ListenDraft.load(root, ListenDraft.key(row, current))
+      guard try draft.payload(row, current) == answers else {
+        throw ReviewError("Save this listener’s answers before confirming.")
+      }
+    } else {
+      guard let event = audioEvent(row, token: offer.token), event.id == original,
+        let raw = event.anchor["response"],
+        try JSONDecoder().decode([String:String].self, from: Data(raw.utf8)) == answers
+      else { throw ReviewError("Open the original response on its device.") }
+    }
+    let data = try JSONEncoder().encode(["answers":answers,"fields":fields])
+    guard data.count < 64000 else { throw ReviewError("Shorten your example.") }
+    try add(row, action: "note", text: "Independent listener confirmation",
+      anchor: ["listenerV1":offer.token, "original":original, "response":String(decoding:data,as:UTF8.self)])
+  }
   func returnAudio(_ row: DeskItem, offer: AudioDeskOffer, fields: [String: String]) throws {
     guard paired, doc?.requests[row.id]?.state == .waiting,
       let current = doc?.steps?[row.id]?.assignment?.mobile, current.token == offer.token,

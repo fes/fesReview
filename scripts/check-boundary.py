@@ -47,11 +47,16 @@ def graph():
             "projection",
             "transport",
             "integration",
+            "comprehension",
             "release",
         }
         <= seen
     ):
         raise ValueError("Missing gate")
+    if [g[:2] for g in data["gates"][-2:]] != [
+        ["comprehension", ["integration"]], ["release", ["comprehension"]]
+    ]:
+        raise ValueError("Review prerequisites changed")
     for source, dest, label in data["flows"]:
         if (
             source not in data["zones"]

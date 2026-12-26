@@ -9,7 +9,10 @@ docs/acceptance.md
 docs/design.md
 docs/production/IMPLEMENT.md
 docs/production/SETUP.md
+docs/production/context-review.md
+docs/production/context-surfaces.json
 docs/production/environment.json
+docs/production/journeys.tsv
 docs/production/source-files.txt
 ios/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 ios/App/Assets.xcassets/AppIcon.appiconset/Contents.json
@@ -61,12 +64,15 @@ native/ReviewMedia.swift
 native/main.swift
 scripts/build-macos.sh
 scripts/check-boundary.py
+scripts/context_copy.py
+scripts/context_review.py
 scripts/export-clean.py
 scripts/fixture.swift
 scripts/gate-report.py
 scripts/smoke-desk.sh
 scripts/smoke-ios.sh
 scripts/smoke-macos.py
+scripts/test_context_review.py
 src/backend.rs
 src/documents.rs
 src/lib.rs

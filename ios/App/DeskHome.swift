@@ -151,7 +151,7 @@ struct DeskHome: View {
                   let n = held.filter { phase($0) == state }.count
                   return n == 0 ? nil : " · \(n) " + (state == .unknown ? "waiting" : state.rawValue.lowercased())
                 }.joined()
-                Text("\(programs) · \(assigned) to review" + breakdown)
+                Text(programs + (assigned > 0 ? " · \(assigned) to review" : "") + breakdown)
                   .font(.caption).foregroundStyle(.white.opacity(0.72))
               }
               Spacer()
@@ -221,31 +221,38 @@ struct DeskHome: View {
           List {
             if tab == 0 {
               seriesRows
-              productionSummary
               if let id = UserDefaults.standard.string(forKey: "last." + doc.id),
                 let item = doc.resumable(id),
                 item.decisionMode == nil || desk.decisionStatus(item) == nil
               {
                 Section("Continue reviewing") { row(item) }.listRowBackground(Color.panel)
               }
-              Section("Needs your review · \(pending.count)") {
-                ForEach(pending.filter { $0.decisionMode != .stage }) { row($0) }
-                let stages = Dictionary(grouping:pending.filter { $0.decisionMode == .stage }, by: \.path)
-                ForEach(stages.keys.sorted(), id: \.self) { name in
-                  if let rows = stages[name] {
-                    DisclosureGroup("\(name) · \(rows.count) checks") {
-                      ForEach(rows) { row($0) }
+              if !pending.isEmpty || (waiting.isEmpty && submitted.isEmpty) {
+                Section("Needs your review · \(pending.count)") {
+                  ForEach(pending.filter { $0.decisionMode != .stage }) { row($0) }
+                  let stages = Dictionary(grouping:pending.filter { $0.decisionMode == .stage }, by: \.path)
+                  ForEach(stages.keys.sorted(), id: \.self) { name in
+                    if let rows = stages[name] {
+                      DisclosureGroup("\(name) · \(rows.count) checks") {
+                        ForEach(rows) { row($0) }
+                      }
                     }
                   }
-                }
-                if pending.isEmpty { Text("No new requests").foregroundStyle(.secondary) }
-                if latest.contains(where: { $0.kind == "classification" }) {
-                  Button("Browse AI review permissions") { tab = 1 }
-                }
-              }.listRowBackground(Color.panel)
+                  if pending.isEmpty { Text("No new requests").foregroundStyle(.secondary) }
+                }.listRowBackground(Color.panel)
+              }
+              if latest.contains(where: { $0.kind == "classification" }) {
+                Button("Browse AI review permissions") { tab = 1 }.listRowBackground(Color.panel)
+              }
               if !submitted.isEmpty {
-                Section("Submitted · Awaiting production update") {
+                Section("Saved decisions") {
                   ForEach(submitted) { row($0) }
+                  if desk.indexOnly && desk.autoLink == nil && desk.pending > 0 {
+                    Text("Sync only checks for updates. Return the file to production or enable Auto-Send for pending and future feedback.")
+                      .font(.subheadline)
+                    Button("Export pending feedback") { exporting = true }
+                    Button("Set up Auto-Send") { connection = true }
+                  }
                 }.listRowBackground(Color.panel)
               }
               let follow = desk.notes.filter { event in
@@ -272,6 +279,7 @@ struct DeskHome: View {
                   }.listRowBackground(Color.panel)
                 }
               }
+              productionSummary
               if indexed {
                 Button("Previous reviews", systemImage: "clock.arrow.circlepath") {
                   browse("", "History")
@@ -302,6 +310,9 @@ struct DeskHome: View {
           Button("Connect Google Drive", systemImage: "cloud") { nativeDrive = true }
           Button("Open production.json", systemImage: "doc") { openingIndex = true }
           Button("Other connections") { connection = true }
+          Divider().padding(.vertical, 6)
+          Button("Open a video or review package", systemImage: "film") { dismiss() }
+            .accessibilityHint("Go to the local library to import a video or package.")
           if desk.busy { ProgressView() }
           Spacer()
         }
@@ -341,7 +352,7 @@ struct DeskHome: View {
         .navigationDestination(isPresented: $connection) { connectionSettings }
         .navigationDestination(for: String.self) { id in
           if let item = items.first(where: { $0.id == id }) {
-            DeskReview(desk: desk, item: item).id(item.id)
+            DeskReview(desk: desk, item: item, connectionView: { AnyView(connectionSettings) }).id(item.id)
           }
         }
     }
@@ -590,7 +601,7 @@ struct DeskHome: View {
           if item.decisionMode != nil, let status = desk.decisionStatus(item),
             desk.doc?.requests[item.id]?.state == .action
           {
-            Label(status, systemImage: "checkmark.circle").font(.caption.bold())
+            Label(status, systemImage: status == "Decision received" ? "checkmark.circle" : "clock").font(.caption.bold())
               .foregroundStyle(.secondary)
           } else if let work = desk.doc?.work?.first(where: { $0.item == item.id }) {
             if work.state == .waiting, let activity = desk.doc?.activity?[item.id] {
@@ -763,7 +774,10 @@ private struct PermissionSettings: View {
           }
         }
 
-      } else { Text("An active owner device is required.") }
+      } else {
+        Text("Ask the owner to update access from an active owner device.")
+        Button("Check for changes") { Task { await desk.sync() } }.disabled(desk.busy)
+      }
     }
     .navigationTitle("Users & Permissions").navigationBarTitleDisplayMode(.inline)
     .confirmationDialog(summary, isPresented: $confirm, titleVisibility: .visible) {

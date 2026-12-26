@@ -47,6 +47,46 @@ fn read_marked_frame(folder: &std::path::Path, relative: &str) -> Result<egui::C
     ))
 }
 
+// A microphone request reserves a WAV path before the recorder starts.
+// Only remove that provisional reference when we know no file was created.
+fn note_failure(
+    session: &mut Session,
+    id: Uuid,
+    operation: &str,
+    starting: bool,
+    message: &mut String,
+) {
+    if operation == "screenshot" {
+        // A capture may target an existing typed note or be in flight during an edit.
+        session.review.notes.retain(|n| {
+            n.id != id
+                || !n.audio.is_empty()
+                || n.screenshot.is_some()
+                || n.edited
+                || !n.transcript.is_empty()
+                || n.markup.is_some()
+                || n.original_screenshot.is_some()
+        });
+        return;
+    }
+    let Some(note) = session.review.notes.iter_mut().find(|n| n.id == id) else {
+        return;
+    };
+    if operation == "record"
+        && starting
+        && note.state == NoteState::Recording
+        && matches!(session.directory.join(&note.audio).try_exists(), Ok(false))
+    {
+        note.audio.clear();
+        note.state = NoteState::Ready;
+        note.error = None;
+        message.push_str(" You can type a note on this frame instead.");
+    } else {
+        note.state = NoteState::Failed;
+        note.error = Some(message.clone());
+    }
+}
+
 pub struct ReviewApp {
     backend: Option<Backend>,
     session: Option<Session>,
@@ -443,23 +483,20 @@ impl ReviewApp {
                 Event::Failed {
                     id,
                     operation,
-                    message,
+                    mut message,
                 } => {
                     self.poll_pending = false;
-                    if let (Some(id), "screenshot") = (id, operation.as_str()) {
-                        if let Some(s) = self.session.as_mut() {
-                            s.review.notes.retain(|n| {
-                                n.id != id || !n.audio.is_empty() || n.screenshot.is_some()
-                            });
+                    if let Some(id) = id {
+                        if let Some(session) = self.session.as_mut() {
+                            note_failure(
+                                session,
+                                id,
+                                &operation,
+                                self.active == Some(id) && self.starting,
+                                &mut message,
+                            );
                         }
-                        self.dirty = true;
-                        self.save();
-                    } else if let Some(id) = id {
-                        if let Some(note) = self.session.as_mut().and_then(|s| s.note_mut(id)) {
-                            note.state = NoteState::Failed;
-                            note.error = Some(message.clone());
-                        }
-                        if self.active == Some(id) {
+                        if operation != "screenshot" && self.active == Some(id) {
                             self.active = None;
                             self.starting = false;
                             self.stopping = false;
@@ -903,6 +940,91 @@ impl eframe::App for ReviewApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denied_microphone_keeps_typed_note_and_still_through_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("test.mov");
+        std::fs::write(&video, b"movie").unwrap();
+        let folder = dir.path().join("working");
+        let mut session = Session::open(&video, folder.clone()).unwrap();
+        let anchor = FrameTime {
+            value: 1001,
+            timescale: 30000,
+            frame_index: 1,
+        };
+        let id = session.begin_note(anchor).unwrap();
+        let mut error = "Microphone access is disabled.".to_string();
+        note_failure(&mut session, id, "record", true, &mut error);
+        assert!(error.contains("type a note"));
+        let note = session.note_mut(id).unwrap();
+        assert_eq!(note.state, NoteState::Ready);
+        assert!(note.audio.is_empty() && note.error.is_none());
+        note.transcript = "Hold this frame".into();
+        note.edited = true;
+        note_failure(&mut session, id, "screenshot", false, &mut String::new());
+        let still = format!("frames/{id}.png");
+        std::fs::write(folder.join(&still), b"synthetic still").unwrap();
+        session.note_mut(id).unwrap().screenshot = Some(still.clone());
+        session.save().unwrap();
+        drop(session);
+        let session = Session::open(&video, folder).unwrap();
+        let package = dir.path().join("typed.fesrev");
+        fesreview::package::export(&session, &package).unwrap();
+        let imported = fesreview::package::Package::read(&package)
+            .unwrap()
+            .open(&video, &dir.path().join("library"))
+            .unwrap();
+        let note = &imported.review.notes[0];
+        assert_eq!(note.id, id);
+        assert_eq!(note.anchor, anchor);
+        assert_eq!(note.transcript, "Hold this frame");
+        assert!(note.edited && note.audio.is_empty());
+        assert_eq!(note.screenshot.as_ref(), Some(&still));
+        assert_eq!(
+            std::fs::read(imported.directory.join(still)).unwrap(),
+            b"synthetic still"
+        );
+    }
+
+    #[test]
+    fn recorder_failure_preserves_existing_audio_and_missing_confirmed_attachments() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("test.mov");
+        std::fs::write(&video, b"movie").unwrap();
+        let mut session = Session::open(&video, dir.path().join("working")).unwrap();
+        let id = session
+            .begin_note(FrameTime {
+                value: 1,
+                timescale: 24,
+                frame_index: 1,
+            })
+            .unwrap();
+        let wav = format!("audio/{id}.wav");
+        let path = session.directory.join(&wav);
+        std::fs::write(&path, b"recording").unwrap();
+        note_failure(
+            &mut session,
+            id,
+            "record",
+            true,
+            &mut "Failed to start".into(),
+        );
+        assert_eq!(session.review.notes[0].audio, wav);
+        assert_eq!(session.review.notes[0].state, NoteState::Failed);
+        assert_eq!(std::fs::read(&path).unwrap(), b"recording");
+        std::fs::remove_file(path).unwrap();
+        session.note_mut(id).unwrap().state = NoteState::Recording;
+        note_failure(
+            &mut session,
+            id,
+            "record",
+            false,
+            &mut "Failed to sync".into(),
+        );
+        assert_eq!(session.review.notes[0].audio, wav);
+        assert!(fesreview::package::export(&session, &dir.path().join("bad.fesrev")).is_err());
+    }
 
     #[test]
     fn preview_reads_png_from_frames_only() {

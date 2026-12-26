@@ -233,6 +233,42 @@ struct DeskReview: View {
     } message: { Text("Paste the reference into your production session. Nothing was sent automatically.") }
   }
 
+  @ViewBuilder private func productionDetails(_ step: DeskStep?) -> some View {
+    if productionPhase == .stale {
+      Text("Sync to check whether work is still running.").font(.caption)
+    } else if productionPhase == .running || productionPhase == .checking {
+      Text("Sync for the result.").font(.caption)
+    } else if let step, step.needsHuman {
+      DisclosureGroup("Production details") {
+        VStack(alignment: .leading, spacing: 8) { productionTools(step) }
+          .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+      }.font(.subheadline)
+    } else {
+      productionTools(step)
+    }
+  }
+
+  @ViewBuilder private var productionStatus: some View {
+    if let request = desk.doc?.requests[item.id], request.state == .waiting {
+      VStack(alignment: .leading, spacing: 6) {
+        let step = desk.doc?.steps?[item.id]
+        Label(step?.heading ?? productionPhase.rawValue,
+              systemImage: step?.needsHuman == true && step?.ok != false ? "person.badge.clock" : productionPhase.icon)
+          .font(.headline)
+        Text(request.label).font(.body)
+        if let step {
+          nextStep(step)
+          if step.ok == false && step.assignment == nil { checkControl(step) }
+        }
+        productionDetails(step)
+      }.frame(maxWidth: .infinity, alignment: .leading).padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
+    } else if let request = desk.doc?.requests[item.id], request.state == .action,
+      desk.decisionStatus(item) != nil {
+      Text("Decision saved · Sync to check whether production advanced.").font(.caption)
+      handoff
+    }
+  }
+
   @State private var copiedHandoff = false
   var body: some View {
     ScrollViewReader { proxy in
@@ -248,35 +284,7 @@ struct DeskReview: View {
             }
           }
           Color.clear.frame(height: 1).id("desk-top")
-          if let request = desk.doc?.requests[item.id], request.state == .waiting {
-            VStack(alignment: .leading, spacing: 6) {
-              let step = desk.doc?.steps?[item.id]
-              Label(step?.heading ?? productionPhase.rawValue,
-                    systemImage: step?.needsHuman == true && step?.ok != false ? "person.badge.clock" : productionPhase.icon)
-                .font(.headline)
-              Text(request.label).font(.body)
-              if let step {
-                nextStep(step)
-                if step.ok == false && step.assignment == nil { checkControl(step) }
-              }
-              if productionPhase == .stale {
-                Text("Sync to check whether work is still running.").font(.caption)
-              } else if productionPhase == .running || productionPhase == .checking {
-                Text("Sync for the result.").font(.caption)
-              } else if let step, step.needsHuman {
-                DisclosureGroup("Production details") {
-                  VStack(alignment: .leading, spacing: 8) { productionTools(step) }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-                }.font(.subheadline)
-              } else {
-                productionTools(step)
-              }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
-          } else if let request = desk.doc?.requests[item.id], request.state == .action,
-            desk.decisionStatus(item) != nil {
-            Text("Decision saved · Sync to check whether production advanced.").font(.caption)
-            handoff
-          }
+          productionStatus
           if item.kind != "story" {
             if activity != nil {
               DisclosureGroup("AI data access") { accessPanel }.font(.subheadline)
@@ -1456,6 +1464,32 @@ struct TakePlaybackSettings: DynamicProperty {
 
 // Work in cue order, never in the order of visible (possibly filtered) rows.
 enum TakeSequence {
+  struct SectionRows: Identifiable {
+    let id: Int
+    var lines: [AudioDeskOffer.Line]
+  }
+
+  // Only an uninterrupted, playable run gets a shared outline. Filtering must
+  // never join the two sides of a gap. Preserve the current run during a redo.
+  static func sections(_ lines: [AudioDeskOffer.Line], choices: [String:String],
+                       continuous: Bool, remaining: Bool, current: Set<Int>) -> [SectionRows] {
+    var result: [SectionRows] = []
+    var previous: Int?
+    for line in lines {
+      let decided = choices[String(line.number)] != nil
+      if remaining && decided { previous = nil; continue }
+      let canGroup = continuous && line.take != nil && (!decided || current.contains(line.number))
+      if canGroup, let prior = previous, line.number == prior + 1,
+         current.contains(line.number) == current.contains(prior) {
+        result[result.count - 1].lines.append(line)
+      } else {
+        result.append(SectionRows(id: line.number, lines: [line]))
+      }
+      previous = canGroup ? line.number : nil
+    }
+    return result
+  }
+
   static func run(_ lines: [AudioDeskOffer.Line], from start: Int, choices: [String:String], continuous: Bool) -> [Int] {
     var result = [Int]()
     for line in lines.drop(while: { $0.number != start }) {
@@ -2030,34 +2064,78 @@ private struct DeskAudioRoom: View {
         .disabled(choices.count != offer.lines.count || !nonempty(reason))
       }
     }
-    ForEach(rows) { line in
-      let chosen = choices[String(line.number)]
-      if !onlyOpen || chosen == nil {
+    let groups = TakeSequence.sections(rows, choices: choices, continuous: continuous,
+      remaining: onlyOpen, current: heardInRun.union(sequence))
+    ForEach(groups) { group in
+      if group.lines.count > 1, let end = group.lines.last?.number {
+        Section {
+          ForEach(group.lines) { line in
+            VStack(alignment: .leading, spacing: 10) {
+              Text("Cue \(line.number) · \(line.role)").font(.subheadline.bold()).foregroundStyle(.secondary)
+              recordingCue(line)
+            }
+            .id(line.number)
+            .listRowInsets(EdgeInsets(top: 15, leading: 17, bottom: 15, trailing: 17))
+            .listRowSeparator(.hidden)
+            .listRowBackground(DialogueOutline(first: line.number == group.id, last: line.number == end))
+          }
+        } header: {
+          Label("Cues \(group.id)–\(end)", systemImage: "waveform")
+        }
+      } else if let line = group.lines.first {
         Section("Cue \(line.number) · \(line.role)") {
-          Text(line.text).id(line.number)
-          if player.active == String(line.number) {
-            Label(player.playing ? "Now playing" : "Paused", systemImage: "waveform").foregroundStyle(.tint)
-          }
-          if let cue = desk.doc?.steps?[item.id]?.assignment?.cues.first(where: { $0.number == line.number }) {
-            Text(cue.label).font(.caption).foregroundStyle(.secondary)
-          }
-          if line.take != nil {
-            if line.flags > 0 { Text("Check for clarity, noise and distortion. Technical review flagged this take.").font(.caption) }
-            let key = String(line.number)
-            HStack {
-              Button(player.active == key ? (player.playing ? "Pause" : "Resume") : "Play", systemImage: "play.fill") {
-                begin(line.number)
-              }
-              Button(chosen == "use" ? "Selected ✓" : "Use take") { choose(line.number, "use") }
-                .disabled(!player.completed.contains(key) && chosen != "use")
-            }.buttonStyle(.bordered)
-          }
-          Button(chosen == "replace" ? "New reading requested ✓" : "Request new reading") {
-            choose(line.number, "replace")
-          }.buttonStyle(.borderless)
+          VStack(alignment: .leading, spacing: 10) { recordingCue(line) }.id(line.number)
         }
       }
     }
+    }
   }
+
+  @ViewBuilder private func recordingCue(_ line: AudioDeskOffer.Line) -> some View {
+    let chosen = choices[String(line.number)]
+    Text(line.text)
+    if player.active == String(line.number) {
+      Label(player.playing ? "Now playing" : "Paused", systemImage: "waveform").foregroundStyle(.tint)
+    }
+    if let cue = desk.doc?.steps?[item.id]?.assignment?.cues.first(where: { $0.number == line.number }) {
+      Text(cue.label).font(.caption).foregroundStyle(.secondary)
+    }
+    if line.take != nil {
+      if line.flags > 0 { Text("Check for clarity, noise and distortion. Technical review flagged this take.").font(.caption) }
+      let key = String(line.number)
+      HStack {
+        Button(player.active == key ? (player.playing ? "Pause" : "Resume") : "Play", systemImage: "play.fill") {
+          begin(line.number)
+        }
+        Button(chosen == "use" ? "Selected ✓" : "Use take") { choose(line.number, "use") }
+          .disabled(!player.completed.contains(key) && chosen != "use")
+      }.buttonStyle(.bordered)
+    }
+    Button(chosen == "replace" ? "New reading requested ✓" : "Request new reading") {
+      choose(line.number, "replace")
+    }.buttonStyle(.borderless)
+  }
+}
+
+// Each row draws only its share of the border so a long group remains lazy
+// and individual cues stay addressable by ScrollViewReader.
+private struct DialogueOutline: View {
+  let first: Bool
+  let last: Bool
+  @Environment(\.colorSchemeContrast) private var contrast
+
+  var body: some View {
+    Color(uiColor: .secondarySystemGroupedBackground)
+      .overlay {
+        RoundedRectangle(cornerRadius: 19, style: .continuous)
+          .strokeBorder(Color.accentColor.opacity(contrast == .increased ? 0.9 : 0.52), lineWidth: 1.25)
+          .padding(.top, first ? 0 : -24)
+          .padding(.bottom, last ? 0 : -24)
+          .clipped()
+      }
+      .overlay(alignment: .bottom) {
+        if !last { Divider().padding(.horizontal, 17) }
+      }
+      .accessibilityHidden(true)
   }
 }

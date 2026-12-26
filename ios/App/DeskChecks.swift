@@ -83,6 +83,17 @@
         TakeSequence.next(lines, after: 7, choices: decisions) == nil,
         TakeSequence.next(lines, after: 1, choices: decisions) == 2
       else { throw ReviewError("Unsafe recording group.") }
+      func sections(_ saved: [String:String], _ enabled: Bool, onlyOpen: Bool = false,
+                    current: Set<Int> = []) -> [[Int]] {
+        TakeSequence.sections(lines, choices: saved, continuous: enabled, remaining: onlyOpen,
+                              current: current).map { $0.lines.map(\.number) }
+      }
+      guard sections(decisions, true) == [[1,2,3],[4],[5],[6],[7]],
+        sections(decisions, true, onlyOpen: true) == [[1,2,3],[4],[5],[7]],
+        sections([:], true, current: [2,3]) == [[1],[2,3],[4],[5,6,7]],
+        sections(["2":"replace"], true, current: [1,2,3]) == [[1,2,3],[4],[5,6,7]],
+        sections([:], false).allSatisfy({ $0.count == 1 })
+      else { throw ReviewError("Dialogue outline crossed a playback boundary.") }
       let batch = TakeSequence.group(lines, heard: [1,2,3,4,6], fits: [1,2,4,5,6,7], choices: decisions)
       var choices = decisions
       guard batch.numbers == [1,2,3], batch.warnings == [2,3],

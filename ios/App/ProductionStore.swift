@@ -2003,10 +2003,12 @@ extension ProductionDesk {
     DeskStore.received(event.id, in: root)
   }
   func transferStatus(_ event: DeskEvent) -> String {
-    if event.library == doc?.id, received(event),
-       let result = doc?.applications?[event.id],
-       let raw = try? DeskStore.bytes(file("event-\(event.id).json")),
-       DeskStore.hash(raw) == result.sha256, doc?.acknowledgments?[event.id] == result.sha256 {
+    guard event.library == doc?.id else { return "Reopen the original library to check delivery" }
+    let delivered = received(event)
+    if delivered, let result = doc?.applications?[event.id],
+       let receipt = try? DeskStore.bytes(file("receipt-\(event.id).json")),
+       let proof = try? JSONDecoder().decode(DeskStore.Receipt.self, from: receipt),
+       proof.event == event.id, proof.sha256 == result.sha256, doc?.acknowledgments?[event.id] == result.sha256 {
       switch result.state {
       case .applied: return "Applied to this revision · reported by the library"
       case .held: return "Library reports a hold · check with production"
@@ -2015,7 +2017,7 @@ extension ProductionDesk {
       case .pending: return "Received · library reports processing pending"
       }
     }
-    if received(event) { return "Received by production · application status unknown" }
+    if delivered { return "Received by production · application status unknown" }
     let link = autoLink
     if link?.delivered?.contains(event.id) == true {
       return link?.direct == true ? "Sent to Google Drive · awaiting receipt" : "Saved to Files · awaiting receipt"

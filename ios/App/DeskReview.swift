@@ -569,7 +569,7 @@ struct DeskReview: View {
       .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
         .receive(on: RunLoop.main)) { notice in
         if let type = notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-           type == AVAudioSession.InterruptionType.began.rawValue, voice != nil { cancelRetake() }
+           type == AVAudioSession.InterruptionType.began.rawValue, voice != nil || askingMic { cancelRetake() }
       }
       .activityClock(desk.doc, time: $activityTime)
       .onDisappear {

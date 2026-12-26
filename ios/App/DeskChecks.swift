@@ -483,10 +483,12 @@
             guard (try? DeskStore.manifest(JSONEncoder().encode(applied))) == nil else {
               throw ReviewError("Unbound application.")
             }
-            for state: ApplicationResult.State in [.pending, .held, .rejected, .superseded] {
+            let outcomes: [(ApplicationResult.State, String)] = [
+              (.pending, "processing pending"), (.held, "a hold"), (.rejected, "rejection"), (.superseded, "earlier revision")]
+            for (state, label) in outcomes {
               applied.applications = [event.id: ApplicationResult(state: state, sha256: hash)]
               doc = try DeskStore.manifest(JSONEncoder().encode(applied))
-              guard !transferStatus(event).hasPrefix("Applied") else { throw ReviewError("False application.") }
+              guard transferStatus(event).contains(label) else { throw ReviewError("Wrong application result.") }
             }
             applied.applications = nil
             doc = try DeskStore.manifest(JSONEncoder().encode(applied))

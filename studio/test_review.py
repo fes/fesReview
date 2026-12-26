@@ -148,6 +148,8 @@ class ReviewTest(unittest.TestCase):
             r.validate(doc)
         doc["acknowledgments"] = {"evt": "a"*64}
         r.validate(doc)
+        for state in ("held", "pending", "rejected", "superseded"):
+            r.validate(dict(doc, applications={"evt": dict(result, state=state)}))
         for bad in [dict(state="verified"), dict(sha256="b"*64), dict(note="private")]:
             with self.assertRaises(ValueError):
                 r.validate(dict(doc, applications={"evt": dict(result, **bad)}))

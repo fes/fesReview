@@ -65,6 +65,10 @@ struct DeskItem: Codable, Identifiable, Equatable {
 }
 // An omitted mode preserves legacy forms. Explicit null is a malformed scope.
 private extension KeyedDecodingContainer {
+  func decodeIfPresent(_ type: [String: ApplicationResult].Type, forKey key: Key) throws
+    -> [String: ApplicationResult]? {
+    contains(key) ? try decode(type, forKey: key) : nil
+  }
   func decodeIfPresent(_ type: DeskItem.DecisionMode.Type, forKey key: Key) throws
     -> DeskItem.DecisionMode?
   {
@@ -695,6 +699,18 @@ struct ApplicationResult: Codable {
   enum State: String, Codable { case applied, held, rejected, superseded, pending }
   let state: State
   let sha256: String
+  init(state: State, sha256: String) {
+    self.state = state
+    self.sha256 = sha256
+  }
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.singleValueContainer().decode([String: String].self)
+    guard fields.count == 2, let raw = fields["state"], let status = State(rawValue: raw),
+          let hash = fields["sha256"], hash.utf8.count == 64,
+          hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+    else { throw ReviewError("Invalid application receipt.") }
+    self.init(state: status, sha256: hash)
+  }
 }
 
 struct DeskManifest: Codable {

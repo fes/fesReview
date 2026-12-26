@@ -168,6 +168,37 @@
       else { throw ReviewError("Listener confirmation repeated or replaced the original.") }
     }
 
+    private func checkTimelineReturn() async throws {
+      let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: folder) }
+      let movie = ProjectMedia(path: "clip.mov", url: folder.appendingPathComponent("clip.mov"), seconds: 2, rate: 24)
+      let shot = TimelineShot(name: "Test", takes: [AuditionTake(label: "A", media: movie)], frames: 24)
+      let timeline = EditTimeline(directory: folder, name: "Cut", rate: 24, shots: [shot], fileName: "existing.otio")
+      var queue = [EditTimeline]()
+      let player = TimelinePlayer(timeline)
+      let view = ProjectView(p: player, opening: .constant(false), connected: true) { if let edit = $0 { queue.append(edit) } }
+      view.finish(.back)
+      player.project.shots[0].frames = 18
+      player.dirty = true
+      view.finish(.discard)
+      guard queue.isEmpty, player.project.shots[0].frames == 24 else { throw ReviewError("Discard submitted.") }
+      try Data("other edition".utf8).write(to: folder.appendingPathComponent("existing.otio"))
+      player.project.shots[0].frames = 12
+      player.dirty = true
+      player.save()
+      for _ in 0..<200 where player.working { try await Task.sleep(for: .milliseconds(10)) }
+      view.finish(.submit)
+      guard player.problem != nil, player.dirty, queue.isEmpty else { throw ReviewError("Write failure lost an edit.") }
+      player.problem = nil
+      player.save(newRevision: true)
+      for _ in 0..<200 where player.working { try await Task.sleep(for: .milliseconds(10)) }
+      view.finish(.submit)
+      guard queue.count == 1, let saved = queue.first, let name = saved.fileName, name != "existing.otio",
+            saved.shots[0].frames == 12, try Data(contentsOf: folder.appendingPathComponent(name)) == saved.data()
+      else { throw ReviewError("Wrong committed revision queued.") }
+    }
+
     private func checkSequence() throws {
       let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -179,14 +210,32 @@
         let offer = AudioDeskOffer(token: token, sha256: "", lines: cues, questions: [:], frames: 0, fps: 0)
         return TakeDraft(directory: folder, itemID: "sample", revision: 1, offer: offer)
       }
-      let first = folder.appendingPathComponent("original.m4a")
+      func playable() throws -> URL {
+        let path = folder.appendingPathComponent(UUID().uuidString + ".wav")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+        let data = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4410)!
+        data.frameLength = data.frameCapacity
+        data.floatChannelData![0].update(repeating: 0, count: 4410)
+        let sound = try AVAudioFile(forWriting: path, settings: format.settings)
+        try sound.write(from: data)
+        return path
+      }
+      let first = try playable()
+      var current: URL? = first
+      let interrupted = try playable()
+      let cancelled = try playable()
+      VoiceReplacement.cancel(cancelled)
       let bad = folder.appendingPathComponent("empty.m4a")
-      try Data("previous clip".utf8).write(to: first)
       try Data().write(to: bad)
-      guard (try? VoiceReplacement.commit(bad, replacing: first, active: true)) == nil,
-            (try? VoiceReplacement.commit(bad, replacing: first, active: false)) == nil,
-            try Data(contentsOf: first) == Data("previous clip".utf8)
+      guard (try? VoiceReplacement.finish(bad, active: true, clip: &current)) == nil,
+            (try? VoiceReplacement.finish(interrupted, active: false, clip: &current)) == nil,
+            current == first, try AVAudioPlayer(contentsOf: first).duration > 0,
+            [interrupted, cancelled, bad].allSatisfy({ !FileManager.default.fileExists(atPath: $0.path) })
       else { throw ReviewError("Failed retake replaced a saved clip.") }
+      let good = try playable()
+      try VoiceReplacement.finish(good, active: true, clip: &current)
+      guard current == good, !FileManager.default.fileExists(atPath: first.path)
+      else { throw ReviewError("Valid replacement was not committed.") }
       let original = draft("first", "old")
       let saved = Dictionary(uniqueKeysWithValues: (1...93).map { (String($0), "use") })
       try original.save(saved, note: "")
@@ -325,6 +374,16 @@
             var applied = DeskManifest(work: d.work, acknowledgments: [event.id:hash],
               version: 1, id: d.id, title: d.title, items: d.items)
             applied.applications = [event.id: ApplicationResult(state: .applied, sha256: hash)]
+            let bytes = try JSONEncoder().encode(applied)
+            var invalid = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+            invalid["applications"] = [event.id: ["sha256": hash, "state": "applied", "note": "unexpected"]]
+            guard (try? DeskStore.manifest(JSONSerialization.data(withJSONObject: invalid))) == nil else {
+              throw ReviewError("Unexpected application fields.")
+            }
+            invalid["applications"] = NSNull()
+            guard (try? DeskStore.manifest(JSONSerialization.data(withJSONObject: invalid))) == nil else {
+              throw ReviewError("Explicit null application map.")
+            }
             doc = applied
             guard transferStatus(event).hasPrefix("Applied") else { throw ReviewError("Missing application.") }
             applied.applications = [event.id: ApplicationResult(state: .applied, sha256: String(repeating: "0", count: 64))]
@@ -729,6 +788,7 @@
               throw ReviewError("Repeated listening response.")
             }
             try checkHeldListen(reference, listening)
+            try await checkTimelineReturn()
             try checkSequence()
             let checklist = RightsChecklist(token: check, state: "blocked", last: "none", count: 0,
               sources: [.init(id: "S001", kind: "voice", reason: "study", shots: [])])

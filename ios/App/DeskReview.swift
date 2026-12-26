@@ -6,6 +6,18 @@ import SceneKit
 import SwiftUI
 
 enum VoiceReplacement {
+  static func cancel(_ url: URL) { try? FileManager.default.removeItem(at: url) }
+  static func finish(_ url: URL, active: Bool, clip: inout URL?) throws {
+    let old = clip
+    do {
+      clip = try commit(url, replacing: old, active: active)
+    } catch {
+      if old != url { cancel(url) }
+      throw error
+    }
+    if let old { cancel(old) }
+  }
+
   static func commit(_ candidate: URL, replacing original: URL?, active: Bool) throws -> URL {
     guard active, candidate != original, let audio = try? AVAudioPlayer(contentsOf: candidate),
           audio.duration.isFinite, audio.duration > 0, audio.prepareToPlay() else {
@@ -538,7 +550,7 @@ struct DeskReview: View {
       .onChange(of: phase) { _, p in
         if p != .active {
           stage.pause()
-          cancelRetake()
+          if voice != nil || p == .background { cancelRetake() }
         }
       }
   }
@@ -980,11 +992,8 @@ struct DeskReview: View {
       voice.stop()
       self.voice = nil
       do {
-        let old = clip
-        clip = try VoiceReplacement.commit(voice.url, replacing: old, active: active)
-        if let old { try? FileManager.default.removeItem(at: old) }
+        try VoiceReplacement.finish(voice.url, active: active, clip: &clip)
       } catch {
-        try? FileManager.default.removeItem(at: voice.url)
         self.error = error.localizedDescription
       }
       try? AVAudioSession.sharedInstance().setCategory(.playback)
@@ -1027,7 +1036,7 @@ struct DeskReview: View {
     guard let pending = voice else { return }
     pending.stop()
     voice = nil
-    try? FileManager.default.removeItem(at: pending.url)
+    VoiceReplacement.cancel(pending.url)
     try? AVAudioSession.sharedInstance().setCategory(.playback)
   }
   func cleanVoice() {

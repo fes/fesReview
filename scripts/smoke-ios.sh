@@ -15,8 +15,9 @@ trap cleanup EXIT
 xcrun swift scripts/fixture.swift "$scratch/variable.mov"
 xcodebuild -quiet -project ios/fesReview.xcodeproj -target fesReview -configuration Debug \
     -sdk iphonesimulator ARCHS="$(uname -m)" SYMROOT="$scratch/products" OBJROOT="$scratch/objects" \
-    PRODUCT_BUNDLE_IDENTIFIER="$bundle" SWIFT_ACTIVE_COMPILATION_CONDITIONS=REVIEW_SMOKE COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO build
+    REVIEW_BUNDLE_ID="$bundle" SWIFT_ACTIVE_COMPILATION_CONDITIONS=REVIEW_SMOKE COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO build
 app="$scratch/products/Debug-iphonesimulator/fesReview.app"
+codesign --force --sign - "$app/PlugIns/ReviewShare.appex"
 codesign --force --sign - "$app"
 "$simctl" install "$device" "$app"
 docs="$("$simctl" get_app_container "$device" "$bundle" data)/Documents"

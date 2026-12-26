@@ -103,7 +103,16 @@ struct LibraryView: View {
                     (player == nil ? "Opening project…" : "Preparing playback…"))
             }
         }
-        .fullScreenCover(isPresented:$showDesk) { DeskHome(desk:desk) }
+        .fullScreenCover(isPresented:$showDesk) { DeskHome(desk:desk) { url in
+            showDesk = false
+            switch url.pathExtension.lowercased() {
+            case "mov","mp4","m4v": open(url, copiedMovie: true)
+            case "otio":
+                // The inbox holds a copy of the timeline. Resolve its media in the original folder.
+                pick(directory: true)
+            default: receive(url)
+            }
+        } }
         .task(id:phase) {
             guard phase == .active else { return }
             await desk.pollWhileActive()
@@ -249,7 +258,10 @@ struct LibraryView: View {
         }
         #if REVIEW_SMOKE && targetEnvironment(simulator)
             .task {
-                if let step = ProcessInfo.processInfo.environment["REVIEW_DESK_CHECK"] {
+                if let step = ProcessInfo.processInfo.environment["REVIEW_IDEAS"] {
+                    await IdeaChecks.run(step)
+                    showDesk = true
+                } else if let step = ProcessInfo.processInfo.environment["REVIEW_DESK_CHECK"] {
                     showDesk = true
                     await desk.checkDesk(step)
                 } else if let stage = ProcessInfo.processInfo.environment["REVIEW_LIBRARY_CHECK"] {

@@ -4,6 +4,11 @@ import UniformTypeIdentifiers
 
 struct DeskHome: View {
   @ObservedObject var desk: ProductionDesk
+  let openReview: (URL) -> Void
+  @StateObject private var ideas = IdeaStore()
+  @State private var showingIdeas = false
+  @Environment(\.scenePhase) private var appPhase
+  private var ideaReplies: Int { ideas.data.ideas.filter(\.needsReply).count }
   @Environment(\.dismiss) private var dismiss
   @State private var picking = false
   @State private var choosingRoot = false
@@ -32,6 +37,8 @@ struct DeskHome: View {
     if desk.doc?.activity?.isEmpty == false {
       let counts = Dictionary(grouping: waiting, by: phase)
       Section("Production activity") {
+        Text("These counts track production steps. Your decisions appear under Needs your review.")
+          .font(.caption).foregroundStyle(.secondary)
         HStack(alignment: .top, spacing: 4) {
           ForEach([DeskActivity.Display.queued, .running, .stalled], id: \.self) { state in
             let count = counts[state]?.count ?? 0
@@ -146,12 +153,13 @@ struct DeskHome: View {
                 let count = Set(members.filter { !$0.episode.isEmpty }.map(\.path)).count
                 let programs = count == 1 ? "1 program" : "\(count) programs"
                 let assigned = pending.filter { $0.show == name }.count
+                let tasks = waiting.filter { $0.show == name && desk.doc?.steps?[$0.id]?.assignment != nil }.count
                 let held = waiting.filter { $0.show == name }
                 let breakdown = phases.compactMap { state -> String? in
                   let n = held.filter { phase($0) == state }.count
                   return n == 0 ? nil : " · \(n) " + (state == .unknown ? "waiting" : state.rawValue.lowercased())
                 }.joined()
-                Text(programs + (assigned > 0 ? " · \(assigned) to review" : "") + breakdown)
+                Text(programs + (assigned > 0 ? " · \(assigned) to review" : "") + (tasks > 0 ? " · \(tasks) tasks" : "") + breakdown)
                   .font(.caption).foregroundStyle(.white.opacity(0.72))
               }
               Spacer()
@@ -186,6 +194,22 @@ struct DeskHome: View {
     if sections.isEmpty { Text("No matching items").foregroundStyle(.secondary) }
     ForEach(sections.keys.sorted(), id: \.self) { name in
       Section(name) { ForEach(sections[name] ?? []) { row($0) } }.listRowBackground(Color.panel)
+    }
+  }
+  private var decisionRows: some View {
+    Group {
+      Section("Needs your review · \(pending.count)") {
+        ForEach(pending.filter { $0.decisionMode != .stage }) { row($0) }
+        let stages = Dictionary(grouping:pending.filter { $0.decisionMode == .stage }, by: \.path)
+        ForEach(stages.keys.sorted(), id: \.self) { name in
+          if let rows = stages[name] {
+            DisclosureGroup("\(name) · \(rows.count) checks") {
+              ForEach(rows) { row($0) }
+            }
+          }
+        }
+        if pending.isEmpty { Text(waiting.isEmpty ? "No new requests" : "No decisions assigned. Check production steps below for blockers.").foregroundStyle(.secondary) }
+      }.listRowBackground(Color.panel)
     }
   }
   var body: some View {
@@ -227,20 +251,18 @@ struct DeskHome: View {
               {
                 Section("Continue reviewing") { row(item) }.listRowBackground(Color.panel)
               }
-              if !pending.isEmpty || (waiting.isEmpty && submitted.isEmpty) {
-                Section("Needs your review · \(pending.count)") {
-                  ForEach(pending.filter { $0.decisionMode != .stage }) { row($0) }
-                  let stages = Dictionary(grouping:pending.filter { $0.decisionMode == .stage }, by: \.path)
-                  ForEach(stages.keys.sorted(), id: \.self) { name in
-                    if let rows = stages[name] {
-                      DisclosureGroup("\(name) · \(rows.count) checks") {
-                        ForEach(rows) { row($0) }
-                      }
-                    }
-                  }
-                  if pending.isEmpty { Text("No new requests").foregroundStyle(.secondary) }
+              if ideaReplies > 0 || !ideas.inbox.isEmpty {
+                Button { showingIdeas = true } label: {
+                  Label("Ideas · \(ideas.inbox.count) in Inbox · \(ideaReplies) to answer", systemImage: "lightbulb")
                 }.listRowBackground(Color.panel)
               }
+              let tasks = waiting.filter { doc.steps?[$0.id]?.assignment != nil }
+              if !tasks.isEmpty {
+                Section("Production tasks · \(tasks.count)") {
+                  ForEach(tasks) { row($0) }
+                }.listRowBackground(Color.panel)
+              }
+              decisionRows
               if latest.contains(where: { $0.kind == "classification" }) {
                 Button("Browse AI review permissions") { tab = 1 }.listRowBackground(Color.panel)
               }
@@ -264,12 +286,6 @@ struct DeskHome: View {
               if !follow.isEmpty {
                 Section("Ready to verify") { ForEach(follow) { entry($0) } }.listRowBackground(
                   Color.panel)
-              }
-              let tasks = waiting.filter { doc.steps?[$0.id]?.assignment != nil }
-              if !tasks.isEmpty {
-                Section("Production tasks · \(tasks.count)") {
-                  ForEach(tasks) { row($0) }
-                }.listRowBackground(Color.panel)
               }
               let grouped = Dictionary(grouping: waiting.filter { doc.steps?[$0.id]?.assignment == nil }, by: phase)
               ForEach(phases, id: \.self) { state in
@@ -320,6 +336,9 @@ struct DeskHome: View {
         .navigationTitle(desk.doc?.title ?? "Productions").navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .cancellationAction) { Button("Files") { dismiss() } }
+          ToolbarItem(placement: .topBarTrailing) {
+            Button("Ideas", systemImage: "lightbulb") { showingIdeas = true }.labelStyle(.titleAndIcon)
+          }
           ToolbarItem(placement: .primaryAction) {
             Menu {
               Button("Open library", systemImage: "doc") { openingIndex = true }
@@ -345,6 +364,16 @@ struct DeskHome: View {
               Image(systemName: "ellipsis.circle")
             }.disabled(desk.busy)
           }
+        }
+        .onAppear {
+          ideas.refresh()
+          #if REVIEW_SMOKE && targetEnvironment(simulator)
+          if ProcessInfo.processInfo.environment["REVIEW_IDEAS"] != nil { showingIdeas = true }
+          #endif
+        }
+        .onChange(of: appPhase) { _, value in if value == .active { ideas.refresh() } }
+        .navigationDestination(isPresented: $showingIdeas) {
+          IdeaInbox(store: ideas, shows: shows, review: openReview, section: ideaReplies > 0 ? 2 : 0)
         }
         .navigationDestination(isPresented: $managing) {
           if let me = desk.autoLink?.identifier { PermissionSettings(desk: desk, me: me) }
@@ -604,17 +633,18 @@ struct DeskHome: View {
             Label(status, systemImage: status == "Decision received" ? "checkmark.circle" : "clock").font(.caption.bold())
               .foregroundStyle(.secondary)
           } else if let work = desk.doc?.work?.first(where: { $0.item == item.id }) {
+            let prepared = desk.takesReady(item)
             if work.state == .waiting, let activity = desk.doc?.activity?[item.id] {
               let state = phase(item)
               let date = Date(timeIntervalSince1970: Double(activity.since))
               let step = desk.doc?.steps?[item.id]
-              let title = desk.pendingAudio(item) != nil ? "Submission saved" : step?.heading ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
+              let title = desk.pendingAudio(item) != nil ? "Submission saved" : prepared ? "Ready to submit" : step?.heading ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
               let requested = step?.assignment.map { $0.state == .available && desk.requestedAssignment(item, $0) } ?? false
               Label(requested ? "Requested · Waiting for Mac" : title, systemImage: step?.needsHuman == true && step?.ok != false ? "person.badge.clock" : state.icon)
                 .font(.caption.bold())
                 .foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
             }
-            Text(desk.pendingAudio(item) ?? work.label).font(.caption.bold()).foregroundStyle(
+            Text(desk.pendingAudio(item) ?? (prepared ? TakeDraft.nextStep : work.label)).font(.caption.bold()).foregroundStyle(
               work.state == .action ? Color.accent : Color.white.opacity(0.75))
           } else if indexed {
             Text("Previous review").font(.caption).foregroundStyle(.secondary)

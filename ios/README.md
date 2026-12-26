@@ -181,3 +181,5 @@ Open the episode to see saved feedback and tap **Sync now** to check delivery. F
 During a private first listen, **Note at this moment** pauses the mix and saves a note at the current frame. Resume to finish playback. **Save & close** keeps the draft on that device. Submit the questionnaire once to send the notes with that recording's review.
 
 For a rights hold, compare the remaining direction count with the open permissions. **Review next permission** opens the evidence and available choices. Save source choices, then submit them together. Recording a documented private use needs an enrolled producer, a matched source and explicit terms. Production must validate the register before any recording or publication decision.
+
+[Ideas and the share extension](../docs/production/ideas.md) describes local storage, the exchange format and both targets' signing configuration.

@@ -12,6 +12,7 @@ docs/production/SETUP.md
 docs/production/context-review.md
 docs/production/context-surfaces.json
 docs/production/environment.json
+docs/production/ideas.md
 docs/production/journeys.tsv
 docs/production/source-files.txt
 ios/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
@@ -29,6 +30,9 @@ ios/App/DeskModel.swift
 ios/App/DeskReview.swift
 ios/App/DeskStage.swift
 ios/App/FesReviewApp.swift
+ios/App/IdeaChecks.swift
+ios/App/IdeaInbox.swift
+ios/App/IdeaStore.swift
 ios/App/LocalExport.swift
 ios/App/LocalReviews.swift
 ios/App/Markup.swift
@@ -53,9 +57,14 @@ ios/App/TimelineChecks.swift
 ios/App/TimelinePlayer.swift
 ios/App/VideoFolder.swift
 ios/App/ZIPFoundation-LICENSE.txt
+ios/Inbox.entitlements
 ios/Info.plist
 ios/README.md
 ios/Review.xcconfig
+ios/Share.xcconfig
+ios/Share/ShareViewController.swift
+ios/ShareInfo.plist
+ios/Shared/Capture.swift
 ios/fesReview.xcodeproj/project.pbxproj
 ios/fesReview.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 native/Documents.m

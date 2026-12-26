@@ -295,6 +295,11 @@ struct RightsChecklist: Codable {
     var credits: Int? = nil
     var estimate: String? = nil
     var until: String? = nil
+    var sourceEnd: String? = nil
+    var needsRenewal: Bool {
+      guard let sourceEnd else { return false }
+      return sourceEnd < Terms.dayFormatter().string(from: Date())
+    }
     static func clean(_ s: String, limit: Int = 240) -> Bool {
       !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && s.unicodeScalars.count <= limit &&
         s.range(of: #"[/\\{}<>\p{C}]|(?i:file|data|javascript):|[\w.-]+@[\w.-]+|\b[A-Fa-f0-9]{40,}\b"#,
@@ -302,6 +307,8 @@ struct RightsChecklist: Codable {
     }
     var valid: Bool {
       guard ["evidence","check","decision"].contains(lane), Self.clean(credit, limit: 72),
+        sourceEnd.map({ $0.range(of: #"^\d{4}-\d{2}-\d{2}\z"#, options: .regularExpression) != nil &&
+          Terms.dayFormatter().date(from: $0) != nil }) != false,
         fileCheck.map({ ["matched","missing","changed","unknown"].contains($0) }) != false,
         territory.map({ Self.clean($0, limit: 80) && fileCheck == "matched" }) != false,
         [title,origin,preview,basis,need,outcome,estimate,until].compactMap({ $0 }).allSatisfy({ Self.clean($0) })
@@ -367,32 +374,37 @@ struct RightsChecklist: Codable {
   }
   struct Terms: Codable {
     let scope, territory, evidence, conditions, expires: String
-    func valid(in place: String?) -> Bool {
-      guard scope == "screening", place == territory, Detail.clean(evidence), Detail.clean(conditions),
-        expires.range(of: #"^\d{4}-\d{2}-\d{2}\z"#, options: .regularExpression) != nil else { return false }
+    static func dayFormatter() -> DateFormatter {
       let fmt = DateFormatter()
       fmt.locale = Locale(identifier: "en_US_POSIX")
+      fmt.calendar = Calendar(identifier: .gregorian)
       fmt.dateFormat = "yyyy-MM-dd"
+      return fmt
+    }
+    func valid(in place: String?, renewal: Bool = false) -> Bool {
+      guard scope == "screening", place == territory, Detail.clean(evidence), Detail.clean(conditions) else { return false }
+      if renewal && evidence.hasPrefix("Producer override ") { return false }
+      if expires == "perpetual" { return !renewal }
+      guard expires.range(of: #"^\d{4}-\d{2}-\d{2}\z"#, options: .regularExpression) != nil else { return false }
+      let fmt = Self.dayFormatter()
       return fmt.date(from: expires) != nil && expires >= fmt.string(from: Date())
     }
   }
   // The producer sets a limit on this private use. It is not a provider expiry.
-  func privateOverride(_ ids: Set<String>, through day: Date, now: Date = Date()) throws -> [Decision] {
+  func privateOverride(_ ids: Set<String>, through day: Date? = nil, now: Date = Date()) throws -> [Decision] {
     guard valid, state == "blocked", let place = sharedTerritory(ids) else {
       throw ReviewError("Sync and check the selected files and territory.")
     }
-    let format = DateFormatter()
-    format.locale = Locale(identifier: "en_US_POSIX")
-    format.calendar = Calendar(identifier: .gregorian)
-    format.dateFormat = "yyyy-MM-dd"
-    let end = format.string(from: day)
+    let format = Terms.dayFormatter()
+    let end = day.map { format.string(from: $0) } ?? "perpetual"
+    let duration = day == nil ? "with no added expiry" : "through " + end
     let stamp = ISO8601DateFormatter().string(from: now)
     let decisions = try sources.filter { ids.contains($0.id) }.map { source -> Decision in
-      guard source.reason == "study", let card = source.detail, card.lane == "decision", card.outcome == nil else {
+      guard source.reason == "study", let card = source.detail, card.lane == "decision", !card.needsRenewal, card.outcome == nil else {
         throw ReviewError("Check this source individually before changing its terms.")
       }
       let terms = Terms(scope: "screening", territory: place,
-        evidence: "Producer override \(stamp) · \(source.id). I confirm permission for this edit and private use through \(end).",
+        evidence: "Producer override \(stamp) · \(source.id). I confirm permission for this edit and private use \(duration).",
         conditions: "Private production and screening only. Keep source conditions and credit · \(card.credit). No public release or spending.",
         expires: end)
       let data = try JSONEncoder().encode(terms)
@@ -409,7 +421,7 @@ struct RightsChecklist: Codable {
     switch operation {
     case "screen":
       guard detail.fileCheck == "matched", detail.territory != nil else { return false }
-      return (try? JSONDecoder().decode(Terms.self, from: Data(note.utf8)))?.valid(in: detail.territory) == true
+      return (try? JSONDecoder().decode(Terms.self, from: Data(note.utf8)))?.valid(in: detail.territory, renewal: detail.needsRenewal) == true
     case "generate", "remove", "verify": return true
     case "own": return note.hasPrefix("I control the rights needed for this use, including commercial video.")
     case "permit": return note.hasPrefix("I have permission for this use, including commercial video.")
@@ -600,7 +612,7 @@ struct DeskStep: Codable {
     case .research: return "Researcher sign-off required"
     case .recordings: return "Production must select recordings"
     case .listen: return "Independent listening required"
-    case .inspect: return "Production issue"
+    case .inspect: return ok == true ? "Diagnostics complete" : "Production follow-up"
     }
   }
 }

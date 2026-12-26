@@ -18,8 +18,9 @@ cp "$scratch/fixture/a.mov" "$scratch/fixture/b.mov"
 PYTHONPATH=studio python3 -B -c 'import sys,pathlib,test_review;test_review.fixture(pathlib.Path(sys.argv[1]))' "$scratch/fixture"
 xcodebuild -quiet -project ios/fesReview.xcodeproj -target fesReview -configuration Debug -sdk iphonesimulator \
     ARCHS="$(uname -m)" SYMROOT="$scratch/products" OBJROOT="$scratch/objects" \
-    PRODUCT_BUNDLE_IDENTIFIER="$bundle" SWIFT_ACTIVE_COMPILATION_CONDITIONS=REVIEW_SMOKE COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO build
+    REVIEW_BUNDLE_ID="$bundle" SWIFT_ACTIVE_COMPILATION_CONDITIONS=REVIEW_SMOKE COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO build
 app="$scratch/products/Debug-iphonesimulator/fesReview.app"
+codesign --force --sign - "$app/PlugIns/ReviewShare.appex"
 codesign --force --sign - "$app"
 "$simctl" install "$device" "$app"
 docs="$("$simctl" get_app_container "$device" "$bundle" data)/Documents"
@@ -89,3 +90,38 @@ doc["acknowledgments"] = {json.loads(event.read_bytes())["id"]: hashlib.sha256(e
 index.write_text(json.dumps(doc))
 PYTEST
 check_stage decisionReceipt
+
+# The inbox survives relaunch, exports only explicitly selected copies and
+# accepts a single matching response. No server or studio profile is needed.
+check_idea() {
+    SIMCTL_CHILD_REVIEW_IDEAS="$1" "$simctl" launch "$device" "$bundle"
+    for _ in {1..60}; do
+        if test -f "$docs/$1.txt"; then break; fi
+        sleep 1
+    done
+    cat "$docs/$1.txt"; echo
+    grep -qx PASS "$docs/$1.txt"
+    "$simctl" terminate "$device" "$bundle"
+}
+check_idea create
+python3 -B - "$docs" <<'PYTEST'
+import json, pathlib, sys, zipfile
+root = pathlib.Path(sys.argv[1])
+with zipfile.ZipFile(root / "Discuss.zip") as z:
+    req = json.loads(z.read("idea.json"))
+    assert req["purpose"] == "discuss"
+    ref, = req["references"]
+    assert set(z.namelist()) == {"idea.json", "References/" + ref["file"]}
+reply = {k: req[k] for k in ("request", "idea", "revision")}
+reply.update(format="idea-reply-v1", text="Try a light shower.")
+(root / "Reply.json").write_text(json.dumps(reply))
+PYTEST
+check_idea reply
+check_idea reopen
+python3 -B - "$docs" <<'PYTEST'
+import json, pathlib, sys, zipfile
+with zipfile.ZipFile(pathlib.Path(sys.argv[1]) / "Develop.zip") as z:
+    req = json.loads(z.read("idea.json"))
+    assert req["purpose"] == "develop" and not req["references"]
+    assert len(req["discussion"]) == 5 and z.namelist() == ["idea.json"]
+PYTEST

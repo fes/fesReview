@@ -276,7 +276,7 @@ The optional `generation` field identifies the exact offer, new and preserved li
 
 ## Production rights checklist
 
-For matched sources needing a decision, **Submit private approval** immediately queues just the selected edits through the displayed date and starts sync. It skips saved drafts. Confirm the territory and conditions before submitting. Production verifies producer access for this edition. A receipt only confirms delivery. If the report stays unchanged, ask the operator to check your device’s access.
+For matched sources needing a decision, **Submit private approval** immediately queues just the selected edits and starts sync. **Never** adds no producer deadline. Any earlier source limits still apply. Turn on **Set expiration date** to add a cutoff. Use detailed terms for a documented renewal. It skips saved drafts. Confirm the territory and conditions before submitting. Production verifies producer access for this edition. A receipt only confirms delivery. If the report stays unchanged, ask the operator to check your device’s access.
 
 Use **Save choice** for each source, or **Select sources** to apply a common evidence reference or replacement search. **Submit all** queues the saved choices as one signed response and starts sync. Each affected source shows its status. You can draft additional choices while production processes the report. Recheck stale drafts before sending them. An older receiver needs the batch and anonymous listening update before enabling this workflow.
 
@@ -287,6 +287,8 @@ A statement of ownership or permission needs explicit confirmation for one use. 
 ## Faster recording review
 
 In **Review takes**, enable **Play consecutive takes** and play the first line of a run. A thin outline encloses each group that can play together. Playback follows the numbered cues through changes of speaker and stops at an existing choice or missing take. You can request a new reading on an individual line. When playback ends, tap **Accept all** at the bottom to save the fully heard, undecided takes in this group. A single confirmation lists any cues with technical or timing warnings. Include them in the decision or accept only takes without warnings. Earlier choices and requests for new readings stay unchanged. Use **Undo group** to reverse the most recent group, or show all rows to change individual decisions. Choices stay local until you submit.
+
+When every cue has a choice, **Ready to submit** replaces the audition prompt. **Review and submit choices** remains visible even with **Show remaining only** enabled. Check the counts and any optional note, then tap **Submit choices**. No reason is required. A receipt confirms delivery. Production verifies the selected recordings before the episode can advance.
 
 **Play next after choosing** starts the next undecided available take after an individual decision or group acceptance. It skips unavailable audio. Both settings are saved independently for all episodes on this device and survive closing and reopening the app. An independent first listen remains separate.
 

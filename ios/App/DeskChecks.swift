@@ -169,6 +169,42 @@
     }
 
     private func checkSequence() throws {
+      let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: folder) }
+      func draft(_ token: String, _ last: String?) -> TakeDraft {
+        let cues = (1...93).map { n in
+          AudioDeskOffer.Line(number: n, role: "Reader", text: "Line", take: n == 93 ? last : "audio", flags: 0)
+        }
+        let offer = AudioDeskOffer(token: token, sha256: "", lines: cues, questions: [:], frames: 0, fps: 0)
+        return TakeDraft(directory: folder, itemID: "sample", revision: 1, offer: offer)
+      }
+      let original = draft("first", "old")
+      let saved = Dictionary(uniqueKeysWithValues: (1...93).map { (String($0), "use") })
+      try original.save(saved, note: "")
+      let restored = try original.load()
+      let reopened = restored.choices
+      let changed = draft("second", "new")
+      let missing = draft("third", nil)
+      let refreshed = try changed.load()
+      var replacements = try missing.load().choices
+      replacements["93"] = "replace"
+      guard reopened == saved, original.complete(reopened, generating: false),
+        restored.note.isEmpty,
+        TakeSequence.sections(original.offer.lines, choices: reopened, continuous: true,
+                              remaining: true, current: []).isEmpty,
+        refreshed.choices.count == 92, !changed.complete(refreshed.choices, generating: false),
+        !missing.complete(saved, generating: false), !missing.complete(replacements, generating: true),
+        missing.complete(replacements, generating: false)
+      else { throw ReviewError("Saved choices must lead to submission only for current recordings.") }
+      try original.save(saved, note: "Keep this take")
+      guard try original.load().note == "Keep this take", try changed.load().note.isEmpty
+      else { throw ReviewError("Recording note crossed offers.") }
+      try Data("invalid".utf8).write(to: original.savedTakes)
+      guard (try? original.load()) == nil else { throw ReviewError("Unreadable choices treated as empty.") }
+      try FileManager.default.removeItem(at: original.savedTakes)
+      try JSONEncoder().encode(saved).write(to: original.draft)
+      guard try original.load().choices == saved else { throw ReviewError("Previous draft lost.") }
       let lines = (1...7).map { n in
         AudioDeskOffer.Line(number: n, role: "Reader", text: "Cue", take: n == 4 ? nil : "demo", flags: n == 2 ? 1 : 0)
       }
@@ -498,7 +534,7 @@
               let done = DeskStep(kind: kind, key: check, claims: nil, checked: 1000, ok: true)
               let failed = DeskStep(kind: kind, key: check, claims: nil, checked: 1000, ok: false)
               guard done.canRequestCheck == (kind == .inspect), failed.canRequestCheck,
-                failed.heading == "Mac check failed",
+                failed.heading == "Mac check failed", kind != .inspect || done.heading == "Diagnostics complete",
                 kind != .research || done.heading == "Researcher sign-off required"
               else { throw ReviewError("A completed check must not offer another human sign-off check.") }
             }
@@ -690,7 +726,22 @@
               (try? evidenceReport.privateOverride(["S002"], through: limit)) == nil
             else { throw ReviewError("Approved a source still awaiting evidence.") }
             let overrides = try eligible.privateOverride(["S001","S002"], through: limit)
-            guard pair.allowsBatch(overrides), overrides.map(\.target) == ["S001","S002"],
+            var expiredSource = recorded
+            expiredSource.sourceEnd = "2001-01-01"
+            let expiredSourceReport = RightsChecklist(token: check, state: "blocked", last: "none", count: 2,
+              sources: pair.sources.map { var row = $0; row.detail = expiredSource; return row })
+            guard expiredSource.valid, expiredSource.needsRenewal, expiredSourceReport.valid,
+              (try? expiredSourceReport.privateOverride(["S001"])) == nil,
+              (try? expiredSourceReport.privateOverride(["S001"], through: limit)) == nil,
+              expiredSourceReport.allows("screen", target: "S001", note: termsText)
+            else { throw ReviewError("A renewal must use the detailed path.") }
+            let unlimited = try eligible.privateOverride(["S001","S002"])
+            guard unlimited.count == 2, eligible.allowsBatch(unlimited),
+              unlimited.allSatisfy({ $0.note.contains("perpetual") && $0.note.contains("Producer override") }),
+              overrides.allSatisfy({ !$0.note.contains("perpetual") }),
+              (try? evidenceReport.privateOverride(["S002"])) == nil,
+              (try? eligible.privateOverride(["S001","S003"])) == nil,
+              pair.allowsBatch(overrides), overrides.map(\.target) == ["S001","S002"],
               overrides.allSatisfy({ $0.operation == "screen" && $0.note.contains("Producer override") && $0.note.contains("Museum") }),
               (try? eligible.privateOverride(["S001","S003"], through: limit)) == nil,
               (try? eligible.privateOverride(["S001"], through: .distantPast)) == nil,

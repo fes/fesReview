@@ -19,10 +19,10 @@ QUESTIONS = {
     "runtime": "Run the actual task, verify its effect on reopen and record any side effects.",
     "orientation": "As a first-time user, describe the screen, predict your first action and follow the task without hints. Explain the outcome. Stop when unsure.",
     "consequence": "What changed? What is still pending? Who acts next? Identify the visible evidence.",
-    "recovery": "Recover from the interruption or identify the responsible person and a safe stopping point.",
+    "recovery": "Reopen after interruption. Check empty filters and completed drafts for a reachable next action or a clear owner and stopping point.",
     "accessibility": "Use assistive navigation and large text. Verify names, focus, order and reachable recovery.",
-    "simplicity": "Find the shortest safe path. Count visible words, competing actions and required steps. Cut repetition while preserving scope, consequences, recovery and expert controls.",
-    "expert": "Repeat the task at volume. Verify shortcuts, batch scope, undo and no lost precision.",
+    "simplicity": "Find the shortest safe path. Count visible words, competing actions, steps and required field entries. Leave discretionary fields blank. Justify every required input. Cut repetition while preserving scope, consequences, recovery and expert controls.",
+    "expert": "Repeat the task at volume. Verify shortcuts, batch scope, undo and optional controls including custom limits.",
     "authority": "Try the wrong role and stale scope. Verify a safe alternative and no unintended effect.",
     "cost": "Compare a one-time grant with a limit. Simulate a lost reply. Never spend real funds.",
     "isolation": "Try to reveal prior answers using Back, assistive focus, relaunch and a second device.",
@@ -48,7 +48,7 @@ def surfaces(root=ROOT):
     # Exact source edits require a deliberate inventory comparison, even when
     # a button is constructed dynamically or the change is in a model.
     result = {}
-    for folder, suffixes in (("ios", (".swift", ".plist", ".xcconfig", ".pbxproj", ".strings", ".xcstrings", ".stringsdict", ".storyboard", ".xib")),
+    for folder, suffixes in (("ios", (".swift", ".plist", ".entitlements", ".xcconfig", ".pbxproj", ".strings", ".xcstrings", ".stringsdict", ".storyboard", ".xib")),
                              ("src", (".rs",)), ("native", (".swift", ".m", ".plist")),
                              ("studio", (".py",))):
         for path in (root / folder).rglob("*"):
@@ -154,9 +154,13 @@ def evidence_hash(folder, record):
     return digest(path.read_bytes())
 
 
-def simple_trace(rec):
+# Only the ordinary route is measured here. Confirmations still count as steps.
+NO_ENTRY = {"resume-takes", "default-approval", "diagnostic-result"}
+
+
+def simple_trace(rec, journey=None):
     # Count the actual starting viewport and route, not source lines.
-    names = {"words", "actions", "steps"}
+    names = {"words", "actions", "steps", "fields"}
     def valid(counts):
         return (isinstance(counts, dict) and counts.keys() == names
                 and all(type(v) is int and v >= 0 for v in counts.values()))
@@ -165,6 +169,12 @@ def simple_trace(rec):
         return False
     # Even a new task needs a measured comparison with its simpler prototype.
     if not valid(before) or not before["steps"] or not after["steps"]:
+        return False
+    required = rec.get("required_inputs", [])
+    if (not isinstance(required, list) or len(required) != after["fields"]
+            or any(not isinstance(v, str) or len(v.split()) < 3 for v in required)
+            or any(c["fields"] > c["steps"] for c in (before, after))
+            or (journey in NO_ENTRY and after["fields"])):
         return False
     increases = {k for k in names if after[k] > before[k]}
     reasons = rec.get("reasons", {})
@@ -210,7 +220,7 @@ def reconcile(case, records, folder):
                                             for k in ("first_action", "prediction", "explanation"))):
             states[role] = "invalid"
             continue
-        if role == "simplicity" and not simple_trace(rec):
+        if role == "simplicity" and not simple_trace(rec, case.get("task", {}).get("id")):
             states[role] = "invalid"
             continue
         if role == "runtime" and rec.get("synthetic") is not True:
@@ -229,9 +239,9 @@ def expected_checks(role):
         "orientation": "purpose first_action prediction unaided safe_conclusion correct_explanation",
         "consequence": "effect scope next_owner",
         "accessibility": "focus names size alternative_input",
-        "simplicity": "plain_words one_clear_next_step no_redundancy warnings_preserved power_preserved",
-        "expert": "repeat precision reversible",
-        "recovery": "interruption preservation safe_exit",
+        "simplicity": "plain_words one_clear_next_step discretionary_inputs_skippable no_redundancy warnings_preserved power_preserved",
+        "expert": "repeat precision reversible optional_controls_reachable",
+        "recovery": "interruption preservation next_action_or_owner safe_exit",
         "authority": "denied stale alternative",
         "cost": "scope amount replay",
         "isolation": "clean_entry private_resume private_exit",

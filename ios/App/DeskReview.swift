@@ -161,7 +161,7 @@ struct DeskReview: View {
         if !offer.required.isEmpty || job.generation == nil {
           let saved = offer.listen && FileManager.default.fileExists(atPath:
             ListenDraft.file(desk.root, ListenDraft.key(item, offer)).path)
-          Button(offer.listen ? (saved ? "Resume saved first listen" : "Start first listen") : offer.required.isEmpty ? "Request readings" : "Review takes",
+          Button(offer.listen ? (saved ? "Resume saved first listen" : "Start first listen") : offer.required.isEmpty ? "Request readings" : desk.takesReady(item) ? "Review saved choices" : "Review takes",
                systemImage: offer.listen ? "headphones" : "waveform") { audioRoom = offer }
             .buttonStyle(.borderedProminent)
         }
@@ -234,7 +234,7 @@ struct DeskReview: View {
       if desk.requestedCheck(item, key: key) {
         Label("Check requested · Sync for the result", systemImage: "clock").font(.subheadline)
       } else {
-        Button(step.ok == false ? "Retry Mac check" : step.kind.title, systemImage: "desktopcomputer") {
+        Button(step.ok == false ? "Retry Mac check" : step.ok == true ? "Check again" : step.kind.title, systemImage: "desktopcomputer") {
           do { try desk.recheck(item, key: key) } catch { self.error = error.localizedDescription }
         }.buttonStyle(.bordered)
         Text("Checks status only. It can’t approve this step.").font(.caption).foregroundStyle(.secondary)
@@ -270,7 +270,8 @@ struct DeskReview: View {
 
   private var handoff: some View {
     Button("Copy handoff for operator", systemImage: "doc.on.doc") {
-      let route = desk.doc?.steps?[item.id]?.kind.handoff ?? "Inspect the assignment, returns and production diagnostics."
+      let route = desk.doc?.steps?[item.id]?.kind == .inspect ? desk.doc?.requests[item.id]?.label ?? DeskStep.Kind.inspect.handoff :
+        desk.doc?.steps?[item.id]?.kind.handoff ?? "Inspect the assignment, returns and production diagnostics."
       UIPasteboard.general.setItems([["public.utf8-plain-text":
         "\(item.path) · R\(item.revision) · \(route)"]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
       copiedHandoff = true
@@ -322,12 +323,13 @@ struct DeskReview: View {
     if let request = desk.doc?.requests[item.id], request.state == .waiting && checks.isEmpty {
       VStack(alignment: .leading, spacing: 6) {
         let step = desk.doc?.steps?[item.id]
-        Label(desk.pendingAudio(item) != nil ? "Submission saved" : step?.heading ?? productionPhase.rawValue,
+        let prepared = desk.takesReady(item)
+        Label(desk.pendingAudio(item) != nil ? "Submission saved" : prepared ? "Ready to submit" : step?.heading ?? productionPhase.rawValue,
               systemImage: step?.needsHuman == true && step?.ok != false ? "person.badge.clock" : productionPhase.icon)
           .font(.headline)
         if desk.pendingAudio(item) == nil && step?.assignment?.generation?.rights?.state != "blocked"
              && step?.assignment?.mobile?.outcome != "held" {
-          Text(request.label).font(.body)
+          Text(prepared ? TakeDraft.nextStep : request.label).font(.body)
         }
         if let step {
           nextStep(step)
@@ -1201,18 +1203,31 @@ private struct RightsPanel: View {
       issue = "Could not save the draft on this device. No choice was sent."
     }
   }
+  @State private var limitUse = false
   @State private var useThrough = Calendar.current.date(byAdding: .day, value: 30, to: Date()) ?? Date()
   @State private var loaded = false
   @ViewBuilder private func quickApproval(_ ids: Set<String>) -> some View {
     if let region = report.sharedTerritory(ids),
        report.sources.filter({ ids.contains($0.id) }).allSatisfy({ $0.reason == "study" && $0.detail?.lane == "decision" && $0.detail?.outcome == nil }) {
+      let ends = report.sources.filter { ids.contains($0.id) }.compactMap { $0.detail?.sourceEnd }
+      if let earliest = ends.min(), earliest < RightsChecklist.Terms.dayFormatter().string(from: Date()) {
+        Text("Source terms ended \(earliest). Enter renewed terms or provide evidence.").font(.subheadline)
+      } else {
       VStack(alignment: .leading, spacing: 7) {
-        DatePicker("Private use through", selection: $useThrough, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: .date)
-          .font(.subheadline)
+        Toggle("Set expiration date", isOn: $limitUse)
+        if limitUse {
+          DatePicker("Private use through", selection: $useThrough, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: .date)
+        } else {
+          Text("Approval expires · Never").font(.subheadline)
+        }
+        if let earliest = ends.min() {
+          Text(ids.count == 1 ? "Source limit · \(earliest)" : "Earliest source limit · \(earliest). Each source keeps its limit.")
+            .font(.subheadline.bold())
+        }
         if let member = desk.doc?.administration?.members.first(where: { $0.id == desk.autoLink?.identifier }) {
           Text("Submitting from \(member.user) · \(member.label)").font(.caption)
         }
-        Text("I confirm permission for this edit and private screening in \(region) through the date shown. Existing credits and conditions apply.")
+        Text("I confirm permission for this edit and private screening in \(region). Existing source limits, conditions and credits still apply.")
           .font(.footnote)
         Text("Submits now for producer access checks. No public release or spending.").font(.caption)
         Button(ids.count == 1 ? "Submit private approval" : "Submit private approval · \(ids.count) sources") {
@@ -1220,7 +1235,7 @@ private struct RightsPanel: View {
             guard loaded, !unreadable, !pending, ids.isSubset(of: selectable) else {
               throw ReviewError("Check outstanding choices before approving.")
             }
-            let choices = try report.privateOverride(ids, through: useThrough)
+            let choices = try report.privateOverride(ids, through: limitUse ? useThrough : nil)
             try desk.resolveRightsBatch(item, report.token, decisions: choices)
             marked.removeAll()
             choosing = false
@@ -1228,6 +1243,7 @@ private struct RightsPanel: View {
             Task { await desk.sync() }
           } catch { issue = error.localizedDescription }
         }.buttonStyle(.borderedProminent).disabled(!loaded || unreadable || pending || desk.busy || !ids.isSubset(of: selectable))
+      }
       }
     }
   }
@@ -1344,8 +1360,20 @@ private struct RightsPanel: View {
             HStack {
               VStack(alignment: .leading) {
                 Text(draft.token != report.token ? "Earlier report · " + target : report.sources.first(where: { $0.id == target })?.name ?? target).font(.subheadline.bold())
-                Text(draft.decision.operation == "screen" ? "Record private screening terms" : draft.decision.note)
-                  .font(.caption).foregroundStyle(.secondary)
+                if draft.decision.operation == "screen",
+                   let saved = try? JSONDecoder().decode(RightsChecklist.Terms.self, from: Data(draft.decision.note.utf8)) {
+                  Text(saved.expires == "perpetual" ? "Private screening · No added expiry" : "Private screening through " + saved.expires)
+                    .font(.caption).foregroundStyle(.secondary)
+                  if draft.token == report.token, let source = report.sources.first(where: { $0.id == target }) {
+                    if !saved.valid(in: source.detail?.territory, renewal: source.detail?.needsRenewal == true) {
+                      Text("Check the date and terms before sending.").font(.caption).foregroundStyle(.orange)
+                    }
+                    Button("Edit terms") { startAction = "screen"; selected = source }.buttonStyle(.borderless)
+                  }
+                } else {
+                  Text(draft.decision.operation == "screen" ? "Check saved terms" : draft.decision.note)
+                    .font(.caption).foregroundStyle(.secondary)
+                }
                 if draft.token != report.token { Text("Review again before sending").font(.caption).foregroundStyle(.orange) }
               }
               Spacer()
@@ -1374,7 +1402,7 @@ private struct RightsPanel: View {
       if let issue { Text(issue).foregroundStyle(.orange) }
     }
     .onAppear { loadDrafts(); loaded = true }
-    .onChange(of: report.token) { _, _ in selected = nil; marked.removeAll(); choosing = false }
+    .onChange(of: report.token) { _, _ in selected = nil; marked.removeAll(); choosing = false; limitUse = false }
     .sheet(item: $selected, onDismiss: { startAction = "" }) { source in
       SourceDecision(source: source, initial: startAction,
         group: source.id == "selection" ? report.sources.filter { marked.contains($0.id) } : [],
@@ -1400,7 +1428,7 @@ private struct SourceDecision: View {
   private var terms: RightsChecklist.Terms {
     .init(scope: "screening", territory: territory ?? "",
           evidence: note.trimmingCharacters(in: .whitespacesAndNewlines),
-          conditions: conditions.trimmingCharacters(in: .whitespacesAndNewlines), expires: expiry)
+          conditions: conditions.trimmingCharacters(in: .whitespacesAndNewlines), expires: expiry.isEmpty ? "perpetual" : expiry)
   }
   @State private var confirm = false
 
@@ -1418,9 +1446,10 @@ private struct SourceDecision: View {
   }
 
   private var detail: RightsChecklist.Detail? { source.detail }
+  private var needsRenewal: Bool { detail?.needsRenewal == true || group.contains { $0.detail?.needsRenewal == true } }
   private var instructions: String {
     switch action {
-    case "screen": "I checked the original, the permission evidence, editing conditions and required credits. I confirm production and private screening rights in \(terms.territory) through the date below. Public release and spending remain separate."
+    case "screen": "I checked the original, the permission evidence, editing conditions and required credits. I confirm production and private screening rights in \(terms.territory). Existing source limits still apply. Public release and spending remain separate."
     case "verify": "Match this source against the retained files and rerun the production check. If terms are unclear, choose a replacement or provide evidence."
     case "credit": "Draft an upper-right credit for up to four seconds during each use. Production must verify permission and any required license text or links before using it."
     case "own": "I control the rights needed for this use, including commercial video."
@@ -1523,9 +1552,12 @@ private struct SourceDecision: View {
             if action == "screen" {
               TextField("Evidence, e.g. plan and invoice date or catalog ID", text: $note, axis: .vertical)
               TextField("Conditions and credit requirements", text: $conditions, axis: .vertical)
-              TextField("Valid through YYYY-MM-DD", text: $expiry)
+              TextField(needsRenewal ? "Renewed through YYYY-MM-DD" : "Optional end date · YYYY-MM-DD", text: $expiry)
                 .keyboardType(.numbersAndPunctuation)
-              Text("Use a short reference, without links, paths or private documents. Only confirm a documented end date.").font(.caption)
+              if let end = ([source] + group).compactMap({ $0.detail?.sourceEnd }).min() {
+                Text(needsRenewal ? "Source terms expired. Enter renewal evidence and its end date." : "Existing source limit · \(end)").font(.footnote)
+              }
+              Text(needsRenewal ? "Keep private documents off this form." : "Use a short reference without links or private documents. Leave the date blank for no added expiry.").font(.caption)
             } else if action == "credit" {
               TextField("Short credit", text: $credit)
               ZStack(alignment: .topTrailing) {
@@ -1543,7 +1575,7 @@ private struct SourceDecision: View {
             Button(action == "authorize" ? "Save budget authorization" : "Save choice") {
               if ["own","permit","authorize","screen"].contains(action) { confirm = true }
               else { submit(action, message) }
-            }.disabled(message.unicodeScalars.count > 1000 || (action == "screen" && !terms.valid(in: territory)) || (action == "evidence" && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.disabled(message.unicodeScalars.count > 1000 || (action == "screen" && !terms.valid(in: territory, renewal: needsRenewal)) || (action == "evidence" && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
               || (action == "credit" && !RightsChecklist.Detail.clean(message, limit: 72)))
             Text("Save creates a draft on this device. Submit all sends your choices to production.").font(.caption)
             }
@@ -1559,7 +1591,7 @@ private struct SourceDecision: View {
              saved.territory == detail?.territory {
             note = saved.evidence
             conditions = saved.conditions
-            expiry = saved.expires
+            expiry = saved.expires == "perpetual" ? "" : saved.expires
           } else if action == "screen" { action = "verify" }
           else if action == "credit" { credit = prior.note }
           else if action == "authorize" && detail?.credits == nil { action = "verify" }
@@ -1569,7 +1601,7 @@ private struct SourceDecision: View {
       .confirmationDialog(source.name, isPresented: $confirm, titleVisibility: .visible) {
         Button(button) { submit(action, message) }
       } message: {
-        Text(action == "screen" ? "\(instructions)\n\(terms.evidence)\n\(terms.conditions)\n\(expiry)" : message)
+        Text(action == "screen" ? "\(instructions)\n\(terms.evidence)\n\(terms.conditions)\n\(expiry.isEmpty ? "No added expiry" : expiry)" : message)
       }
     }
   }
@@ -1931,6 +1963,62 @@ struct TakePlaybackSettings: DynamicProperty {
 }
 
 // Work in cue order, never in the order of visible (possibly filtered) rows.
+// Exact-offer drafts include missing lines. Carry only identical recordings across refreshes.
+struct TakeDraft {
+  static let nextStep = "Choices saved on this device. Review and submit them to production."
+  let directory: URL
+  let itemID: String
+  let revision: Int
+  let offer: AudioDeskOffer
+  var draft: URL { directory.appendingPathComponent("choices-" + offer.token + ".json") }
+  var savedTakes: URL {
+    let scope = DeskStore.hash(Data((itemID + "/" + String(revision)).utf8))
+    return directory.appendingPathComponent("auditions-" + scope + ".json")
+  }
+  private func choiceKey(_ line: AudioDeskOffer.Line) -> String {
+    DeskStore.hash(Data([String(line.number),line.role,line.text,line.take ?? ""].joined(separator: "\u{0}").utf8))
+  }
+  func load() throws -> (choices: [String:String], note: String) {
+    func read(_ url: URL) throws -> [String:String] {
+      do { return try JSONDecoder().decode([String:String].self, from: Data(contentsOf: url)) }
+      catch CocoaError.fileReadNoSuchFile { return [:] }
+    }
+    let saved = try read(savedTakes)
+    // Earlier builds kept missing-line requests in a separate, exact-offer file.
+    let exact = saved["$offer"] == nil ? try read(draft) : [:]
+    var choices = [String:String]()
+    for line in offer.lines {
+      let key = String(line.number)
+      let value = (line.take != nil || saved["$offer"] == offer.token ? saved[choiceKey(line)] : nil) ?? exact[key]
+      if value == "replace" || (value == "use" && line.take != nil) { choices[key] = value }
+    }
+    return (choices, saved["$offer"] == offer.token ? saved["$note"] ?? "" : "")
+  }
+  func complete(_ choices: [String:String], generating: Bool) -> Bool {
+    !offer.listen && offer.outcome == nil && choices.count == offer.lines.count &&
+      offer.lines.allSatisfy { line in
+        let value = choices[String(line.number)]
+        return !(generating && line.take == nil) && (value == "replace" || (value == "use" && line.take != nil))
+      }
+  }
+  func save(_ choices: [String:String], note: String) throws {
+    var saved = ["$offer": offer.token, "$note": note]
+    for line in offer.lines { saved[choiceKey(line)] = choices[String(line.number)] }
+    try JSONEncoder().encode(saved).write(to: savedTakes, options: [.atomic, .completeFileProtection])
+  }
+}
+
+extension ProductionDesk {
+  func takesReady(_ item: DeskItem) -> Bool {
+    guard paired, doc?.requests[item.id]?.state == .waiting, let job = doc?.steps?[item.id]?.assignment,
+      let offer = job.mobile, offer.outcome == nil, !offer.listen, !offer.required.isEmpty,
+      pendingAudio(item) == nil else { return false }
+    let local = TakeDraft(directory: root, itemID: item.id, revision: item.revision, offer: offer)
+    guard let saved = try? local.load() else { return false }
+    return local.complete(saved.choices, generating: job.generation != nil)
+  }
+}
+
 enum TakeSequence {
   struct SectionRows: Identifiable {
     let id: Int
@@ -2117,14 +2205,8 @@ private struct DeskAudioRoom: View {
     _listen = State(initialValue: ListenDraft(binding: ListenDraft.key(item, offer)))
   }
 
-  private var draft: URL { directory.appendingPathComponent("choices-" + offer.token + ".json") }
-  private var savedTakes: URL {
-    let scope = DeskStore.hash(Data((item.id + "/" + String(item.revision)).utf8))
-    return directory.appendingPathComponent("auditions-" + scope + ".json")
-  }
-  private func choiceKey(_ line: AudioDeskOffer.Line) -> String {
-    DeskStore.hash(Data([String(line.number),line.role,line.text,line.take ?? ""].joined(separator: "\u{0}").utf8))
-  }
+  private var local: TakeDraft { TakeDraft(directory: directory, itemID: item.id, revision: item.revision, offer: offer) }
+  private var canSubmit: Bool { local.complete(choices, generating: hasPlan) && desk.pendingAudio(item) == nil }
   private func file(_ sha: String) -> URL { directory.appendingPathComponent(sha + ".wav") }
   private func nonempty(_ text: String?) -> Bool { !(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   private func clock(_ secs: Double) -> String { String(format: "%d:%02d", Int(secs)/60, Int(secs)%60) }
@@ -2159,10 +2241,11 @@ private struct DeskAudioRoom: View {
             Text(offer.filename).font(.body.monospaced()).textSelection(.enabled)
             Button("Choose review audio") { picker = .individual }
           }
-        } else if !offer.listen {
-          recordingList
         } else if let draftProblem {
           Text(draftProblem)
+          Button("Retry saved draft") { Task { await verify(nil) } }
+        } else if !offer.listen {
+          recordingList
         } else if submitted || desk.listenStatus(item, offer: offer) != nil {
           Section {
             Label(desk.listenStatus(item, offer: offer) ?? "Submitted on this device", systemImage: "checkmark.circle")
@@ -2197,7 +2280,15 @@ private struct DeskAudioRoom: View {
         if !offer.listen { finishTake() }
       }
       .safeAreaInset(edge: .bottom) {
-        if ready && !offer.listen && !playable.isEmpty { playbackBar }
+        if ready && draftProblem == nil && !offer.listen && !playable.isEmpty {
+          VStack(spacing: 0) {
+            playbackBar
+            if canSubmit {
+              Button("Review and submit choices") { player.stop(); confirm = true }
+                .buttonStyle(.borderedProminent).padding(8).frame(maxWidth: .infinity).background(.regularMaterial)
+            }
+          }
+        }
       }
       }
       .navigationTitle(blind ? "First listen" : offer.listen ? "Private listening" : "Recordings")
@@ -2249,7 +2340,10 @@ private struct DeskAudioRoom: View {
     }
     .confirmationDialog("Submit recording choices for this edition?", isPresented: $confirm) {
       Button("Submit choices") { sendChoices() }
-    } message: { Text("Selected takes go to production for validation. Replacement requests do not spend credits.") }
+    } message: {
+      let selected = choices.values.filter { $0 == "use" }.count
+      Text("\(selected) selected · \(choices.count - selected) new readings requested. \(selected > 0 ? "I listened to the selected takes. " : "")Send to production for validation. No credits spent.\(nonempty(reason) ? "\nNote included · " + reason : "")")
+    }
     .onChange(of: phase) { _, phase in
       if phase != .active {
         player.pause()
@@ -2283,19 +2377,13 @@ private struct DeskAudioRoom: View {
           draftProblem = nil
         } catch { draftProblem = "Saved answers couldn’t be opened. Unlock the device and reopen this review. Your draft was kept." }
       }
-      if !current.listen, let data = try? Data(contentsOf: draft),
-         let stored = try? JSONDecoder().decode([String: String].self, from: data) {
-        choices = stored.filter { key, value in current.lines.contains {
-          String($0.number) == key && (value == "replace" || (value == "use" && $0.take != nil))
-        }}
-      }
-      if !current.listen, let data = try? Data(contentsOf: savedTakes),
-         let saved = try? JSONDecoder().decode([String: String].self, from: data) {
-        for line in current.lines where line.take != nil {
-          if let value = saved[choiceKey(line)], ["use","replace"].contains(value) {
-            choices[String(line.number)] = value
-          }
-        }
+      if !current.listen {
+        do {
+          let saved = try local.load()
+          choices = saved.choices
+          reason = saved.note
+          draftProblem = nil
+        } catch { draftProblem = "Couldn’t open the saved choices. Unlock the device and retry. Your draft was kept." }
       }
       ready = true
     } catch {
@@ -2539,9 +2627,10 @@ private struct DeskAudioRoom: View {
   }
   private func choose(_ number: Int, _ value: String) {
     let key = String(number)
+    let prior = choices
     choices[key] = choices[key] == value ? nil : value
+    guard saveChoices() else { choices = prior; return }
     undoGroup.removeAll { $0 == number }
-    saveChoices()
     guard choices[key] != nil else { return }
     if player.active == key {
       player.stop()
@@ -2590,9 +2679,10 @@ private struct DeskAudioRoom: View {
         HStack {
           if !undoGroup.isEmpty {
             Button("Undo group") {
+              let prior = choices
               for n in undoGroup { choices.removeValue(forKey: String(n)) }
+              guard saveChoices() else { choices = prior; return }
               undoGroup.removeAll()
-              saveChoices()
             }
           }
           if player.active == nil && continuous,
@@ -2605,12 +2695,8 @@ private struct DeskAudioRoom: View {
   }
   @discardableResult private func saveChoices() -> Bool {
     do {
-      let saved = Dictionary(uniqueKeysWithValues: offer.lines.compactMap { line -> (String,String)? in
-        guard line.take != nil, let value = choices[String(line.number)] else { return nil }
-        return (choiceKey(line),value)
-      })
-      try JSONEncoder().encode(saved).write(to: savedTakes, options: [.atomic, .completeFileProtection])
-      try JSONEncoder().encode(choices).write(to: draft, options: [.atomic, .completeFileProtection])
+      try local.save(choices, note: reason)
+      desk.objectWillChange.send()
       return true
     } catch {
       player.issue = "Couldn’t save these choices on this device."
@@ -2618,13 +2704,14 @@ private struct DeskAudioRoom: View {
     }
   }
   private func sendChoices() {
+    guard canSubmit else { player.issue = "Reopen the current recording choices before submitting."; return }
     var result = choices
-    result["reason"] = reason
+    if nonempty(reason) { result["reason"] = reason }
     result["confirmed"] = "listened-to-selected"
     do {
       try desk.returnAudio(item, offer: offer, fields: result)
-      try? FileManager.default.removeItem(at: draft)
-      try? FileManager.default.removeItem(at: savedTakes)
+      try? FileManager.default.removeItem(at: local.draft)
+      try? FileManager.default.removeItem(at: local.savedTakes)
       dismiss()
     } catch { player.issue = error.localizedDescription }
   }
@@ -2646,6 +2733,11 @@ private struct DeskAudioRoom: View {
     let rows = waiting ? playable : offer.lines
 
     Section("Choices · \(choices.count) of \(rows.count)") {
+      if canSubmit {
+        Label("All choices made", systemImage: "checkmark.circle")
+        Text("Submit to send your choices to production.").font(.subheadline)
+        if onlyOpen { Button("Show all takes") { onlyOpen = false } }
+      }
       Toggle("Play consecutive takes", isOn: playback.$continuous)
         .onChange(of: continuous) { _, enabled in
           if !enabled { sequence = Array(sequence.prefix(1)) }
@@ -2670,13 +2762,15 @@ private struct DeskAudioRoom: View {
       } else {
       if offer.lines.contains(where: { $0.take == nil }) {
         Button("Request all missing readings") {
+          let prior = choices
           for line in offer.lines where line.take == nil { choices[String(line.number)] = "replace" }
-          saveChoices()
+          if !saveChoices() { choices = prior }
         }
       }
-      TextField("Reason for selections or directions for pickups", text: $reason, axis: .vertical)
-      Button("Review and submit choices") { player.stop(); confirm = true }
-        .disabled(choices.count != offer.lines.count || !nonempty(reason))
+      DisclosureGroup(nonempty(reason) ? "Review note included" : "Add a note (optional)") {
+        TextField("Notes or directions for new readings", text: $reason, axis: .vertical)
+          .onChange(of: reason) { _, _ in saveChoices() }
+      }
       }
     }
     let groups = TakeSequence.sections(rows, choices: choices, continuous: continuous,

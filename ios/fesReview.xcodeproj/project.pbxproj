@@ -16,7 +16,7 @@
             packageReferences = (A00000000000000000000019);
             projectDirPath = "";
             projectRoot = "";
-            targets = (A00000000000000000000005);
+            targets = (A00000000000000000000005, B00000000000000000000001);
         };
         A00000000000000000000002 = {
             isa = XCConfigurationList;
@@ -26,22 +26,22 @@
         };
         A00000000000000000000003 = {
             isa = PBXGroup;
-            children = (A00000000000000000000008, A00000000000000000000009, A00000000000000000000010, A00000000000000000000004);
+            children = (A00000000000000000000008, B00000000000000000000002,B00000000000000000000003,B00000000000000000000004, A00000000000000000000009, A00000000000000000000010, A00000000000000000000004);
             sourceTree = "<group>";
         };
         A00000000000000000000004 = {
             isa = PBXGroup;
-            children = (A00000000000000000000011);
+            children = (A00000000000000000000011, B00000000000000000000005);
             name = Products;
             sourceTree = "<group>";
         };
         A00000000000000000000005 = {
             isa = PBXNativeTarget;
             buildConfigurationList = A00000000000000000000012;
-            buildPhases = (A00000000000000000000013, A00000000000000000000014, A00000000000000000000015);
+            buildPhases = (A00000000000000000000013, A00000000000000000000014, A00000000000000000000015, B00000000000000000000006);
             buildRules = ();
-            dependencies = ();
-            fileSystemSynchronizedGroups = (A00000000000000000000008);
+            dependencies = (B00000000000000000000007);
+            fileSystemSynchronizedGroups = (A00000000000000000000008, B00000000000000000000002);
             name = fesReview;
             packageProductDependencies = (A00000000000000000000020);
             productName = fesReview;
@@ -81,6 +81,19 @@
         };
         A00000000000000000000020 = { isa = XCSwiftPackageProductDependency; package = A00000000000000000000019; productName = ZIPFoundation; };
         A00000000000000000000021 = { isa = PBXBuildFile; productRef = A00000000000000000000020; };
+        B00000000000000000000001 = { isa = PBXNativeTarget; buildConfigurationList = B00000000000000000000008; buildPhases = (B00000000000000000000009); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (B00000000000000000000002,B00000000000000000000003); name = ReviewShare; productName = ReviewShare; productReference = B00000000000000000000005; productType = "com.apple.product-type.app-extension"; };
+        B00000000000000000000002 = { isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
+        B00000000000000000000003 = { isa = PBXFileSystemSynchronizedRootGroup; path = Share; sourceTree = "<group>"; };
+        B00000000000000000000004 = { isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Share.xcconfig; sourceTree = "<group>"; };
+        B00000000000000000000005 = { isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = ReviewShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+        B00000000000000000000006 = { isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (B00000000000000000000010); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
+        B00000000000000000000007 = { isa = PBXTargetDependency; target = B00000000000000000000001; targetProxy = B00000000000000000000011; };
+        B00000000000000000000008 = { isa = XCConfigurationList; buildConfigurations = (B00000000000000000000012,B00000000000000000000013); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        B00000000000000000000009 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        B00000000000000000000010 = { isa = PBXBuildFile; fileRef = B00000000000000000000005; settings = {ATTRIBUTES = (RemoveHeadersOnCopy); }; };
+        B00000000000000000000011 = { isa = PBXContainerItemProxy; containerPortal = A00000000000000000000001; proxyType = 1; remoteGlobalIDString = B00000000000000000000001; remoteInfo = ReviewShare; };
+        B00000000000000000000012 = { isa = XCBuildConfiguration; baseConfigurationReference = B00000000000000000000004; buildSettings = {}; name = Debug; };
+        B00000000000000000000013 = { isa = XCBuildConfiguration; baseConfigurationReference = B00000000000000000000004; buildSettings = {}; name = Release; };
     };
     rootObject = A00000000000000000000001;
 }

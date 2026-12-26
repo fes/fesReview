@@ -36,7 +36,7 @@ class Contracts(unittest.TestCase):
                 result="passed", findings=[], observed="test double", synthetic=True,
                 artifact=path.name, sha256=cr.digest(path.read_bytes()),
                 checks=cr.expected_checks(role), parents={p: receipts[p] for p in parents},
-                before=dict(words=10, actions=2, steps=2), after=dict(words=9, actions=2, steps=1),
+                before=dict(fields=0, words=10, actions=2, steps=2), after=dict(fields=0, words=9, actions=2, steps=1),
                 decision="Keep the consent label", unbriefed=True, hints=0, first_action="a", prediction="b", explanation="c")
 
     def test_missing_runtime_blocks_handoff(self):
@@ -84,16 +84,43 @@ class Contracts(unittest.TestCase):
         rec["after"]["words"] = False
         self.assertEqual(self.states()["simplicity"], "invalid")
 
+    def test_ordinary_routes_cannot_require_an_extra_field(self):
+        self.populate()
+        record = self.records["simplicity"]
+        record["after"]["fields"] = 1
+        record["reasons"] = {"fields": "Document a necessary constraint"}
+        self.assertFalse(cr.simple_trace(record))
+        record["required_inputs"] = ["Specify the authorized amount"]
+        self.assertTrue(cr.simple_trace(record))
+        for key in ("resume-takes", "default-approval", "diagnostic-result"):
+            self.case["task"] = {"id": key}
+            self.assertEqual(self.states()["simplicity"], "invalid")
+            self.assertEqual(self.states()["verification"], "blocked")
+        record["after"]["fields"] = 0
+        record["required_inputs"] = []
+        record["reasons"] = {}
+        self.assertEqual(self.states()["simplicity"], "passed")
+
+    def test_empty_and_optional_paths_must_be_observed(self):
+        for role, flag in (("recovery", "next_action_or_owner"),
+                           ("simplicity", "discretionary_inputs_skippable"),
+                           ("expert", "optional_controls_reachable")):
+            self.populate()
+            del self.records[role]["checks"][flag]
+            self.assertEqual(self.states()[role], "invalid")
+            self.assertEqual(self.states()["verification"], "blocked")
+
     def test_new_task_needs_comparison(self):
-        r = dict(new_task=True, decision="Keep warning", after=dict(words=10, actions=1, steps=2))
+        r = dict(new_task=True, decision="Keep warning", after=dict(fields=0, words=10, actions=1, steps=2))
         self.assertFalse(cr.simple_trace(r))
         self.assertFalse(cr.simple_trace(dict(r, alternatives_compared=True)))
-        self.assertFalse(cr.simple_trace(dict(r, before=dict(words=0, actions=0, steps=0))))
+        self.assertFalse(cr.simple_trace(dict(r, before=dict(fields=0, words=0, actions=0, steps=0))))
         self.assertTrue(cr.simple_trace(dict(r, before=r["after"])))
 
     def test_sensitive_routes_cannot_be_downgraded(self):
         rows = cr.catalog()
-        for risk, ids in {"blind": "casting listen listen-repair reading",
+        for risk, ids in {"decision": "resume-takes default-approval private-override takes",
+                          "basic": "diagnostic-result", "blind": "casting listen listen-repair reading",
                           "spend": "estimate recovery cap",
                           "access": "direct pair delegate permissions disconnect connector"}.items():
             for key in ids.split():
@@ -125,7 +152,7 @@ class Contracts(unittest.TestCase):
                 if role == "orientation":
                     row.update(unbriefed=True, hints=0, first_action="a", prediction="b", explanation="c")
                 if role == "simplicity":
-                    row.update(before=dict(words=9, actions=2, steps=2), after=dict(words=8, actions=2, steps=2),
+                    row.update(before=dict(fields=0, words=9, actions=2, steps=2), after=dict(fields=0, words=8, actions=2, steps=2),
                                decision="Keep the confirmation")
                 rows[role] = row
             (self.folder / (key + ".json")).write_text(json.dumps(rows))

@@ -222,11 +222,20 @@
       guard (try? await target.queueFeedback(saved, for: row, library: "other")) == nil, target.notes.isEmpty else {
         throw ReviewError("Feedback leaked across libraries.")
       }
+      let previous = target.doc
+      target.afterFeedbackExport = { [weak target] in target?.doc = nil }
+      guard (try? await target.queueFeedback(saved, for: row, library: library)) == nil, target.notes.isEmpty else {
+        throw ReviewError("Feedback queued after disconnect.")
+      }
+      target.afterFeedbackExport = nil
+      target.doc = previous
       let targetZip = local.appendingPathComponent("test.zip")
       let damaged = local.appendingPathComponent("damaged.zip")
       let original = notes.appendingPathComponent("review.json")
       let sourceBytes = try Data(contentsOf: original)
       try Data([1]).write(to: targetZip)
+      guard (try? ProductionDesk.storeFeedback(original, hash: "wrong", at: targetZip, damaged: damaged)) == nil,
+            try Data(contentsOf: targetZip) == Data([1]) else { throw ReviewError("Unverified replacement.") }
       try ProductionDesk.storeFeedback(original, hash: DeskStore.hash(sourceBytes), at: targetZip, damaged: damaged)
       guard try Data(contentsOf: targetZip) == sourceBytes, try Data(contentsOf: damaged) == Data([1])
       else { throw ReviewError("Failed ZIP repair.") }
@@ -459,6 +468,17 @@
             }
             doc = applied
             guard transferStatus(event).hasPrefix("Applied") else { throw ReviewError("Missing application.") }
+            let eventFile = file("event-\(event.id).json")
+            let originalBytes = try Data(contentsOf: eventFile)
+            try (originalBytes + Data([32])).write(to: eventFile, options: .atomic)
+            let substituted = transferStatus(event)
+            try originalBytes.write(to: eventFile, options: .atomic)
+            try FileManager.default.removeItem(at: receiptURL)
+            let missingReceipt = transferStatus(event)
+            try validReceipt.write(to: receiptURL, options: .atomic)
+            guard !substituted.hasPrefix("Applied"), !missingReceipt.hasPrefix("Applied") else {
+              throw ReviewError("Missing receipt or substituted event accepted.")
+            }
             applied.applications = [event.id: ApplicationResult(state: .applied, sha256: String(repeating: "0", count: 64))]
             guard (try? DeskStore.manifest(JSONEncoder().encode(applied))) == nil else {
               throw ReviewError("Unbound application.")

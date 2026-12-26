@@ -1019,7 +1019,15 @@ struct DeskReview: View {
     if let voice {
       guard voice.isRecording else { cancelRetake(); return }
       stopping = true
+      let request = micRequest
       voice.stop()
+      Task {
+        try? await Task.sleep(for: .seconds(10))
+        if stopping && micRequest == request {
+          cancelRetake()
+          error = "Recording could not finish. Your earlier attachment is unchanged."
+        }
+      }
       return
     }
     guard !askingMic else { return }
@@ -1197,6 +1205,9 @@ extension ProductionDesk {
     guard library == doc?.id, doc?.items.contains(item) == true else { throw ReviewError("Reopen this edition.") }
     let export = try await Task.detached { try project.exportFeedback() }.value
     defer { try? FileManager.default.removeItem(at: export.url) }
+    #if REVIEW_SMOKE && targetEnvironment(simulator)
+    afterFeedbackExport?()
+    #endif
     guard library == doc?.id, doc?.items.contains(item) == true, doc?.isArchived(item) == false else {
       throw ReviewError("The edition changed. Saved feedback stays on this device.")
     }
@@ -1213,13 +1224,19 @@ extension ProductionDesk {
   }
 
   nonisolated static func storeFeedback(_ source: URL, hash: String, at target: URL, damaged: URL) throws {
-    if FileManager.default.fileExists(atPath: target.path) {
-      if try Source.identify(Review.regularFile(target), name: target.lastPathComponent).sha256 == hash { return }
-      try FileManager.default.moveItem(at: target, to: damaged)
-    }
-    try FileManager.default.copyItem(at: source, to: target)
-    guard try Source.identify(Review.regularFile(target), name: target.lastPathComponent).sha256 == hash else {
+    let fm = FileManager.default
+    let tmp = target.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".tmp")
+    defer { try? fm.removeItem(at: tmp) }
+    try fm.copyItem(at: source, to: tmp)
+    guard try Source.identify(Review.regularFile(tmp), name: target.lastPathComponent).sha256 == hash else {
       throw ReviewError("Feedback package changed. Check the saved copy.")
+    }
+    if fm.fileExists(atPath: target.path) {
+      if try Source.identify(Review.regularFile(target), name: target.lastPathComponent).sha256 == hash { return }
+      try fm.copyItem(at: target, to: damaged)
+      _ = try fm.replaceItemAt(target, withItemAt: tmp)
+    } else {
+      try fm.moveItem(at: tmp, to: target)
     }
   }
 }

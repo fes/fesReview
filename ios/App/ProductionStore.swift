@@ -1108,6 +1108,7 @@ final class ProductionDesk: ObservableObject {
   @Published var sendIssue: String?
   @Published var indexIssue: String?
   #if REVIEW_SMOKE && targetEnvironment(simulator)
+  var afterFeedbackExport: (() -> Void)?
   var simulateReadInterruptions = 0
   var simulateSendInterruptions = 0
   #endif
@@ -2008,13 +2009,13 @@ extension ProductionDesk {
        DeskStore.hash(raw) == result.sha256, doc?.acknowledgments?[event.id] == result.sha256 {
       switch result.state {
       case .applied: return "Applied to this revision · reported by the library"
-      case .held: return "On hold · production must reconcile"
-      case .rejected: return "Not applied · check the return with production"
-      case .superseded: return "Earlier revision · check My Work"
-      case .pending: return "Received by production · processing pending"
+      case .held: return "Library reports a hold · check with production"
+      case .rejected: return "Library reports rejection · check with production"
+      case .superseded: return "Library reports an earlier revision · check My Work"
+      case .pending: return "Received · library reports processing pending"
       }
     }
-    if received(event) { return "Received by production · processing pending" }
+    if received(event) { return "Received by production · application status unknown" }
     let link = autoLink
     if link?.delivered?.contains(event.id) == true {
       return link?.direct == true ? "Sent to Google Drive · awaiting receipt" : "Saved to Files · awaiting receipt"

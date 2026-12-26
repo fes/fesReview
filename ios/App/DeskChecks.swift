@@ -1,5 +1,6 @@
 #if REVIEW_SMOKE && targetEnvironment(simulator)
   import AVFoundation
+  import ZIPFoundation
   import SwiftUI
 
   extension ProductionDesk {
@@ -331,6 +332,32 @@
             updated.steps = [reference.id: action]
             try JSONEncoder().encode(updated).write(to: index)
             await sync()
+            let clip = file(listening.sha256 + ".wav")
+            let adjacent = index.deletingLastPathComponent().appendingPathComponent(listening.filename)
+            try audioFixture.write(to: adjacent)
+            try ReviewAudioFiles.open(listening, library: d.id, root: root)
+            try FileManager.default.removeItem(at: adjacent)
+            try ReviewAudioFiles.open(listening, library: d.id, root: root)
+            try FileManager.default.removeItem(at: clip)
+            let bundle = docs.appendingPathComponent("Review Audio.zip")
+            let sleeve = try Archive(url: bundle, accessMode: .create)
+            try sleeve.addEntry(with: listening.filename, fileURL: media)
+            try ReviewAudioFiles.open(listening, library: d.id, root: root, selected: bundle)
+            try FileManager.default.removeItem(at: clip)
+            try ReviewAudioFiles.open(listening, library: d.id, root: root)
+            try FileManager.default.removeItem(at: clip)
+            let library = docs.appendingPathComponent("AudioOnly", isDirectory: true)
+            try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+            try JSONEncoder().encode(updated).write(to: library.appendingPathComponent("production.json"))
+            let take = library.appendingPathComponent(listening.filename)
+            try audioFixture.write(to: take)
+            try ReviewAudioFiles.open(listening, library: d.id, root: root, selected: library)
+            try FileManager.default.removeItem(at: clip)
+            try ReviewAudioFiles.open(listening, library: d.id, root: root)
+            try FileManager.default.removeItem(at: clip)
+            try Data("changed".utf8).write(to: take)
+            guard (try? ReviewAudioFiles.open(listening, library: d.id, root: root)) == nil,
+              self.paired, indexOnly else { throw ReviewError("Audio integrity or pairing failure.") }
             try ReviewAudioFiles.load(listening, from: media, root: root)
             try ReviewAudioFiles.check(file(listening.sha256 + ".wav"), sha: listening.sha256)
             guard enabled.valid(for: .listen), !listening.valid(takes),
@@ -342,10 +369,28 @@
               (try? returnAudio(reference, offer: listening, fields: [:])) == nil else {
               throw ReviewError("Repeated listening response.")
             }
+            let quote = RecordingEstimate(token: priority, state: "ready", credits: 10, reserved: 8,
+              limit: 0, numbers: [1], preserved: [])
+            enabled = DeskAssignment(token: priority, state: .ready, cues: [.init(number: 1, state: .source)],
+              code: String(priority.prefix(12)).uppercased())
+            enabled.mobile = AudioDeskOffer(token: priority, sha256: "",
+              lines: [.init(number: 1, role: "Reader", text: "Example", take: nil, flags: 0)],
+              questions: [:], frames: 0, fps: 0)
+            enabled.generation = quote
+            updated.steps = [reference.id: DeskStep(kind: .recordings, key: check, claims: nil,
+              checked: 1000, ok: true, assignment: enabled)]
+            try JSONEncoder().encode(updated).write(to: index)
+            await sync()
+            guard (try? respondToEstimate(reference, quote, limit: 17)) == nil else {
+              throw ReviewError("Underfunded episode limit.")
+            }
+            try respondToEstimate(reference, quote, limit: 18)
+            guard sentEstimate(reference, quote), (try? respondToEstimate(reference, quote, limit: nil)) == nil
+            else { throw ReviewError("Duplicate generation approval.") }
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
-            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 5),
+            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 6),
             d.assigned(notes, author: Self.author).isEmpty
           else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }
         } else if step == "index" {

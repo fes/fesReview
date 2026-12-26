@@ -242,10 +242,17 @@ The optional assignment inside a stalled step contains a version-bound token, st
 
 ### Review audio on a paired device
 
-When a publisher explicitly enables mobile review for an edition, open **My Work → Production tasks** and select the episode. The Mac instructions above apply to assignments without a mobile offer. Tap **Choose review audio** and select the exact ZIP or WAV shown in Files. Leave ZIP files intact. The app verifies and caches the audio on that device. An assignment with no available takes needs no file.
+When a publisher explicitly enables mobile review for an edition, open **My Work → Production tasks** and select the episode. The Mac instructions above apply to assignments without a mobile offer. The app opens verified cached audio first. On a cache miss it reads the named file through the existing connection when Files permits. If the provider isolated the index, use **Connect My Reviews folder** once. This adds read access for media without changing Auto-Send. Providers that cannot select a directory can open **Review Audio.zip** once instead. This optional studio-supplied ZIP contains only the exact authorized take ZIPs and listening WAVs with their assigned filenames at the archive root. The app verifies the requested entry against its assignment before playback. Keep the archive intact. Reconnect if the provider replaces the link. Disconnecting the library forgets its audio bookmark. An assignment with no available takes needs no file.
 
 - **Review takes** lets you hear a recording before choosing it, request a replacement or request all missing readings. You can resume saved choices on this device. Enter a reason and submit the complete set once.
 - **Set up first listen** opens a clean player with a temporary return PIN. Hand the device to a fresh listener after opening the player. Keep the app in the foreground with sound on. The listener completes the mix, records first impressions, locates the observation and submits. Use the PIN to return. It controls the handoff within the app only.
 - Leave Auto-Send connected and Sync for the production result. A receipt confirms delivery only. A request for recordings does not spend credits.
 
 The optional assignment field `mobile` identifies the exact media and questions for one edition. A signed note carries its token in `audioV1` and a JSON string in `response`. The receiving studio must validate the signer, current assignment, evidence and response before applying it. Share only material explicitly cleared for this exchange.
+
+
+### Narration authorization
+
+A producer can issue a bounded estimate on a recording assignment. Review the listed lines and provider. **Authorize generation** asks for confirmation of one batch. Optionally enter an episode total including earlier commitments. Only future eligible batches within that limit and cast can proceed without another confirmation. The limit governs estimated credits. Provider charges can differ. Eligibility, actual production checks and balances remain with the receiver. An authorization can wait for provider setup. A rights request never authorizes spending. Keep credentials exclusively on the production computer.
+
+The optional `generation` field identifies the exact offer, new and preserved line numbers, estimated credits, prior commitments, episode limit and status. The device signs a `generationV1` note with the estimate, scope and limit. Never treat an ordinary note, recording selection, request for rights review or receipt as spending authority.

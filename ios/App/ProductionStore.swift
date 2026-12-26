@@ -184,6 +184,22 @@ struct AudioDeskOffer: Codable {
   }
 }
 
+struct RecordingEstimate: Codable {
+  let token, state: String
+  let credits, reserved, limit: Int
+  let numbers, preserved: [Int]
+  var mayApprove: Bool { state == "ready" || state == "setup" }
+  var minimum: Int { reserved + credits }
+  func valid(_ job: DeskAssignment) -> Bool {
+    guard let audio = job.mobile, !audio.listen, DeskStore.blob(token + ".wav"),
+      ["ready","setup","rights","requested","queued","running","held","complete"].contains(state),
+      (1...10_000_000).contains(credits), (0...100_000_000).contains(reserved),
+      (0...100_000_000).contains(limit), !numbers.isEmpty,
+      Set(numbers + preserved).count == numbers.count + preserved.count else { return false }
+    return Set(numbers + preserved) == Set(audio.lines.filter { $0.take == nil }.map(\.number))
+  }
+}
+
 struct DeskAssignment: Codable {
   struct Cue: Codable, Identifiable {
     enum State: String, Codable { case fits, timing, source, unchecked }
@@ -206,8 +222,9 @@ struct DeskAssignment: Codable {
   let cues: [Cue]
   var code: String? = nil
   var mobile: AudioDeskOffer? = nil
+  var generation: RecordingEstimate? = nil
   func valid(for kind: DeskStep.Kind) -> Bool {
-    guard mobile?.valid(self) != false, token.utf8.count == 64, token.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }),
+    guard generation?.valid(self) != false, mobile?.valid(self) != false, token.utf8.count == 64, token.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }),
       code == (state == .ready ? String(token.prefix(12)).uppercased() : nil),
       kind == .listen || kind == .recordings,
       (kind == .listen) == cues.isEmpty, cues.count <= 5000 else { return false }
@@ -258,6 +275,18 @@ struct DeskStep: Codable {
       if let offer = assignment.mobile {
         if offer.outcome == "blocked" { return "Production needs to check the return" }
         if offer.outcome != nil { return "Review received by production" }
+        if let plan = assignment.generation {
+          switch plan.state {
+          case "ready", "setup": return "Approve new recordings"
+          case "rights": return "Production rights needed"
+          case "requested": return "Rights review requested"
+          case "queued": return "Generation authorized"
+          case "running": return "Recording in progress"
+          case "held": return "Production must check the recording job"
+          case "complete": return "Recordings prepared"
+          default: break
+          }
+        }
         if offer.listen { return "Start a private first listen" }
         return offer.required.isEmpty ? "Request recordings" : "Audition and choose takes"
       }
@@ -795,6 +824,7 @@ final class ProductionDesk: ObservableObject {
     guard !busy, let doc else { return }
     stopSending()
     DeskCredential.clear(doc.id)
+    UserDefaults.standard.removeObject(forKey: "audio." + doc.id)
     UserDefaults.standard.removeObject(forKey: "index." + doc.id)
     UserDefaults.standard.removeObject(forKey: "folder." + doc.id)
     indexIssue = nil
@@ -1289,6 +1319,24 @@ extension ProductionDesk {
       self.error = error.localizedDescription
     }
   }
+  func sentEstimate(_ row: DeskItem, _ quote: RecordingEstimate) -> Bool {
+    notes.contains { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision
+      && $0.action == "note" && $0.anchor["generationV1"] == quote.token }
+  }
+  func respondToEstimate(_ row: DeskItem, _ quote: RecordingEstimate, limit: Int?) throws {
+    let rights = quote.state == "rights"
+    guard paired, doc?.requests[row.id]?.state == .waiting,
+      let job = doc?.steps?[row.id]?.assignment, let current = job.generation,
+      current.token == quote.token, current.state == quote.state, current.credits == quote.credits,
+      current.valid(job), job.mobile?.outcome == nil, !sentEstimate(row, quote),
+      (rights && limit == nil) || (quote.mayApprove && (limit.map { $0 >= quote.minimum && $0 <= 100_000_000 } ?? true))
+    else { throw ReviewError("Check the episode limit or sync for a current estimate.") }
+    let action = rights ? "rights" : limit == nil ? "once" : "episode"
+    let title = rights ? "Review production rights" : "Authorize generation · estimated \(quote.credits) credits"
+    try add(row, action: "note", text: title, anchor: ["generationV1":quote.token, "scope":action,
+      "estimate":String(quote.credits), "limit":String(limit ?? 0)])
+  }
+
   func audioSubmitted(_ row: DeskItem, token: String) -> Bool {
     notes.contains { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision
       && $0.action == "note" && $0.anchor["audioV1"] == token }

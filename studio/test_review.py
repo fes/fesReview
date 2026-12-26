@@ -345,6 +345,15 @@ if __name__ == "__main__":
 
 
 class WorkListTests(unittest.TestCase):
+    def test_estimates_only_cover_unrecorded_lines(self):
+        plan = dict(token="e"*64, state="ready", credits=18, reserved=0, limit=0, numbers=[2], preserved=[3])
+        audio = dict(lines=[dict(number=1,take="a"*64), dict(number=2), dict(number=3)])
+        r.validate_generation(dict(generation=plan,mobile=audio))
+        for change in (dict(credits=-1), dict(credits=True), dict(numbers=[1,2]), dict(preserved=[]),
+                       dict(state="paid"), dict(numbers=[2,2]), dict(token="invalid")):
+            with self.assertRaises(ValueError):
+                r.validate_generation(dict(generation=dict(plan, **change),mobile=audio))
+
     def test_mobile_assignments_are_bounded(self):
         audio = dict(token="c"*64, sha256="a"*64, frames=200, fps=24, lines=[], questions={})
         job = dict(state="ready", cues=[], mobile=audio)

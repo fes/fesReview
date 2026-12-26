@@ -123,6 +123,23 @@ def media(path):
     return digest(path) + path.suffix.lower()
 
 
+def validate_generation(job):
+    plan = job["generation"]
+    audio = job.get("mobile", {})
+    need(isinstance(plan, dict) and audio.get("lines") and set(plan) ==
+         {"token", "state", "credits", "reserved", "limit", "numbers", "preserved"}
+         and isinstance(plan["token"], str) and re.fullmatch("[0-9a-f]{64}", plan["token"])
+         and plan["state"] in ("ready","setup","rights","requested","queued","running","held","complete")
+         and all(type(plan[k]) is int and 0 <= plan[k] <= 100_000_000 for k in ("credits","limit","reserved"))
+         and 1 <= plan["credits"] <= 10_000_000
+         and all(isinstance(plan[k],list) for k in ("numbers","preserved")) and plan["numbers"],
+         "Invalid recording estimate")
+    numbers = plan["numbers"] + plan["preserved"]
+    need(all(type(n) is int for n in numbers) and len(set(numbers)) == len(numbers)
+         and set(numbers) == {line["number"] for line in audio["lines"] if "take" not in line},
+         "Quote must account for precisely the missing lines")
+
+
 def validate_mobile(job):
     data = job["mobile"]
     def sha(s):
@@ -340,7 +357,7 @@ def validate(doc):
         if "assignment" in step:
             job = step["assignment"]
             need(isinstance(job, dict) and "key" in step and step["kind"] in ("listen", "recordings")
-                 and set(job) <= {"state", "token", "cues", "code", "mobile"}
+                 and set(job) <= {"state", "token", "cues", "code", "mobile", "generation"}
                  and job.get("state") in ("available", "ready")
                  and isinstance(job.get("token"), str) and re.fullmatch("[0-9a-f]{64}", job["token"])
                  and (job.get("code") == job["token"][:12].upper() if job["state"] == "ready"
@@ -349,6 +366,8 @@ def validate(doc):
                  and bool(job["cues"]) == (step["kind"] == "recordings"), "Invalid assignment")
             if "mobile" in job:
                 validate_mobile(job)
+            if "generation" in job:
+                validate_generation(job)
             last = 0
             for cue in job["cues"]:
                 need(isinstance(cue, dict) and set(cue) <= {"number", "state", "overMS"}

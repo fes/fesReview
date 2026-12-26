@@ -35,6 +35,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      - run: python3 -B scripts/test-mx-keypad-icons.py
       - run: xcrun swiftc -swift-version 5 -typecheck native/main.swift native/ReviewMedia.swift
       - name: Build iPhone and iPad app
         run: xcodebuild -quiet -project ios/fesReview.xcodeproj -scheme fesReview -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build

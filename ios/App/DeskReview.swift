@@ -158,7 +158,7 @@ struct DeskReview: View {
         if let plan = job.generation, !desk.restricted(item, "generation") {
           GenerationPanel(desk: desk, item: item, plan: plan, audio: offer)
         }
-        if !offer.required.isEmpty || job.generation == nil {
+        if !desk.restricted(item, "audio") && (!offer.required.isEmpty || job.generation == nil) {
           let saved = offer.listen && FileManager.default.fileExists(atPath:
             ListenDraft.file(desk.root, ListenDraft.key(item, offer)).path)
           Button(offer.listen ? (saved ? "Resume saved first listen" : "Start first listen") : offer.required.isEmpty ? "Request readings" : desk.takesReady(item) ? "Review saved choices" : "Review takes",
@@ -325,7 +325,7 @@ struct DeskReview: View {
     if let request = desk.doc?.requests[item.id], request.state == .waiting && checks.isEmpty {
       VStack(alignment: .leading, spacing: 6) {
         let step = desk.doc?.steps?[item.id]
-        let prepared = desk.takesReady(item)
+        let prepared = !desk.restricted(item, "audio") && desk.takesReady(item)
         Label(productionPhase == .access || productionPhase == .stale ? productionPhase.rawValue : productionPhase == .sent ? "Saved · Sync for status" :
                 prepared ? "Ready to submit" : step?.heading ?? productionPhase.rawValue,
               systemImage: productionPhase.icon)
@@ -2326,6 +2326,13 @@ private struct DeskAudioRoom: View {
       if !active && !ready { Task { await verify(nil) } }
     }
     .alert("Audio review", isPresented: .constant(player.issue != nil)) {
+      if unsavedChoices && !submitted {
+        Button("Discard unsaved edits and close", role: .destructive) {
+          player.issue = nil
+          player.stop()
+          dismiss()
+        }
+      }
       Button("OK") { player.issue = nil }
     } message: { Text(player.issue ?? "") }
     .confirmationDialog("Include takes with warnings?", isPresented: Binding(
@@ -2358,7 +2365,11 @@ private struct DeskAudioRoom: View {
       }
     }
     .onChange(of: desk.doc?.steps?[item.id]?.assignment?.mobile?.token) { _, token in
-      if token != offer.token && !blind { player.stop(); dismiss() }
+      if token != offer.token && !blind {
+        player.stop()
+        if unsavedChoices && !submitted && !saveChoices() { return }
+        dismiss()
+      }
     }
     .onDisappear { player.stop() }
   }
@@ -2707,7 +2718,7 @@ private struct DeskAudioRoom: View {
       return true
     } catch {
       unsavedChoices = true
-      player.issue = "Couldn’t save choices or notes. Retry before closing."
+      player.issue = "Couldn’t save changes. Close retries the save. Discard keeps your last saved draft."
       return false
     }
   }
@@ -2757,7 +2768,7 @@ private struct DeskAudioRoom: View {
       Text("Choices stay here until submission. Requesting a new reading spends no credits.").font(.footnote)
       Toggle("Show remaining only", isOn: $onlyOpen)
       if waiting {
-        if let plan = desk.doc?.steps?[item.id]?.assignment?.generation, let recovery = plan.recovery {
+        if !desk.restricted(item, "generation"), let plan = desk.doc?.steps?[item.id]?.assignment?.generation, let recovery = plan.recovery {
           RecoveryPanel(desk: desk, item: item, plan: plan, recovery: recovery)
         }
         if choices.count == rows.count {

@@ -581,7 +581,7 @@ struct DeskStep: Codable {
 
   // The legacy wire state "stalled" also carries normal handoffs. A published
   // assignment describes what can happen next. It never grants permission.
-  func handoff(paired: Bool, submitted: Bool = false) -> DeskActivity.Display {
+  func handoff(paired: Bool, submitted: Bool = false, generationAllowed: Bool? = nil) -> DeskActivity.Display {
     if submitted { return .sent }
     if assignment == nil && ok == false { return .stalled }
     guard let job = assignment else {
@@ -603,15 +603,16 @@ struct DeskStep: Codable {
     if offer.listen { return paired ? .listener : .access }
     guard let plan = job.generation else { return action }
     // An existing take remains independently reviewable during generation.
-    if !offer.required.isEmpty { return action }
+    if !offer.required.isEmpty && paired { return .review }
+    let order: DeskActivity.Display = (generationAllowed ?? paired) ? .review : .access
     switch plan.state {
-    case "ready", "setup", "rights": return action
-    case "held": return plan.recovery == nil ? .stalled : action
+    case "ready", "setup", "rights": return order
+    case "held": return plan.recovery == nil ? .stalled : order
     case "queued": return .queued
     case "running": return .running
     case "requested":
       guard let report = plan.rights else { return .production }
-      if !report.openChoices.isEmpty { return action }
+      if !report.openChoices.isEmpty { return order }
       return report.state == "enrollment" ? .production : .stalled
     default: return .production
     }
@@ -2011,13 +2012,14 @@ extension ProductionDesk {
     if let offer = job?.mobile, offer.listen, offer.outcome == "held" {
       submitted = listenStatus(item, offer: offer) != nil
     }
-    if let plan = job?.generation, job?.mobile?.required.isEmpty == true {
+    let audio = paired && !restricted(item, "audio")
+    let generation = paired && !restricted(item, "generation")
+    if let plan = job?.generation, !audio || job?.mobile?.required.isEmpty == true {
       if plan.mayApprove || plan.state == "rights" { submitted = submitted || sentEstimate(item, plan) }
       if let report = plan.rights { submitted = submitted || sentRights(item, report.token) }
       if let recovery = plan.recovery { submitted = submitted || sentRecovery(item, recovery.token) }
     }
-    let role = job?.generation != nil && job?.mobile?.required.isEmpty == true ? "generation" : "audio"
-    let lane = step.handoff(paired: paired && !restricted(item, role), submitted: submitted)
+    let lane = step.handoff(paired: audio, submitted: submitted, generationAllowed: generation)
     if lane == .running || lane == .queued {
       return DeskActivity(state: lane == .running ? .running : .queued, since: activity.since,
                           checked: activity.checked).display(at: date)

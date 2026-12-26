@@ -627,7 +627,7 @@ struct DeskHome: View {
             Label(status, systemImage: status == "Decision received" ? "checkmark.circle" : "clock").font(.caption.bold())
               .foregroundStyle(.secondary)
           } else if let work = desk.doc?.work?.first(where: { $0.item == item.id }) {
-            let prepared = desk.takesReady(item)
+            let prepared = !desk.restricted(item, "audio") && desk.takesReady(item)
             if work.state == .waiting, let activity = desk.doc?.activity?[item.id] {
               let state = phase(item)
               let date = Date(timeIntervalSince1970: Double(activity.since))
@@ -643,7 +643,7 @@ struct DeskHome: View {
             let pendingUpdate = lane == .sent
             let description = lane == .stale ? "Sync to check progress." : lane == .access ? "Ask the owner to check this device’s access." : work.label
             Text(desk.pendingAudio(item) ?? (pendingUpdate ? "Wait for production before submitting again." :
-              prepared ? TakeDraft.nextStep : description)).font(.caption.bold()).foregroundStyle(
+              prepared && lane == .review ? TakeDraft.nextStep : description)).font(.caption.bold()).foregroundStyle(
               work.state == .action ? Color.accent : Color.white.opacity(0.75))
           } else if indexed {
             Text("Previous review").font(.caption).foregroundStyle(.secondary)

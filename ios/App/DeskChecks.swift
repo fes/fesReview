@@ -816,6 +816,19 @@
               lane("requested", report) == .review, lane("requested", rightsHeld) == .stalled,
               recording.handoff(paired: true, submitted: true) == .sent
             else { throw ReviewError("A production check was confused with a reviewer decision.") }
+            var mixedJob = recording
+            mixedJob.assignment = DeskAssignment(token: priority, state: .ready,
+              cues: [.init(number: 1, state: .source), .init(number: 2, state: .fits)],
+              code: String(priority.prefix(12)).uppercased(),
+              mobile: AudioDeskOffer(token: priority, sha256: check,
+                lines: [.init(number: 1, role: "Reader", text: "Missing", take: nil, flags: 0),
+                        .init(number: 2, role: "Reader", text: "Existing", take: check, flags: 0)],
+                questions: [:], frames: 0, fps: 0), generation: quote)
+            guard mixedJob.assignment?.valid(for: .recordings) == true,
+              mixedJob.handoff(paired: false, generationAllowed: true) == .review,
+              mixedJob.handoff(paired: true, generationAllowed: false) == .review,
+              mixedJob.handoff(paired: false, generationAllowed: false) == .access
+            else { throw ReviewError("Recording and generation roles must be independent.") }
             var retry = RecordingEstimate(token: priority, state: "held", credits: 10, reserved: 10,
               limit: 0, numbers: [1], preserved: [], recovery: .init(token:check,kind:"rate",missing:[1],cost:10))
             var capped = quote

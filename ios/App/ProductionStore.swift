@@ -184,14 +184,52 @@ struct AudioDeskOffer: Codable {
   }
 }
 
+struct RightsChecklist: Codable {
+  struct Source: Codable, Identifiable {
+    let id, kind, reason: String
+    let shots: [Int]
+    var name: String {
+      let category = kind == "voice" ? "Voice" : kind == "sound" ? "Music or sound" : "Visual"
+      return category + " · " + id
+    }
+    var explanation: String {
+      switch reason {
+      case "study": "Reference use only. Provide production permission or replace it."
+      case "territory": "Permission does not cover the planned territory."
+      case "expired": "Permission has expired."
+      default: "The production rights review is incomplete."
+      }
+    }
+  }
+  let token, state, last: String
+  let count: Int
+  let sources: [Source]
+  var valid: Bool {
+    DeskStore.blob(token + ".wav") && ["blocked","unavailable","enrollment"].contains(state)
+      && ["none","evidence","replace","refresh","multiple"].contains(last) && (0...500).contains(count)
+      && (state == "blocked") == !sources.isEmpty && sources.count <= 500
+      && Set(sources.map { $0.id }).count == sources.count && sources.allSatisfy { s in
+        s.id.range(of: #"^S[0-9]{3}\z"#, options: .regularExpression) != nil
+          && ["voice","sound","visual"].contains(s.kind)
+          && ["study","territory","expired","review"].contains(s.reason)
+          && s.shots.count <= 100 && s.shots.allSatisfy { $0 > 0 && $0 <= 100000 }
+      }
+  }
+  func accepts(_ target: String) -> Bool {
+    target == "all" || sources.contains { $0.kind == target || $0.id == target }
+  }
+}
+
 struct RecordingEstimate: Codable {
   let token, state: String
   let credits, reserved, limit: Int
   let numbers, preserved: [Int]
+  var rights: RightsChecklist? = nil
   var mayApprove: Bool { state == "ready" || state == "setup" }
   var minimum: Int { reserved + credits }
   func valid(_ job: DeskAssignment) -> Bool {
-    guard let audio = job.mobile, !audio.listen, DeskStore.blob(token + ".wav"),
+    guard rights == nil || (state == "requested" && rights?.valid == true),
+      let audio = job.mobile, !audio.listen, DeskStore.blob(token + ".wav"),
       ["ready","setup","rights","requested","queued","running","held","complete"].contains(state),
       (1...10_000_000).contains(credits), (0...100_000_000).contains(reserved),
       (0...100_000_000).contains(limit), !numbers.isEmpty,
@@ -279,7 +317,12 @@ struct DeskStep: Codable {
           switch plan.state {
           case "ready", "setup": return "Approve new recordings"
           case "rights": return "Production rights needed"
-          case "requested": return "Rights review requested"
+          case "requested":
+            if let report = plan.rights {
+              if report.state == "blocked" { return "Review rights · " + String(report.sources.count) + " unresolved" }
+              return report.state == "unavailable" ? "Refresh rights report" : "Recording setup needed"
+            }
+            return "Rights review requested"
           case "queued": return "Generation authorized"
           case "running": return "Recording in progress"
           case "held": return "Production must check the recording job"
@@ -666,7 +709,7 @@ final class ProductionDesk: ObservableObject {
   @Published var missing: DeskItem?
   @Published var busy = false
   @Published var sendIssue: String?
-  @Published private(set) var indexIssue: String?
+  @Published var indexIssue: String?
   #if REVIEW_SMOKE && targetEnvironment(simulator)
   var simulateReadInterruptions = 0
   var simulateSendInterruptions = 0
@@ -697,7 +740,7 @@ final class ProductionDesk: ObservableObject {
   }
   var indexOnly: Bool {
     guard let id = doc?.id else { return false }
-    return UserDefaults.standard.data(forKey: "index." + id) != nil || ReviewLibraryFolder.saved(id) != nil
+    return DriveLibrary.active(id) || UserDefaults.standard.data(forKey: "index." + id) != nil || ReviewLibraryFolder.saved(id) != nil
   }
   var outgoing: [URL] {
     let files = notes.filter {
@@ -736,7 +779,7 @@ final class ProductionDesk: ObservableObject {
     }
   }
   @discardableResult
-  func readIndex(_ url: URL, expected: String? = nil, stale: Bool = false, reuse: Bool = false, directory: Bool = false) async throws -> Bool {
+  func readIndex(_ url: URL, expected: String? = nil, stale: Bool = false, reuse: Bool = false, directory: Bool = false, native: DriveLibrary? = nil) async throws -> Bool {
     let previous = reuse && !stale && expected == doc?.id && expected != nil ? verifiedIndex : nil
     let cached = file("production.json")
     let result = try await Task.detached { () throws -> (DeskManifest, Data)? in
@@ -767,12 +810,12 @@ final class ProductionDesk: ObservableObject {
         }
         let key = directory ? ReviewLibraryFolder.key(doc.id) : "index." + doc.id
         // A valid saved bookmark doesn't need another round trip to Files.
-        let refresh = expected == nil || stale || UserDefaults.standard.data(forKey: key) == nil
+        let refresh = native == nil && (expected == nil || stale || UserDefaults.standard.data(forKey: key) == nil)
         let bookmark = refresh ? try url.bookmarkData(
           options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) : nil
         if stored != data { try data.write(to: dest, options: .atomic) }
         if let bookmark { UserDefaults.standard.set(bookmark, forKey: key) }
-        if !directory && expected == nil {
+        if !directory && expected == nil && native == nil {
           // An explicit file reconnect must supersede an unavailable folder.
           UserDefaults.standard.removeObject(forKey: ReviewLibraryFolder.key(doc.id))
         }
@@ -793,6 +836,7 @@ final class ProductionDesk: ObservableObject {
     }.value
     indexIssue = nil
     guard let (current, bytes) = result else { return false }
+    if let native, !DriveLibrary.active(current.id) || !reuse { try native.save(current.id) }
     if expected == nil { path = [] }
     if doc?.id != current.id { sendIssue = nil }
     doc = current
@@ -878,6 +922,7 @@ final class ProductionDesk: ObservableObject {
   func disconnect() {
     guard !busy, let doc else { return }
     stopSending()
+    DriveLibrary.forget(doc.id)
     DeskCredential.clear(doc.id)
     UserDefaults.standard.removeObject(forKey: "audio." + doc.id)
     UserDefaults.standard.removeObject(forKey: ReviewLibraryFolder.key(doc.id))
@@ -909,6 +954,13 @@ final class ProductionDesk: ObservableObject {
     row.media.allSatisfy { FileManager.default.fileExists(atPath: file($0.file).path) }
   }
   func open(_ item: DeskItem, navigate: Bool = true) async {
+    if !available(item), usesDrive, let id = doc?.id {
+      guard !busy, doc?.items.contains(item) == true else { return }
+      busy = true
+      defer { busy = false }
+      do { try await DriveLibrary.load(id).media(item, root: root) }
+      catch { self.error = error.localizedDescription; return }
+    }
     if !available(item) && indexOnly, let id = doc?.id, let grant = ReviewLibraryFolder.saved(id) {
       guard !busy, doc?.items.contains(item) == true else { return }
       busy = true
@@ -1014,6 +1066,43 @@ final class ProductionDesk: ObservableObject {
     }
   }
 
+  func refreshDrive(_ binding: DriveLibrary, connecting: Bool, quiet: Bool) async throws {
+    let api = try await binding.session()
+    let files = try await api.list(native: true)
+    guard let manifest = files["production.json"] else { throw ReviewError("No accessible production.json in this Drive folder.") }
+    let mirror = DeskStore.base.appendingPathComponent(".drive-" + DeskStore.hash(Data(binding.drive.folder.utf8)), isDirectory: true)
+    try LocalReviews.ensureDirectory(mirror)
+    try await api.fetch(manifest, to: mirror)
+    let path = mirror.appendingPathComponent(manifest.name)
+    if connecting {
+      let incoming = try DeskStore.manifest(DeskStore.bytes(path))
+      if let id = doc?.id, id != incoming.id { throw ReviewError("Choose the Drive folder for the current library.") }
+      if DriveLibrary.active(incoming.id), let old = try? DriveLibrary.load(incoming.id),
+        old.drive.folder != binding.drive.folder { throw ReviewError("Reconnect the original Drive folder.") }
+      if let id = binding.replyID {
+        guard let file = files.values.first(where: { $0.id == id && DriveLibrary.feedbackName($0.name) }),
+          binding.writable else { throw ReviewError("Select your dedicated feedback file.") }
+        // Check identity before replacing any working connection. Do not transmit here.
+        let info = try await binding.checkReturn(file, api: api, doc: incoming)
+        if let previous = autoLink, previous.slot != info { throw ReviewError("Choose this device’s original feedback file.") }
+      }
+    }
+    let changed = try await readIndex(path, expected: doc?.id, reuse: !connecting && quiet && canIdle, native: binding)
+    if quiet && !changed && canIdle {
+      unchangedChecks = min(3, unchangedChecks + 1)
+      status = "Google Drive up to date"
+      return
+    }
+    unchangedChecks = 0
+    do {
+      try await sendFeedback(enrollDrive: connecting && binding.replyID != nil)
+      status = "Google Drive up to date"
+    } catch {
+      sendIssue = error.localizedDescription
+      if !quiet { throw error }
+    }
+  }
+
   func sync(
     folder: URL? = nil, index: URL? = nil, libraryFolder: URL? = nil, request: String? = nil, quiet: Bool = false,
     drive: DeskDrive? = nil
@@ -1028,6 +1117,17 @@ final class ProductionDesk: ObservableObject {
     do {
       let existing = doc?.id
       if !quiet || index != nil || folder != nil || drive != nil { unchangedChecks = 0 }
+      if usesDrive, let id = existing {
+        guard folder == nil, libraryFolder == nil, index == nil, drive == nil else {
+          throw ReviewError("Use Connection → Switch back to Files before changing the library.")
+        }
+        do { try await refreshDrive(DriveLibrary.load(id), connecting: false, quiet: quiet) }
+        catch {
+          if sendIssue == nil { indexIssue = error.localizedDescription }
+          if !quiet { self.error = error.localizedDescription }
+        }
+        return
+      }
       if let libraryFolder {
         await syncFiles(index: libraryFolder, bookmark: nil, existing: existing, quiet: false, directory: true)
         return
@@ -1258,10 +1358,11 @@ struct FeedbackLink: Codable {
   }
 
   static func send(_ doc: DeskManifest, from folder: URL, author: String,
-                   selecting url: URL? = nil, link: FeedbackLink? = nil) throws -> FeedbackLink {
+                   selecting url: URL? = nil, link: FeedbackLink? = nil, staged: URL? = nil) throws -> FeedbackLink {
     let target: URL
     var stale = false
-    if let url { target = url }
+    if let staged { target = staged }
+    else if let url { target = url }
     else if let link {
       target = try URL(resolvingBookmarkData: link.bookmark, options: .withoutUI,
                        relativeTo: nil, bookmarkDataIsStale: &stale)
@@ -1337,6 +1438,9 @@ struct FeedbackLink: Codable {
             try handle.truncate(atOffset: UInt64(raw.count))
             try handle.synchronize()
             guard try Data(contentsOf: value) == raw else { throw ReviewError("Could not verify the write.") }
+          }
+          if staged != nil {
+            return FeedbackLink(bookmark: link?.bookmark ?? Data(), slot: packet.slot, code: code, pairing: attempt)
           }
           if url == nil, !stale, let link {
             return FeedbackLink(bookmark: link.bookmark, slot: packet.slot, code: code, pairing: attempt)
@@ -1414,6 +1518,21 @@ extension ProductionDesk {
       self.error = error.localizedDescription
     }
   }
+  func sentRights(_ row: DeskItem, _ token: String) -> Bool {
+    notes.contains { $0.item == row.id && $0.revision == row.revision && $0.author == Self.author
+      && $0.action == "note" && $0.anchor["rightsV1"] == token }
+  }
+  func resolveRights(_ row: DeskItem, _ token: String, target: String, operation: String, note: String) throws {
+    let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard paired, doc?.requests[row.id]?.state == .waiting, doc?.items.contains(row) == true,
+      let plan = doc?.steps?[row.id]?.assignment?.generation, plan.state == "requested",
+      let report = plan.rights, report.token == token, report.valid, !sentRights(row, token),
+      report.accepts(target), (1...1000).contains(text.count),
+      (operation == "refresh" && target == "all") ||
+        (report.state == "blocked" && ["evidence","replace"].contains(operation))
+    else { throw ReviewError("Check your note and sync for the current rights report.") }
+    try add(row, action: "note", text: text, anchor: ["rightsV1":token, "operation":operation, "target":target])
+  }
   func sentEstimate(_ row: DeskItem, _ quote: RecordingEstimate) -> Bool {
     notes.contains { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision
       && $0.action == "note" && $0.anchor["generationV1"] == quote.token }
@@ -1484,10 +1603,10 @@ extension ProductionDesk {
       !hasFollowUp(row, key: key) else { throw ReviewError("Sync to check this request.") }
     try add(row, action: "note", text: "Prioritize this production blocker", anchor: ["priorityV1": key])
   }
-  func sendFeedback(to selected: URL? = nil) async throws {
+  func sendFeedback(to selected: URL? = nil, enrollDrive: Bool = false) async throws {
     guard indexOnly, let d = doc else { return }
     let link = autoLink
-    guard selected != nil || link != nil else { return }
+    guard selected != nil || link != nil || enrollDrive else { return }
     let generation = sendingGeneration
     let dir = root, author = Self.author
     var saved = try await retryProvider {
@@ -1500,6 +1619,13 @@ extension ProductionDesk {
         throw NSError(domain: NSCocoaErrorDomain, code: 4099)
       }
       #endif
+      if usesDrive && selected == nil {
+        let binding = try DriveLibrary.load(d.id)
+        if binding.replyID != nil {
+          return try await binding.send(d, root: dir, author: author, link: link, selecting: enrollDrive)
+        }
+        if link?.bookmark.isEmpty == true { throw ReviewError("Reconnect your feedback file to resume Auto-Send.") }
+      }
       return try await Task.detached {
         try FeedbackLink.send(d, from: dir, author: author, selecting: selected, link: selected == nil ? link : nil)
       }.value
@@ -1518,6 +1644,10 @@ extension ProductionDesk {
     status = "Feedback file checked"
   }
   func connectFeedback(_ url: URL) async {
+    if usesDrive, let id = doc?.id, (try? DriveLibrary.load(id).replyID) != nil {
+      error = "Reconnect Google Drive to change the return file."
+      return
+    }
     guard !busy else { return }
     guard !pairingPending else {
       error = "Sync the current pairing request or wait for it to expire before changing files."

@@ -92,6 +92,7 @@ struct DeskHome: View {
   @State private var confirmStop = false
   @State private var tab = 0
   @State private var filter = ""
+  @State private var nativeDrive = false
   @State private var drive = false
   @State private var login = DriveLogin()
   @State private var library = ""
@@ -289,6 +290,7 @@ struct DeskHome: View {
             .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 310).padding()
           Button("Connect review folder", systemImage: "folder") { choosingRoot = true }
             .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+          Button("Connect Google Drive", systemImage: "cloud") { nativeDrive = true }
           Button("Open production.json", systemImage: "doc") { openingIndex = true }
           Button("Other connections") { connection = true }
           if desk.busy { ProgressView() }
@@ -408,7 +410,8 @@ struct DeskHome: View {
         desk.pairingPending ? pairingWarning : "Local reviews and pending notes stay on this device. Reconnect only to the intended destination."
       )
     }
-    .alert("Google Drive", isPresented: $drive) {
+    .sheet(isPresented: $nativeDrive) { DriveSetup(desk: desk) }
+    .alert("App-created Drive exchange", isPresented: $drive) {
       TextField("Authorized review folder ID", text: $library).textInputAutocapitalization(.never)
       Button("Cancel", role: .cancel) {}
       Button("Sign in") {
@@ -438,7 +441,7 @@ struct DeskHome: View {
       if let doc = desk.doc {
         Section(doc.title) {
           Text(desk.sendIssue ?? desk.indexIssue ?? desk.status)
-          if desk.indexIssue != nil && desk.indexOnly {
+          if desk.indexIssue != nil && desk.indexOnly && !desk.usesDrive {
             Button("Open library") { openingIndex = true }
           }
           if desk.pending > 0 {
@@ -447,8 +450,10 @@ struct DeskHome: View {
             Button("Export pending feedback") { exporting = true }
           }
           if desk.indexOnly {
-            Button(desk.autoLink == nil ? "Enable Auto-Send" : "Change feedback file") {
-              explainFeedback = true
+            if desk.usesDrive && (try? DriveLibrary.load(doc.id).writable) == true {
+              Button("Choose Drive feedback file") { nativeDrive = true }
+            } else {
+              Button(desk.autoLink == nil ? "Enable Auto-Send" : "Change feedback file") { explainFeedback = true }
             }
             if desk.autoLink != nil {
               Button("Stop Auto-Send", role: .destructive) {
@@ -488,6 +493,16 @@ struct DeskHome: View {
         Button("Disconnect library", role: .destructive) { disconnect = true }
       }
       if desk.indexOnly || desk.doc == nil {
+        Section("Google Drive") {
+          Button(desk.usesDrive ? "Reconnect Google Drive" : "Connect Google Drive", systemImage: "cloud") {
+            nativeDrive = true
+          }
+          if desk.usesDrive {
+            Button("Switch back to Files") { desk.useFiles() }
+          }
+        }
+      }
+      if !desk.usesDrive && (desk.indexOnly || desk.doc == nil) {
         Section("Library and media") {
           Button("Connect review folder", systemImage: "folder") { choosingRoot = true }
           if let id = desk.doc?.id, ReviewLibraryFolder.saved(id) != nil {
@@ -501,8 +516,8 @@ struct DeskHome: View {
           Button("Connect writable folder", systemImage: "folder") { picking = true }
           Text("Use only for libraries that exchange feedback directly in a folder.").font(.footnote)
         }
-        if (Bundle.main.object(forInfoDictionaryKey: "ReviewDriveClient") as? String)?.isEmpty == false {
-          Button("Connect Google Drive", systemImage: "icloud") { drive = true }
+        if !desk.indexOnly && DriveLogin.configured {
+          Button("App-created Drive exchange", systemImage: "icloud") { drive = true }
         }
       }
     }.disabled(desk.busy).navigationTitle("Connection")

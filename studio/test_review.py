@@ -354,6 +354,20 @@ class WorkListTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.validate_generation(dict(generation=dict(plan, **change),mobile=audio))
 
+    def test_rights_checklist_is_bounded_and_cannot_authorize_a_recording(self):
+        row = dict(id="S001", kind="voice", reason="study", shots=[])
+        report = dict(state="blocked", token="f"*64, count=0, last="none", sources=[row])
+        plan = dict(token="e"*64, state="requested", credits=5, reserved=0, limit=0,
+                    numbers=[1], preserved=[], rights=report)
+        job = dict(generation=plan, mobile=dict(lines=[dict(number=1)]))
+        r.validate_generation(job)
+        for changes in [dict(sources=[]), dict(sources=[row, row]), dict(sources=[dict(row, locator="hidden")]),
+                        dict(sources=[dict(row, shots=[True])]), dict(last="approve"), dict(state="ready")]:
+            with self.assertRaises(ValueError):
+                r.validate_generation(dict(job, generation=dict(plan, rights=dict(report, **changes))))
+        with self.assertRaises(ValueError):
+            r.validate_generation(dict(job, generation=dict(plan, state="ready")))
+
     def test_mobile_assignments_are_bounded(self):
         audio = dict(token="c"*64, sha256="a"*64, frames=200, fps=24, lines=[], questions={})
         job = dict(state="ready", cues=[], mobile=audio)

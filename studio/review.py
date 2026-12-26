@@ -126,7 +126,7 @@ def media(path):
 def validate_generation(job):
     plan = job["generation"]
     audio = job.get("mobile", {})
-    need(isinstance(plan, dict) and audio.get("lines") and set(plan) ==
+    need(isinstance(plan, dict) and audio.get("lines") and set(plan) - {"rights"} ==
          {"token", "state", "credits", "reserved", "limit", "numbers", "preserved"}
          and isinstance(plan["token"], str) and re.fullmatch("[0-9a-f]{64}", plan["token"])
          and plan["state"] in ("ready","setup","rights","requested","queued","running","held","complete")
@@ -134,6 +134,25 @@ def validate_generation(job):
          and 1 <= plan["credits"] <= 10_000_000
          and all(isinstance(plan[k],list) for k in ("numbers","preserved")) and plan["numbers"],
          "Invalid recording estimate")
+    if "rights" in plan:
+        report = plan["rights"]
+        need(plan["state"] == "requested" and isinstance(report, dict)
+             and set(report) == {"token", "state", "last", "count", "sources"}
+             and isinstance(report["token"], str) and re.fullmatch("[a-f0-9]{64}", report["token"])
+             and report["state"] in ("blocked", "unavailable", "enrollment")
+             and report["last"] in ("none", "evidence", "replace", "refresh", "multiple")
+             and type(report["count"]) is int and 0 <= report["count"] <= 500
+             and isinstance(report["sources"], list) and len(report["sources"]) <= 500
+             and (report["state"] == "blocked") == bool(report["sources"]), "Invalid rights checklist")
+        seen = set()
+        for row in report["sources"]:
+            need(isinstance(row, dict) and set(row) == {"id", "kind", "reason", "shots"}
+                 and isinstance(row["id"], str) and re.fullmatch("S[0-9]{3}", row["id"]) and row["id"] not in seen
+                 and row["kind"] in ("voice", "sound", "visual")
+                 and row["reason"] in ("study", "territory", "expired", "review")
+                 and isinstance(row["shots"], list) and len(row["shots"]) <= 100
+                 and all(type(n) is int and 1 <= n <= 100000 for n in row["shots"]), "Invalid rights source")
+            seen.add(row["id"])
     numbers = plan["numbers"] + plan["preserved"]
     need(all(type(n) is int for n in numbers) and len(set(numbers)) == len(numbers)
          and set(numbers) == {line["number"] for line in audio["lines"] if "take" not in line},

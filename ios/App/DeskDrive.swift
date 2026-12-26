@@ -48,8 +48,20 @@ final class DriveLogin: NSObject, ASWebAuthenticationPresentationContextProvidin
       of: "/", with: "_"
     ).replacingOccurrences(of: "=", with: "")
   }
-  func signIn(_ folder: String) async throws -> DeskDrive {
-    guard DeskStore.valid(folder),
+  static var configured: Bool {
+    guard let client = Bundle.main.object(forInfoDictionaryKey: "ReviewDriveClient") as? String,
+      client.hasSuffix(".apps.googleusercontent.com"),
+      let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]
+    else { return false }
+    let scheme = client.split(separator: ".").reversed().joined(separator: ".")
+    return types.contains { ($0["CFBundleURLSchemes"] as? [String])?.contains(scheme) == true }
+  }
+  enum Grant: String {
+    case project = "drive.file", read = "drive.readonly", sync = "drive"
+    var scope: String { "https://www.googleapis.com/auth/" + rawValue }
+  }
+  func signIn(_ folder: String, grant: Grant = .project) async throws -> DeskDrive {
+    guard Self.configured, DriveLibrary.validID(folder),
       let client = Bundle.main.object(forInfoDictionaryKey: "ReviewDriveClient") as? String,
       client.hasSuffix(".apps.googleusercontent.com")
     else {
@@ -65,7 +77,7 @@ final class DriveLogin: NSObject, ASWebAuthenticationPresentationContextProvidin
     var url = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
     url.queryItems = [
       "client_id": client, "redirect_uri": redirect, "response_type": "code", "state": state,
-      "scope": "https://www.googleapis.com/auth/drive.file", "prompt": "consent",
+      "scope": grant.scope, "prompt": "select_account consent",
       "code_challenge": challenge, "code_challenge_method": "S256",
     ].map(URLQueryItem.init)
     let result: URL = try await withCheckedThrowingContinuation { continuation in
@@ -90,7 +102,8 @@ final class DriveLogin: NSObject, ASWebAuthenticationPresentationContextProvidin
       "grant_type": "authorization_code", "client_id": client,
       "redirect_uri": redirect, "code": code, "code_verifier": verifier,
     ])
-    guard let refresh = answer["refresh_token"] as? String else {
+    guard let refresh = answer["refresh_token"] as? String, !refresh.isEmpty,
+      (answer["scope"] as? String)?.split(separator: " ").contains(Substring(grant.scope)) == true else {
       throw ReviewError("Reconnect to allow offline review.")
     }
     return DeskDrive(client: client, folder: folder, refresh: refresh)
@@ -107,8 +120,12 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 
 struct DeskDrive: Codable {
   let client, folder, refresh: String
+  #if REVIEW_SMOKE && targetEnvironment(simulator)
+  static let network = SyntheticDrive()
+  #else
   static let network = URLSession(
     configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+  #endif
   static let api = "https://www.googleapis.com/drive/v3/files"
   static func token(_ values: [String: String]) async throws -> OTObject {
     var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
@@ -128,10 +145,15 @@ struct DeskDrive: Codable {
     let name, id: String
     let sha256Checksum: String?
     let size: String?
+    var parents: [String]?
+    var modifiedTime: String?
+    var mimeType: String?
+    var trashed: Bool?
   }
   struct Page: Decodable {
     let nextPageToken: String?
     let files: [File]
+    var incompleteSearch: Bool?
   }
   struct Session {
     let access: String
@@ -146,14 +168,15 @@ struct DeskDrive: Codable {
       r.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
       return r
     }
-    func list() async throws -> [String: File] {
+    func list(native: Bool = false) async throws -> [String: File] {
+      guard DriveLibrary.validID(folder) else { throw ReviewError("Invalid Drive folder.") }
       var cursor: String?
       var items = [String: File]()
       repeat {
         var parts = URLComponents(string: DeskDrive.api)!
         parts.queryItems = [
           "q": "'\(folder)' in parents and trashed = false",
-          "fields": "nextPageToken,files(id,name,size,sha256Checksum)", "pageSize": "1000",
+          "fields": "nextPageToken,incompleteSearch,files(id,name,size,sha256Checksum,parents,mimeType,trashed)", "pageSize": "1000",
           "supportsAllDrives": "true", "includeItemsFromAllDrives": "true",
         ].map(URLQueryItem.init)
         if let cursor { parts.queryItems?.append(URLQueryItem(name: "pageToken", value: cursor)) }
@@ -162,13 +185,18 @@ struct DeskDrive: Codable {
           throw ReviewError("Drive folder not accessible.")
         }
         let page = try JSONDecoder().decode(Page.self, from: data)
+        guard page.incompleteSearch != true, cursor == nil || cursor != page.nextPageToken else {
+          throw ReviewError("Incomplete Drive listing. Retry Sync.")
+        }
         for f in page.files
-        where f.name == "production.json" || DeskStore.blob(f.name)
+        where (native && DriveLibrary.reviewName(f.name)) || f.name == "production.json" || DeskStore.blob(f.name)
           || f.name.range(
             of: #"^(event|receipt)-[A-Za-z0-9_-]{1,96}\.json\z"#, options: .regularExpression)
             != nil
         {
-          guard DeskStore.valid(f.id), items[f.name] == nil else {
+          guard DriveLibrary.validID(f.id), items[f.name] == nil,
+            !native || (f.parents == [folder] && f.trashed == false && f.mimeType?.hasPrefix("application/vnd.google-apps.") == false)
+          else {
             throw ReviewError("Duplicate or invalid Drive entry. Check the exchange folder.")
           }
           items[f.name] = f
@@ -178,6 +206,9 @@ struct DeskDrive: Codable {
       return items
     }
     func fetch(_ f: File, to root: URL) async throws {
+      guard DriveLibrary.validID(f.id), let sha = f.sha256Checksum, DeskStore.blob(sha + ".wav"),
+        !DeskStore.blob(f.name) || f.name.hasPrefix(sha + ".")
+      else { throw ReviewError("Drive hasn’t verified the current file. Retry Sync.") }
       let target = root.appendingPathComponent(f.name)
       if FileManager.default.fileExists(atPath: target.path) {
         if try Source.identify(Review.regularFile(target), name: f.name).sha256 == f.sha256Checksum
@@ -189,7 +220,7 @@ struct DeskDrive: Codable {
         }
       }
       guard let size = UInt64(f.size ?? ""),
-        size <= (DeskStore.blob(f.name) ? 16_000_000_000 : 16_000_000)
+        size > 0, size <= (DeskStore.blob(f.name) ? 16_000_000_000 : DriveLibrary.reviewName(f.name) ? 512_000_000 : 16_000_000)
       else {
         throw ReviewError("Unexpected Drive file size.")
       }
@@ -197,7 +228,7 @@ struct DeskDrive: Codable {
       let (tmp, res) = try await network.download(for: request(url))
       defer { try? FileManager.default.removeItem(at: tmp) }
       guard (res as? HTTPURLResponse)?.statusCode == 200,
-        try Source.identify(tmp, name: f.name).sha256 == f.sha256Checksum
+        let info = try? Source.identify(tmp, name: f.name), info.sha256 == sha, info.size_bytes == size
       else { throw ReviewError("Drive download failed verification.") }
       if f.name == "production.json" {
         try DeskStore.bytes(tmp).write(to: target, options: .atomic)
@@ -290,5 +321,315 @@ struct DeskDrive: Codable {
       }
     }
     return doc
+  }
+}
+
+// Existing desktop-synchronized libraries use signed per-device files. Keep
+// their connection separate from the original app-created exchange protocol.
+struct DriveLibrary: Codable {
+  let drive: DeskDrive
+  let writable: Bool
+  var replyID: String?
+  static func key(_ id: String) -> String { "nativeDrive/" + id }
+  static func active(_ id: String) -> Bool { UserDefaults.standard.bool(forKey: key(id)) }
+  static func load(_ id: String) throws -> Self {
+    guard active(id), let data = DeskCredential.read(key(id)),
+      let binding = try? JSONDecoder().decode(Self.self, from: data),
+      validID(binding.drive.folder), binding.drive.client == Bundle.main.object(forInfoDictionaryKey: "ReviewDriveClient") as? String
+    else { throw ReviewError("Google Drive needs sign-in. Open Connection and reconnect the same folder.") }
+    return binding
+  }
+  func save(_ id: String) throws {
+    try DeskCredential.save(Self.key(id), JSONEncoder().encode(self))
+    UserDefaults.standard.set(true, forKey: Self.key(id))
+  }
+  static func forget(_ id: String) {
+    DeskCredential.clear(key(id))
+    UserDefaults.standard.removeObject(forKey: key(id))
+  }
+  static func validID(_ value: String) -> Bool {
+    value.range(of: #"^[A-Za-z0-9_-]{1,256}\z"#, options: .regularExpression) != nil
+  }
+  static func feedbackName(_ value: String) -> Bool {
+    value.range(of: #"^[A-Za-z0-9_-]{1,96}-feedback\.json\z"#, options: .regularExpression) != nil
+  }
+  static func reviewName(_ value: String) -> Bool {
+    feedbackName(value) ||
+      value.range(of: #"^(Listen-[A-F0-9]{12}\.wav|Takes-[A-F0-9]{12}\.zip)\z"#, options: .regularExpression) != nil
+  }
+  struct Choice: Identifiable {
+    let id, name, updated: String
+  }
+  func session() async throws -> DeskDrive.Session {
+    try await DriveAccess.shared.session(drive)
+  }
+  func discover() async throws -> [Choice] {
+    let api = try await session()
+    var result = [Choice](), seen = Set<String>(), cursor: String?
+    repeat {
+      var url = URLComponents(string: DeskDrive.api)!
+      url.queryItems = ["q": "name = 'production.json' and trashed = false",
+        "fields": "nextPageToken,incompleteSearch,files(id,name,parents,modifiedTime,mimeType)",
+        "orderBy": "modifiedTime desc", "pageSize": "100", "spaces": "drive",
+        "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"].map(URLQueryItem.init)
+      if let cursor { url.queryItems?.append(URLQueryItem(name: "pageToken", value: cursor)) }
+      let (data, response) = try await DeskDrive.network.data(for: api.request(url.url!))
+      guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+        throw ReviewError("Google couldn’t list review libraries. Check the account and Drive API access.")
+      }
+      let page = try JSONDecoder().decode(DeskDrive.Page.self, from: data)
+      guard page.incompleteSearch != true, cursor == nil || cursor != page.nextPageToken else {
+        throw ReviewError("Drive search was incomplete. Retry sign-in.")
+      }
+      for file in page.files where file.name == "production.json" {
+        guard let parent = file.parents?.first, Self.validID(parent), seen.insert(parent).inserted else { continue }
+        let meta = URL(string: DeskDrive.api + "/" + parent + "?fields=id,name,trashed,mimeType&supportsAllDrives=true")!
+        let (bytes, reply) = try await DeskDrive.network.data(for: api.request(meta))
+        guard (reply as? HTTPURLResponse)?.statusCode == 200,
+          let folder = try? JSONDecoder().decode(DeskDrive.File.self, from: bytes), folder.id == parent,
+          folder.trashed == false, folder.mimeType == "application/vnd.google-apps.folder" else { continue }
+        result.append(Choice(id: parent, name: folder.name, updated: String((file.modifiedTime ?? "").prefix(10))))
+      }
+      cursor = page.nextPageToken
+    } while cursor != nil
+    return result
+  }
+  func choosing(_ id: String) -> Self {
+    Self(drive: DeskDrive(client: drive.client, folder: id, refresh: drive.refresh), writable: writable)
+  }
+  func audio(_ offer: AudioDeskOffer, root: URL) async throws {
+    let api = try await session()
+    let listing = try await api.list(native: true)
+    guard let file = listing[offer.filename], file.sha256Checksum == offer.sha256 else {
+      throw ReviewError("This recording isn’t current in Drive. Tap Sync and reopen the episode.")
+    }
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try LocalReviews.ensureDirectory(dir)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try await api.fetch(file, to: dir)
+    try ReviewAudioFiles.load(offer, from: dir.appendingPathComponent(file.name), root: root)
+  }
+  func media(_ item: DeskItem, root: URL) async throws {
+    let api = try await session()
+    let listing = try await api.list(native: true)
+    for blob in item.media {
+      guard let remote = listing[blob.file], DeskStore.blob(blob.file) else {
+        throw ReviewError("This item is missing from the connected Drive folder. Refresh the library.")
+      }
+      try await api.fetch(remote, to: root)
+    }
+  }
+}
+
+// Short-lived access is kept in memory only, scoped to one refresh credential.
+private actor DriveAccess {
+  static let shared = DriveAccess()
+  private var cached: (String, Date, String)?
+  func session(_ drive: DeskDrive) async throws -> DeskDrive.Session {
+    let key = DeskStore.hash(Data((drive.client + ":" + drive.refresh).utf8))
+    if let (saved, until, access) = cached, key == saved, until > Date() {
+      return .init(access: access, folder: drive.folder)
+    }
+    let response = try await DeskDrive.token(["grant_type": "refresh_token",
+      "client_id": drive.client, "refresh_token": drive.refresh])
+    guard let access = response["access_token"] as? String else { throw ReviewError("Sign in to Drive again.") }
+    cached = (key, Date().addingTimeInterval(min(3300, (response["expires_in"] as? Double ?? 0) - 60)), access)
+    return .init(access: access, folder: drive.folder)
+  }
+}
+
+extension DriveLibrary {
+  // The signed packet is exactly the one the mounted-folder receiver understands.
+  // Never create another return file or write unpaired, loose events to Drive.
+  func send(_ doc: DeskManifest, root: URL, author: String, link: FeedbackLink?,
+            selecting: Bool = false) async throws -> FeedbackLink {
+    guard writable, let replyID, selecting || link != nil else { throw ReviewError("Select this device’s feedback file.") }
+    let api = try await session()
+    let listing = try await api.list(native: true)
+    guard let file = listing.values.first(where: { $0.id == replyID && Self.feedbackName($0.name) }),
+      let size = Int(file.size ?? ""), (1...64_000_000).contains(size)
+    else { throw ReviewError("Reconnect this device’s Drive feedback file.") }
+    let url = URL(string: DeskDrive.api + "/" + file.id + "?alt=media&supportsAllDrives=true")!
+    let (bytes, response) = try await DeskDrive.network.data(for: api.request(url))
+    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+      bytes.count == size, DeskStore.hash(bytes) == file.sha256Checksum
+    else { throw ReviewError("Unable to verify the current feedback file. Sync again or use Files Auto-Send.") }
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try LocalReviews.ensureDirectory(dir)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let path = dir.appendingPathComponent(file.name)
+    try bytes.write(to: path, options: .withoutOverwriting)
+    let result = try FeedbackLink.send(doc, from: root, author: author, link: link, staged: path)
+    let payload = try Data(contentsOf: path)
+    if payload != bytes {
+      // Drive v2 exposes a resource ETag. A download response can instead
+      // carry a representation tag or no tag at all.
+      struct Metadata: Decodable {
+        struct Parent: Decodable { let id: String }
+        let id, title, sha256Checksum: String
+        let parents: [Parent]
+        var etag: String?
+        func matches(_ file: DeskDrive.File, folder: String, checksum: String) -> Bool {
+          id == file.id && title == file.name && parents.map { $0.id } == [folder] && sha256Checksum == checksum
+        }
+      }
+      let fields = "supportsAllDrives=true&fields=id,title,sha256Checksum,parents(id),etag"
+      let meta = URL(string: "https://www.googleapis.com/drive/v2/files/" + file.id + "?" + fields)!
+      let (info, state) = try await DeskDrive.network.data(for: api.request(meta))
+      guard (state as? HTTPURLResponse)?.statusCode == 200,
+        let current = try? JSONDecoder().decode(Metadata.self, from: info),
+        current.matches(file, folder: drive.folder, checksum: DeskStore.hash(bytes)), let tag = current.etag, !tag.isEmpty, tag != "*"
+      else { throw ReviewError("The feedback file changed. Sync again to check the latest copy.") }
+      let endpoint = "https://www.googleapis.com/upload/drive/v2/files/" + file.id + "?uploadType=media&" + fields
+      var req = try api.request(URL(string: endpoint)!)
+      req.httpMethod = "PUT"
+      req.setValue(tag, forHTTPHeaderField: "If-Match")
+      req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      let (data, reply) = try await DeskDrive.network.upload(for: req, from: payload)
+      guard (reply as? HTTPURLResponse)?.statusCode == 200,
+        let written = try? JSONDecoder().decode(Metadata.self, from: data),
+        written.matches(file, folder: drive.folder, checksum: DeskStore.hash(payload))
+      else { throw ReviewError("Drive did not confirm the update. Your feedback is saved. Sync before retrying.") }
+    }
+    return result
+  }
+}
+
+extension ProductionDesk {
+  var usesDrive: Bool { doc.map { DriveLibrary.active($0.id) } ?? false }
+  func useFiles() {
+    guard !busy, let id = doc?.id else { return }
+    DriveLibrary.forget(id)
+    indexIssue = nil
+    sendIssue = nil
+    status = indexOnly ? "Using Files" : "Offline · open production.json"
+  }
+  func connectDrive(_ binding: DriveLibrary) async throws {
+    guard !busy else { throw ReviewError("Wait for Sync to finish.") }
+    busy = true
+    defer { busy = false }
+    try await refreshDrive(binding, connecting: true, quiet: false)
+  }
+}
+
+extension DriveLibrary {
+  func checkReturn(_ file: DeskDrive.File, api: DeskDrive.Session, doc: DeskManifest) async throws -> String {
+    struct Header: Decodable { let format, library, slot: String; let key: Data? }
+    guard let size = Int(file.size ?? ""), (1...64_000_000).contains(size) else {
+      throw ReviewError("Unexpected feedback file size.")
+    }
+    let url = URL(string: DeskDrive.api + "/" + file.id + "?alt=media&supportsAllDrives=true")!
+    let (bytes, reply) = try await DeskDrive.network.data(for: api.request(url))
+    guard (reply as? HTTPURLResponse)?.statusCode == 200, bytes.count == size,
+      DeskStore.hash(bytes) == file.sha256Checksum, let packet = try? JSONDecoder().decode(Header.self, from: bytes),
+      packet.format == "feedback-v1", packet.library == doc.id, UUID(uuidString: packet.slot) != nil,
+      packet.key == nil || packet.key == (try? FeedbackLink.key(doc.id).publicKey.derRepresentation)
+    else { throw ReviewError("The feedback file belongs to another device or library.") }
+    return packet.slot
+  }
+}
+
+struct DriveSetup: View {
+  @ObservedObject var desk: ProductionDesk
+  @Environment(\.dismiss) private var dismiss
+  @State private var login = DriveLogin()
+  @State private var writable = false
+  @State private var access: DriveLibrary?
+  @State private var choices: [DriveLibrary.Choice] = []
+  @State private var selected: DriveLibrary.Choice?
+  @State private var returns: [DeskDrive.File] = []
+  @State private var reply = ""
+  @State private var working = false
+  @State private var issue: String?
+
+  private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+    working = true
+    issue = nil
+    Task { @MainActor in
+      defer { working = false }
+      do { try await operation() }
+      catch { issue = error.localizedDescription }
+    }
+  }
+  var body: some View {
+    NavigationStack {
+      Form {
+        if !DriveLogin.configured {
+          Section("Google sign-in isn’t configured") {
+            Text("This build needs a registered Google iOS client. Use Files until your operator supplies a configured build.")
+          }
+        } else if let access {
+          Section("Choose a review library") {
+            if choices.isEmpty { Text("No review libraries found. Check your Google account and folder access.") }
+            ForEach(choices) { choice in
+              Button {
+                perform {
+                  selected = nil
+                  returns = []
+                  reply = ""
+                  if writable {
+                    let api = try await access.choosing(choice.id).session()
+                    let listing = try await api.list(native: true)
+                    returns = listing.values.filter { DriveLibrary.feedbackName($0.name) }.sorted { $0.name < $1.name }
+                  }
+                  selected = choice
+                }
+              } label: {
+                VStack(alignment: .leading) {
+                  Text(choice.name)
+                  Text("Updated " + choice.updated + " · " + String(choice.id.suffix(8))).font(.caption)
+                }
+              }
+            }
+          }
+          if let selected {
+            Section(selected.name) {
+              if writable {
+                Text("Choose this device’s dedicated return file. Connecting enables Auto-Send for saved and future feedback.")
+                Picker("Feedback file", selection: $reply) {
+                  Text("Choose a file").tag("")
+                  ForEach(returns, id: \.id) { file in Text(file.name).tag(file.id) }
+                }
+                if returns.isEmpty { Text("Ask production to prepare a device feedback file in this folder.") }
+              } else {
+                Text("Drive supplies the library and media. Existing Files Auto-Send stays in use if connected.")
+              }
+              Button(writable ? "Connect and enable Auto-Send" : "Connect library") {
+                perform {
+                  var binding = access.choosing(selected.id)
+                  binding.replyID = writable ? reply : nil
+                  try await desk.connectDrive(binding)
+                  dismiss()
+                }
+              }.disabled((writable && reply.isEmpty) || desk.busy)
+            }
+          }
+          Button("Change account or access") { self.access = nil; selected = nil; choices = []; reply = "" }
+        } else {
+          Section("Google Drive") {
+            Text("Find folders containing production.json. Open the library, recordings and media directly on this device.")
+            Toggle("Send feedback directly through Drive", isOn: $writable)
+            Text(writable
+              ? "Google grants read and write access across Drive. fesReview writes only to the device feedback file you choose. You can use read-only access instead."
+              : "Google grants read access across Drive to find existing review libraries. fesReview searches for production.json and reads review content in the folder you select.")
+              .font(.footnote)
+            Button("Sign in with Google") {
+              perform {
+                let credential = try await login.signIn("discovery", grant: writable ? .sync : .read)
+                let binding = DriveLibrary(drive: credential, writable: writable)
+                choices = try await binding.discover()
+                access = binding
+              }
+            }
+          }
+        }
+        if working { ProgressView("Checking Google Drive…") }
+        if let issue { Text(issue).foregroundStyle(.orange) }
+      }
+      .disabled(working)
+      .navigationTitle("Google Drive")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { Button("Close") { dismiss() }.disabled(working) }
+    }.interactiveDismissDisabled(working)
   }
 }

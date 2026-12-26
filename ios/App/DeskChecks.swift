@@ -3,6 +3,71 @@
   import ZIPFoundation
   import SwiftUI
 
+  // This build has no live Drive transport. Exercise URL construction, download
+  // validation and conditional device updates with in-memory synthetic replies.
+  actor SyntheticDrive {
+    private var files: [String: Data] = [:]
+    private var conflict = false
+    private(set) var updates = 0
+    func set(_ values: [String: Data], conflict: Bool = false) {
+      files = values
+      self.conflict = conflict
+    }
+    private func reply(_ url: URL, _ code: Int = 200) -> URLResponse {
+      HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil)!
+    }
+    private func metadata(_ bytes: Data) throws -> Data {
+      try JSONSerialization.data(withJSONObject: ["id":"slot", "title":"phone-feedback.json",
+        "etag":"exact", "parents":[["id":"selected"]], "sha256Checksum":DeskStore.hash(bytes)] as [String:Any])
+    }
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+      let url = request.url!
+      if url.host == "oauth2.googleapis.com" {
+        return (try JSONSerialization.data(withJSONObject: ["access_token":"synthetic"]), reply(url))
+      }
+      guard url.host == "www.googleapis.com",
+        request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic"
+      else { throw ReviewError("Unexpected Drive destination.") }
+      if url.path == "/drive/v3/files" {
+        let entries = files.map { name, data in
+          ["id":name == "phone-feedback.json" ? "slot" : DeskStore.hash(Data(name.utf8)),
+           "name":name, "parents":["selected"], "trashed":false, "mimeType":"application/octet-stream",
+           "size":String(data.count), "sha256Checksum":DeskStore.hash(data)] as [String:Any]
+        }
+        return (try JSONSerialization.data(withJSONObject: ["files":entries]), reply(url))
+      }
+      if url.path == "/drive/v3/files/selected" {
+        return (try JSONSerialization.data(withJSONObject: ["id":"selected", "name":"Trial",
+          "trashed":false, "mimeType":"application/vnd.google-apps.folder"] as [String:Any]), reply(url))
+      }
+      if let value = files["phone-feedback.json"], url.lastPathComponent == "slot" {
+        if url.path.contains("/v2/") { return (try metadata(value), reply(url)) }
+        return (value, reply(url))
+      }
+      throw ReviewError("Unexpected test request.")
+    }
+    func download(for request: URLRequest) async throws -> (URL, URLResponse) {
+      let url = request.url!
+      guard let match = files.first(where: { DeskStore.hash(Data($0.key.utf8)) == url.lastPathComponent })
+        else { throw ReviewError("Missing synthetic media.") }
+      let output = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try match.value.write(to: output)
+      return (output, reply(url))
+    }
+    func upload(for request: URLRequest, from: Data) async throws -> (Data, URLResponse) {
+      let url = request.url!
+      guard url.path == "/upload/drive/v2/files/slot", request.httpMethod == "PUT",
+        request.value(forHTTPHeaderField: "If-Match") == "exact" else { throw ReviewError("Unbound Drive write.") }
+      if conflict { return (Data(), reply(url, 412)) }
+      updates += 1
+      files["phone-feedback.json"] = from
+      return (try metadata(from), reply(url))
+    }
+    func upload(for request: URLRequest, fromFile: URL) async throws -> (Data, URLResponse) {
+      throw ReviewError("Unexpected legacy upload.")
+    }
+  }
+
   extension ProductionDesk {
     private func checkArchivedForms(_ sample: DeskManifest) throws {
       guard FeedbackLink.Pairing.normalize("  0123456789abcdef1234 ") == "0123456789ABCDEF1234",
@@ -420,6 +485,11 @@
               (try? returnAudio(reference, offer: listening, fields: [:])) == nil else {
               throw ReviewError("Repeated listening response.")
             }
+            let checklist = RightsChecklist(token: check, state: "blocked", last: "none", count: 0,
+              sources: [.init(id: "S001", kind: "voice", reason: "study", shots: [])])
+            guard checklist.valid, checklist.accepts("voice"), !checklist.accepts("S002"),
+              (try? resolveRights(reference, check, target: "all", operation: "replace", note: "Choose another")) == nil
+            else { throw ReviewError("Unbound rights action.") }
             let quote = RecordingEstimate(token: priority, state: "ready", credits: 10, reserved: 8,
               limit: 0, numbers: [1], preserved: [])
             enabled = DeskAssignment(token: priority, state: .ready, cues: [.init(number: 1, state: .source)],
@@ -439,6 +509,39 @@
             guard sentEstimate(reference, quote), (try? respondToEstimate(reference, quote, limit: nil)) == nil
             else { throw ReviewError("Duplicate generation approval.") }
             for _ in 0..<80 where busy { try await Task.sleep(for: .milliseconds(90)) }
+            let fixture = DeskDrive.network
+            let binding = DriveLibrary(drive: DeskDrive(client: "test", folder: "selected", refresh: "test"),
+              writable: true, replyID: "slot")
+            guard !DriveLibrary.validID("../elsewhere"), !DriveLibrary.reviewName("secret.wav"),
+              !DriveLibrary.feedbackName("../phone-feedback.json"), let original = autoLink else {
+              throw ReviewError("Invalid Drive identifiers.")
+            }
+            let replyFile = "phone-feedback.json"
+            let packet = try Data(contentsOf: output)
+            let sampleFiles = [replyFile: packet, "production.json": try Data(contentsOf: index),
+                               listening.filename: audioFixture]
+            await fixture.set(sampleFiles)
+            let found = try await binding.discover()
+            guard found.map({ $0.id }) == ["selected"] else { throw ReviewError("Drive library discovery failed.") }
+            try FileManager.default.removeItem(at: clip)
+            try await binding.audio(listening, root: root)
+            try ReviewAudioFiles.cached(listening, root: root)
+            let blank = try JSONSerialization.data(withJSONObject: ["format":"feedback-v1", "library":d.id, "slot":original.slot])
+            let beforeWrite = outgoing
+            await fixture.set([replyFile:blank], conflict:true)
+            guard (try? await binding.send(updated, root: root, author: Self.author, link: original)) == nil,
+              beforeWrite == outgoing, await fixture.updates == 0 else { throw ReviewError("Drive conflict lost feedback.") }
+            await fixture.set([replyFile:blank])
+            let saved = try await binding.send(updated, root: root, author: Self.author, link: original)
+            _ = try await binding.send(updated, root: root, author: Self.author, link: saved)
+            guard saved.identifier == original.identifier, saved.bookmark == original.bookmark,
+              beforeWrite == outgoing, await fixture.updates == 1 else { throw ReviewError("Drive replay changed the device.") }
+            await fixture.set([replyFile:try JSONSerialization.data(withJSONObject:
+              ["format":"feedback-v1", "library":d.id, "slot":UUID().uuidString])])
+            guard (try? await binding.send(updated, root: root, author: Self.author, link: original)) == nil,
+              await fixture.updates == 1 else { throw ReviewError("Drive wrote to another slot.") }
+            await fixture.set([listening.filename:second])
+            guard (try? await binding.audio(listening, root: root)) == nil else { throw ReviewError("Wrong Drive audio accepted.") }
             let blob = DeskStore.hash(second) + ".wav"
             let sound = DeskItem(id: "sound", subject: "sound", title: "Sample", kind: "audio",
               show: "", season: "", episode: "", details: "", revision: 1, refs: [], blocks: [],

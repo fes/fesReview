@@ -956,6 +956,82 @@ private struct ReadingCopy: UIViewRepresentable {
   }
 }
 
+private struct RightsPanel: View {
+  @ObservedObject var desk: ProductionDesk
+  let item: DeskItem
+  let report: RightsChecklist
+  @State private var target = "all"
+  @State private var operation = "evidence"
+  @State private var note = ""
+  @State private var issue: String?
+  private func send(_ action: String) {
+    do {
+      try desk.resolveRights(item, report.token, target: action == "refresh" ? "all" : target,
+        operation: action, note: action == "refresh" ? "Refresh the current production rights report" : note)
+    } catch { issue = error.localizedDescription }
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      if report.last == "replace" {
+        Text("Production prepared a replacement list for " + String(report.count) + " sources. Supply the new source references when available.")
+      } else if report.last == "evidence" {
+        Text("Evidence references received. Production must verify them against the original permissions.")
+      } else if report.last == "multiple" {
+        Text("Production received multiple instructions. The operator must reconcile them.")
+      } else if report.last == "refresh" {
+        Text("Production ran the rights check again.")
+      }
+      if report.state == "blocked" {
+        Text(String(report.sources.count) + " source permissions unresolved").font(.headline)
+        Text("Recording is on hold. Review the sources, then send a permission reference or ask production to plan replacements.")
+        DisclosureGroup("View affected sources") {
+          ForEach(report.sources) { source in
+            VStack(alignment: .leading, spacing: 4) {
+              Text(source.name).bold()
+              Text(source.explanation)
+              if !source.shots.isEmpty {
+                Text("Shots " + source.shots.map { String($0) }.joined(separator: ", ")).font(.footnote)
+              }
+              Button("Choose this source") { target = source.id }.buttonStyle(.borderless)
+            }.padding(.vertical, 6)
+          }
+        }
+      } else if report.state == "unavailable" {
+        Text("The Mac couldn’t read the current rights report. Refresh it below. Production has a diagnostic log.")
+      } else {
+        Text("Source checks passed. Production must enroll the recording edition and issue a fresh estimate. No credits have been authorized by this check.")
+      }
+      if desk.sentRights(item, report.token) {
+        Label("Saved · Sync for the updated checklist", systemImage: "clock")
+      } else {
+        if report.state == "blocked" {
+          Picker("Applies to", selection: $target) {
+            Text("All unresolved sources").tag("all")
+            ForEach(["voice","sound","visual"], id: \.self) { category in
+              if report.sources.contains(where: { $0.kind == category }) {
+                Text(category == "voice" ? "Voices" : category == "sound" ? "Music and sound" : "Visuals").tag(category)
+              }
+            }
+            ForEach(report.sources) { source in Text(source.name).tag(source.id) }
+          }
+          Picker("Next step", selection: $operation) {
+            Text("Provide evidence").tag("evidence")
+            Text("Plan replacements").tag("replace")
+          }.pickerStyle(.segmented)
+          TextField(operation == "evidence" ? "Where can production verify permission?" : "What should replace it?",
+            text: $note, axis: .vertical).lineLimit(2...5).textFieldStyle(.roundedBorder)
+          Text("Use a reference only. Keep contracts and private details off Drive. This sends instructions without granting rights or spending credits.").font(.footnote)
+          Button(operation == "evidence" ? "Send evidence reference" : "Prepare replacement list") { send(operation) }
+            .buttonStyle(.borderedProminent)
+            .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || note.count > 1000)
+        }
+        Button("Recheck after a register change") { send("refresh") }.buttonStyle(.bordered)
+      }
+      if let issue { Text(issue).foregroundStyle(.orange) }
+    }
+  }
+}
+
 private struct GenerationPanel: View {
   @ObservedObject var desk: ProductionDesk
   let item: DeskItem
@@ -975,6 +1051,9 @@ private struct GenerationPanel: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
+      if let report = plan.rights {
+        RightsPanel(desk: desk, item: item, report: report).id(report.token)
+      }
       Text("Estimated \(plan.credits) credits").font(.headline)
       Text("ElevenLabs · \(plan.numbers.count) new readings").font(.subheadline)
       if !plan.preserved.isEmpty {
@@ -1009,8 +1088,8 @@ private struct GenerationPanel: View {
       } else if plan.state == "rights" {
         Text("No audio decision is due. Production needs to clear source and voice permissions before recording.")
         Button("Request rights review") { submit() }.buttonStyle(.bordered)
-      } else if plan.state == "requested" {
-        Text("Production has your request. The rights hold stays in place until evidence is verified.")
+      } else if plan.state == "requested" && plan.rights == nil {
+        Text("The Mac hasn’t supplied a rights checklist. Sync after the receiver update. You can send a note to production in the meantime.")
       }
     }
     .confirmationDialog("Authorize an estimated \(plan.credits) ElevenLabs credits?", isPresented: $confirm, titleVisibility: .visible) {
@@ -1390,10 +1469,17 @@ private struct DeskAudioRoom: View {
             Button("Import all review audio", systemImage: "waveform") { picker = .libraryAudio }
             if let message = desk.audioImportMessage { Text(message).font(.footnote) }
           }
+          if desk.usesDrive {
+            Section("Google Drive") {
+              Text("Check the connected account in Connection or retry the download.")
+              Button("Retry Google Drive") { Task { await verify(nil) } }
+            }
+          } else {
           Section("Folder access") {
             Text("If Files lets you select folders, choose the one containing production.json. If Drive is gray, use the ZIP above.")
             Button("Connect review folder", systemImage: "folder") { picker = .folder }
             if reconnect { Button("Try again") { Task { await verify(nil) } } }
+          }
           }
           DisclosureGroup("Import just this episode") {
             Text(offer.filename).font(.body.monospaced()).textSelection(.enabled)
@@ -1456,6 +1542,11 @@ private struct DeskAudioRoom: View {
     reconnect = ReviewLibraryFolder.saved(library) != nil || UserDefaults.standard.data(forKey: "audio." + library) != nil
     do {
       try await Task.detached {
+        if input == nil && DriveLibrary.active(library) {
+          if (try? ReviewAudioFiles.cached(current, root: dir)) != nil { return }
+          try await DriveLibrary.load(library).audio(current, root: dir)
+          return
+        }
         try ReviewAudioFiles.open(current, library: library, root: dir, selected: input, mode: mode)
       }.value
       if !current.listen, let data = try? Data(contentsOf: draft),
@@ -1475,7 +1566,8 @@ private struct DeskAudioRoom: View {
       ready = true
     } catch {
       ready = false
-      if input != nil {
+      if input == nil && desk.usesDrive { player.issue = error.localizedDescription }
+      else if input != nil {
         if error is ReviewError {
           player.issue = error.localizedDescription
         } else if mode == .folder {

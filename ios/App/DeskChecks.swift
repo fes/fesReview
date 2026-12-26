@@ -534,6 +534,8 @@
               let done = DeskStep(kind: kind, key: check, claims: nil, checked: 1000, ok: true)
               let failed = DeskStep(kind: kind, key: check, claims: nil, checked: 1000, ok: false)
               guard done.canRequestCheck == (kind == .inspect), failed.canRequestCheck,
+                failed.handoff(paired: true) == .stalled,
+                done.handoff(paired: true) == (kind == .research ? .research : kind == .listen ? .listener : kind == .recordings ? .production : .stalled),
                 failed.heading == "Mac check failed", kind != .inspect || done.heading == "Diagnostics complete",
                 kind != .research || done.heading == "Researcher sign-off required"
               else { throw ReviewError("A completed check must not offer another human sign-off check.") }
@@ -571,7 +573,8 @@
               throw ReviewError("Wrong assignment target.")
             }
             try createAssignment(reference, token: priority)
-            guard requestedAssignment(reference, job), (try? createAssignment(reference, token: priority)) == nil
+            guard productionPhase(reference, at: Date()) == .sent,
+              requestedAssignment(reference, job), (try? createAssignment(reference, token: priority)) == nil
             else { throw ReviewError("Repeated listener assignment.") }
             let takes = DeskAssignment(token: check, state: .ready,
               cues: [.init(number: 1, state: .timing, overMS: 42)], code: String(check.prefix(12)).uppercased())
@@ -614,6 +617,14 @@
             try second.write(to: another)
             var other = action
             other.assignment?.mobile = extra
+            guard action.handoff(paired: true) == .listener, action.handoff(paired: false) == .access,
+              action.handoff(paired: true, submitted: true) == .sent
+            else { throw ReviewError("A ready listener task was misrouted.") }
+            var returned = action
+            returned.assignment?.mobile?.outcome = "blocked"
+            guard returned.handoff(paired: true) == .stalled else { throw ReviewError("Missing return failure.") }
+            returned.assignment?.mobile?.outcome = "recorded"
+            guard returned.handoff(paired: true) == .production else { throw ReviewError("Repeated listener request.") }
             let stalled = DeskActivity(state: .stalled, since: 900, checked: 1000)
             let multiple = DeskManifest(work: [reference, row].map {
                 DeskRequest(item: $0.id, label: "Listen", state: .waiting)
@@ -780,6 +791,19 @@
             enabled.mobile = AudioDeskOffer(token: priority, sha256: "",
               lines: [.init(number: 1, role: "Reader", text: "Example", take: nil, flags: 0)],
               questions: [:], frames: 0, fps: 0)
+            var recording = DeskStep(kind: .recordings, key: nil, claims: nil, checked: nil, ok: nil)
+            recording.assignment = enabled
+            func lane(_ state: String, _ rights: RightsChecklist? = nil) -> DeskActivity.Display {
+              recording.assignment?.generation = RecordingEstimate(token: priority, state: state, credits: 10,
+                reserved: 8, limit: 0, numbers: [1], preserved: [], rights: rights)
+              return recording.handoff(paired: true)
+            }
+            guard recording.handoff(paired: true) == .review, recording.handoff(paired: false) == .access,
+              lane("running") == .running, lane("queued") == .queued, lane("held") == .stalled,
+              lane("ready") == .review, lane("requested") == .production,
+              lane("requested", report) == .review, lane("requested", rightsHeld) == .stalled,
+              recording.handoff(paired: true, submitted: true) == .sent
+            else { throw ReviewError("A production check was confused with a reviewer decision.") }
             var retry = RecordingEstimate(token: priority, state: "held", credits: 10, reserved: 10,
               limit: 0, numbers: [1], preserved: [], recovery: .init(token:check,kind:"rate",missing:[1],cost:10))
             var capped = quote

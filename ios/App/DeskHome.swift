@@ -27,7 +27,7 @@ struct DeskHome: View {
   @State private var category = "All"
   @State private var activityTime = Date()
   private func phase(_ item: DeskItem) -> DeskActivity.Display {
-    desk.doc?.activity?[item.id]?.display(at: activityTime) ?? .unknown
+    desk.productionPhase(item, at: activityTime)
   }
   private var phases: [DeskActivity.Display] {
     guard desk.doc?.activity?.isEmpty == false else { return [.unknown] }
@@ -37,19 +37,17 @@ struct DeskHome: View {
     if desk.doc?.activity?.isEmpty == false {
       let counts = Dictionary(grouping: waiting, by: phase)
       Section("Production activity") {
-        Text("These counts track production steps. Your decisions appear under Needs your review.")
-          .font(.caption).foregroundStyle(.secondary)
-        HStack(alignment: .top, spacing: 4) {
-          ForEach([DeskActivity.Display.queued, .running, .stalled], id: \.self) { state in
-            let count = counts[state]?.count ?? 0
+        ForEach(phases, id: \.self) { state in
+          if let rows = counts[state] {
             Button { browse("", state.rawValue) } label: {
-              VStack(spacing: 4) {
-                Text(String(count)).font(.title3.bold().monospacedDigit())
-                Text(state.rawValue).font(.caption.bold()).multilineTextAlignment(.center)
-              }.frame(maxWidth: .infinity)
-            }.buttonStyle(.borderless).disabled(count == 0)
-              .foregroundStyle(count == 0 ? Color.secondary : state == .stalled ? .orange : Color.accent)
-              .accessibilityLabel("\(count) \(state.rawValue)")
+              HStack {
+                Label(state.rawValue, systemImage: state.icon)
+                Spacer()
+                Text(String(rows.count)).monospacedDigit()
+                Image(systemName: "chevron.right").font(.caption)
+              }
+            }.foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
+              .accessibilityLabel("\(state.rawValue), \(rows.count)")
           }
         }
         if let reported = desk.doc?.reported {
@@ -57,20 +55,12 @@ struct DeskHome: View {
             Text("Service report · " + Date(timeIntervalSince1970: Double(reported))
               .formatted(date: .abbreviated, time: .shortened))
             if let seen = desk.doc?.workerSeen {
-              Text("Worker last seen · " + Date(timeIntervalSince1970: Double(seen))
+              Text("Last automated job · " + Date(timeIntervalSince1970: Double(seen))
                 .formatted(date: .abbreviated, time: .shortened))
             } else {
-              Text("No worker activity recorded yet")
+              Text("No automated job reported")
             }
           }.font(.caption).foregroundStyle(.secondary)
-        }
-        ForEach([DeskActivity.Display.checking, .stale, .unknown], id: \.self) { state in
-          if let rows = counts[state] {
-            Button { browse("", state.rawValue) } label: {
-              Label("\(state.rawValue) · \(rows.count)", systemImage: state.icon)
-                .font(.subheadline)
-            }
-          }
         }
       }.listRowBackground(Color.panel)
     }
@@ -153,13 +143,12 @@ struct DeskHome: View {
                 let count = Set(members.filter { !$0.episode.isEmpty }.map(\.path)).count
                 let programs = count == 1 ? "1 program" : "\(count) programs"
                 let assigned = pending.filter { $0.show == name }.count
-                let tasks = waiting.filter { $0.show == name && desk.doc?.steps?[$0.id]?.assignment != nil }.count
                 let held = waiting.filter { $0.show == name }
                 let breakdown = phases.compactMap { state -> String? in
                   let n = held.filter { phase($0) == state }.count
                   return n == 0 ? nil : " · \(n) " + (state == .unknown ? "waiting" : state.rawValue.lowercased())
                 }.joined()
-                Text(programs + (assigned > 0 ? " · \(assigned) to review" : "") + (tasks > 0 ? " · \(tasks) tasks" : "") + breakdown)
+                Text(programs + (assigned > 0 ? " · \(assigned) to review" : "") + breakdown)
                   .font(.caption).foregroundStyle(.white.opacity(0.72))
               }
               Spacer()
@@ -208,7 +197,7 @@ struct DeskHome: View {
             }
           }
         }
-        if pending.isEmpty { Text(waiting.isEmpty ? "No new requests" : "No decisions assigned. Check production steps below for blockers.").foregroundStyle(.secondary) }
+        if pending.isEmpty { Text(waiting.isEmpty ? "No new requests" : "No decisions assigned. See production activity.").foregroundStyle(.secondary) }
       }.listRowBackground(Color.panel)
     }
   }
@@ -256,11 +245,15 @@ struct DeskHome: View {
                   Label("Ideas · \(ideas.inbox.count) in Inbox · \(ideaReplies) to answer", systemImage: "lightbulb")
                 }.listRowBackground(Color.panel)
               }
-              let tasks = waiting.filter { doc.steps?[$0.id]?.assignment != nil }
+              let tasks = Dictionary(grouping: waiting, by: phase)
               if !tasks.isEmpty {
-                Section("Production tasks · \(tasks.count)") {
-                  ForEach(tasks) { row($0) }
-                }.listRowBackground(Color.panel)
+                ForEach(phases, id: \.self) { state in
+                  if let rows = tasks[state] {
+                    Section("Production tasks · \(state.rawValue) · \(rows.count)") {
+                      ForEach(rows) { row($0) }
+                    }.listRowBackground(Color.panel)
+                  }
+                }
               }
               decisionRows
               if latest.contains(where: { $0.kind == "classification" }) {
@@ -286,14 +279,6 @@ struct DeskHome: View {
               if !follow.isEmpty {
                 Section("Ready to verify") { ForEach(follow) { entry($0) } }.listRowBackground(
                   Color.panel)
-              }
-              let grouped = Dictionary(grouping: waiting.filter { doc.steps?[$0.id]?.assignment == nil }, by: phase)
-              ForEach(phases, id: \.self) { state in
-                if let rows = grouped[state] {
-                  Section("\(state.rawValue) · \(rows.count)") {
-                    ForEach(rows) { row($0) }
-                  }.listRowBackground(Color.panel)
-                }
               }
               productionSummary
               if indexed {
@@ -640,7 +625,7 @@ struct DeskHome: View {
               let step = desk.doc?.steps?[item.id]
               let title = desk.pendingAudio(item) != nil ? "Submission saved" : prepared ? "Ready to submit" : step?.heading ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
               let requested = step?.assignment.map { $0.state == .available && desk.requestedAssignment(item, $0) } ?? false
-              Label(requested ? "Requested · Waiting for Mac" : title, systemImage: step?.needsHuman == true && step?.ok != false ? "person.badge.clock" : state.icon)
+              Label(state == .access ? "Connect an authorized device" : state == .sent || requested ? "Saved · Sync for status" : title, systemImage: state.icon)
                 .font(.caption.bold())
                 .foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
             }

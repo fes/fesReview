@@ -13,7 +13,7 @@ struct DeskReview: View {
   @State private var confirmListener: AudioDeskOffer?
   @State private var activityTime = Date()
   private var activity: DeskActivity? { desk.doc?.activity?[item.id] }
-  private var productionPhase: DeskActivity.Display { activity?.display(at: activityTime) ?? .unknown }
+  private var productionPhase: DeskActivity.Display { desk.productionPhase(item, at: activityTime) }
   @State private var block = ""
   @State private var jump = 0
   @State private var comment = ""
@@ -324,10 +324,11 @@ struct DeskReview: View {
       VStack(alignment: .leading, spacing: 6) {
         let step = desk.doc?.steps?[item.id]
         let prepared = desk.takesReady(item)
-        Label(desk.pendingAudio(item) != nil ? "Submission saved" : prepared ? "Ready to submit" : step?.heading ?? productionPhase.rawValue,
-              systemImage: step?.needsHuman == true && step?.ok != false ? "person.badge.clock" : productionPhase.icon)
+        Label(productionPhase == .access ? "Access needed" : productionPhase == .sent ? "Saved · Sync for status" :
+                prepared ? "Ready to submit" : step?.heading ?? productionPhase.rawValue,
+              systemImage: productionPhase.icon)
           .font(.headline)
-        if desk.pendingAudio(item) == nil && step?.assignment?.generation?.rights?.state != "blocked"
+        if productionPhase != .sent && productionPhase != .access && step?.assignment?.generation?.rights?.state != "blocked"
              && step?.assignment?.mobile?.outcome != "held" {
           Text(prepared ? TakeDraft.nextStep : request.label).font(.body)
         }

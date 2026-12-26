@@ -123,11 +123,19 @@ struct DeskRequest: Codable, Identifiable {
 struct DeskActivity: Codable {
   enum State: String, Codable { case queued, running, stalled, checking }
   enum Display: String, CaseIterable {
-    case queued = "Queued", running = "In progress", stalled = "Stalled"
+    case review = "Ready to review", listener = "Needs a listener", research = "Needs a researcher"
+    case access = "Access needed", sent = "Awaiting update", production = "With production"
+    case queued = "Queued", running = "In progress", stalled = "Blocked"
     case checking = "Checking results", stale = "Update overdue", unknown = "Waiting on production"
 
     var icon: String {
       switch self {
+      case .review: "checklist"
+      case .listener: "headphones"
+      case .research: "book"
+      case .access: "lock"
+      case .sent: "arrow.triangle.2.circlepath"
+      case .production: "desktopcomputer"
       case .queued: "clock"
       case .running: "gearshape.2"
       case .stalled: "exclamationmark.triangle"
@@ -570,6 +578,44 @@ struct DeskStep: Codable {
   let ok: Bool?
 
   var assignment: DeskAssignment? = nil
+
+  // The legacy wire state "stalled" also carries normal handoffs. A published
+  // assignment describes what can happen next. It never grants permission.
+  func handoff(paired: Bool, submitted: Bool = false) -> DeskActivity.Display {
+    if assignment == nil && ok == false { return .stalled }
+    if submitted { return .sent }
+    guard let job = assignment else {
+      switch kind {
+      case .inspect: return .stalled
+      case .research: return .research
+      case .recordings: return .production
+      case .listen: return .listener
+      }
+    }
+    let action: DeskActivity.Display = paired ? .review : .access
+    if job.state == .available { return action }
+    guard let offer = job.mobile else { return kind == .listen ? .listener : .production }
+    if let outcome = offer.outcome {
+      if outcome == "blocked" { return .stalled }
+      if outcome == "held" { return offer.listen ? action : .stalled }
+      return .production
+    }
+    if offer.listen { return paired ? .listener : .access }
+    guard let plan = job.generation else { return action }
+    // An existing take remains independently reviewable during generation.
+    if !offer.required.isEmpty { return action }
+    switch plan.state {
+    case "ready", "setup", "rights": return action
+    case "held": return plan.recovery == nil ? .stalled : action
+    case "queued": return .queued
+    case "running": return .running
+    case "requested":
+      guard let report = plan.rights else { return .production }
+      if !report.openChoices.isEmpty { return action }
+      return report.state == "enrollment" ? .production : .stalled
+    default: return .production
+    }
+  }
 
   // Rechecking cannot stand in for a person. A new blocker receives a fresh step.
   var needsHuman: Bool { kind != .inspect }
@@ -1911,6 +1957,36 @@ extension ProductionDesk {
     }
     return "Saved on this device · awaiting receipt"
   }
+  func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
+    guard let activity = doc?.activity?[item.id] else { return .unknown }
+    let phase = activity.display(at: date)
+    guard phase == .stalled, let step = doc?.steps?[item.id] else { return phase }
+    let job = step.assignment
+    var submitted = pendingAudio(item) != nil
+    if let job, job.state == .available { submitted = requestedAssignment(item, job) }
+    if let key = step.key, step.canRequestCheck, step.ok != false, requestedCheck(item, key: key) {
+      submitted = true
+    }
+    if let offer = job?.mobile, offer.listen, offer.outcome == "held" {
+      submitted = listenStatus(item, offer: offer) != nil
+    }
+    if let plan = job?.generation, job?.mobile?.required.isEmpty == true {
+      if plan.mayApprove || plan.state == "rights" { submitted = submitted || sentEstimate(item, plan) }
+      if let report = plan.rights, !report.openChoices.isEmpty {
+        let pending = pendingRights(item, report.token)
+        submitted = submitted || report.openChoices.allSatisfy { source in
+          pending.contains { report.overlaps($0, source.id) }
+        }
+      }
+    }
+    let lane = step.handoff(paired: paired, submitted: submitted)
+    if lane == .running || lane == .queued {
+      return DeskActivity(state: lane == .running ? .running : .queued, since: activity.since,
+                          checked: activity.checked).display(at: date)
+    }
+    return lane
+  }
+
   func pendingAudio(_ row: DeskItem) -> String? {
     guard let offer = doc?.steps?[row.id]?.assignment?.mobile, offer.outcome == nil else { return nil }
     return audioStatus(row, token: offer.token)

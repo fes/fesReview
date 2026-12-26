@@ -1,5 +1,5 @@
 {
-  "docs/production/journeys.tsv": "9a746abd3a63562d213e15af6864b7a8821b3fdded929a55a0ebc27a20adacca",
+  "docs/production/journeys.tsv": "8213d1d1198a840be229166fbd2bb4cfc4ccf64aa85ba04c6ad0a99d5166b25c",
   "ios/App/BackgroundTransfer.swift": "9428a328682da927b9b30761043e3aace57aebb035eb87f0a889d30bee95b724",
   "ios/App/Casting.swift": "e06b471f1e192aad9bdec519e0ecab50a6bf599f269cd895b17a9890139e7783",
   "ios/App/CastingView.swift": "7e9b0062d32594a6c56ec1dca24e95c3e9c80369cb89785ec3f20f4b5e976ea6",
@@ -38,12 +38,13 @@
   "native/ReviewMedia.swift": "9fe1ed40cbf4e0f5a8ee144dfb93141b2d8bb1b90dd2417beb5622d960cb1dfe",
   "native/main.swift": "3f4421420f493cfd4e3da6bc7c54898e28d92e470e5183a73f1474db6e6eecc4",
   "src/backend.rs": "1931fba48d25a33535d8e7531ec37a36c35933776a7260bf287124e3e55c4e4e",
+  "src/controller.rs": "27682a7edb1548b7982dc9248e91d002127d33ce395fad39a10e03e7205f2f4f",
   "src/documents.rs": "c16e6ad337cc6d19142a558c15100c15ef75e019b218627e3f16893a5d9f28f8",
   "src/lib.rs": "1f49df8455f8faa6f93428096b1605fd6bf96c34776149a866e29f9491fc48e8",
-  "src/main.rs": "e2ed804c9978270c407391396e4d559a5b83d939968f1d06161cd3e0dc8c34f3",
+  "src/main.rs": "0367a05592be60d854859e05d3cb2933317947e94263484d42749ae0732f6013",
   "src/model.rs": "c8618fa476c8cc24a1ebf10c97e3756409567089060ea367b44a02bb56ff6ba2",
   "src/package.rs": "c1227c9681bef73329b2cd84d510c53e9147810dbe1cfc260797df0d9c62fd79",
-  "src/ui.rs": "bb2f643a4727ababd10de6f96e2604ce30eab8cc945369e921f0b9a85b6b869e",
+  "src/ui.rs": "af67aa3addc92b773d6b873fd6e9e7c0272052fc14321d46cfd86ef7bbb67adf",
   "studio/drive.py": "2f72ccc6845297a74ffa23dfca6caf2977de94133a5e3838534d6f6441003926",
   "studio/folder_sync.py": "c18762225d0ef2485ce60925209d9bca3755f87423f8f50f4f980a62529b1ad8",
   "studio/review.py": "3a976a66cefe55c0fccd1f8227d5f66205bdaa8ff79cc243fc573915eb796212"

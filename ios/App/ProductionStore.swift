@@ -2553,3 +2553,70 @@ extension ProductionDesk {
     }
   }
 }
+
+// Editorial clips are independent of the completed first listen and any final release.
+extension DeskItem {
+  var soundNotes: Bool {
+    kind == "audio" && blocks.first?.id == "soundNotesV1" && refs.count == 1 &&
+      decisionMode == nil && (questions ?? []).isEmpty && (1...12).contains(media.count) &&
+      blocks.count == media.count && Set(media.map(\.file)).count == media.count &&
+      media.allSatisfy { DeskStore.blob($0.file) && $0.file.hasSuffix(".wav") }
+  }
+}
+
+extension DeskManifest {
+  func soundReview(for parent: DeskItem) -> DeskItem? {
+    let states = requests
+    guard parent.kind == "direction", items.contains(parent), states[parent.id]?.state == .waiting,
+      steps?[parent.id]?.kind == .inspect else { return nil }
+    let linked = items.filter {
+      $0.soundNotes && $0.refs == [parent.id] && $0.revision == parent.revision &&
+        $0.show == parent.show && $0.season == parent.season && $0.episode == parent.episode &&
+        states[$0.id]?.state == .action
+    }
+    return linked.count == 1 ? linked.first : nil
+  }
+}
+
+struct SoundChoices: Codable, Equatable {
+  enum Choice: String, Codable { case keep, change }
+  var picks: [String:Choice] = [:]
+  var note = ""
+
+  func ready(_ item: DeskItem) -> Bool {
+    item.soundNotes && Set(picks.keys) == Set(item.media.map(\.file)) && note.utf8.count <= 8000
+  }
+  func save(_ url: URL) throws {
+    try JSONEncoder().encode(self).write(to: url, options: [.atomic, .completeFileProtection])
+  }
+  static func load(_ url: URL) throws -> Self {
+    guard FileManager.default.fileExists(atPath: url.path) else { return Self() }
+    return try JSONDecoder().decode(Self.self, from: DeskStore.bytes(url))
+  }
+}
+
+extension ProductionDesk {
+  func soundEvent(_ form: DeskItem) -> DeskEvent? {
+    notes.first { $0.library == doc?.id && $0.item == form.id && $0.revision == form.revision &&
+      $0.action == "note" && $0.anchor["soundNotesV1"] == form.id }
+  }
+  func soundDraft(_ form: DeskItem) -> URL {
+    file("sound-" + DeskStore.hash(Data((form.id + "/" + (autoLink?.identifier ?? "")).utf8)) + ".json")
+  }
+  func currentSoundReview(_ form: DeskItem) -> Bool {
+    guard let doc, let parent = doc.items.first(where: { $0.id == form.refs.first }) else { return false }
+    return doc.soundReview(for: parent) == form
+  }
+  func submitSound(_ form: DeskItem, _ draft: SoundChoices) throws {
+    guard paired, currentSoundReview(form), !restricted(form, "audio"), soundEvent(form) == nil,
+      draft.ready(form), try SoundChoices.load(soundDraft(form)) == draft
+    else { throw ReviewError("Check your answers and sync for the current sound review.") }
+    let summary = form.media.map { ($0.label + " · ") + (draft.picks[$0.file] == .keep ? "Keep as is" : "Request changes") }
+    let text = (summary + [draft.note]).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    let packet = try JSONEncoder().encode(draft)
+    try add(form, action: "note", text: text,
+      anchor: ["soundNotesV1": form.id, "response": String(decoding: packet, as: UTF8.self)])
+    // The immutable event takes precedence over any draft left by an interrupted cleanup.
+    try? FileManager.default.removeItem(at: soundDraft(form))
+  }
+}

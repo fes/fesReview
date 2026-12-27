@@ -218,6 +218,45 @@
       }
     }
 
+    private func checkSoundNotes(_ parent: DeskItem) throws {
+      guard let original = doc else { throw ReviewError("Missing library.") }
+      let before = notes
+      defer { doc = original; notes = before }
+      let media = (1...3).map { DeskItem.Media(file: String(repeating: String($0), count: 64) + ".wav", label: "Sound \($0)") }
+      let row = DeskItem(id: "sound-form", subject: "sound-form", title: "Listen to these clips", kind: "audio",
+        show: parent.show, season: parent.season, episode: parent.episode, details: "", revision: parent.revision,
+        refs: [parent.id], blocks: ["soundNotesV1","bell","room"].map { .init(id: $0, text: "Is it clear?") },
+        questions: nil, decisionMode: nil, media: media, reviewAccess: nil)
+      func edition(_ state: DeskRequest.State) -> DeskManifest {
+        var manifest = DeskManifest(work: [.init(item: parent.id, label: "Waiting", state: .waiting),
+          .init(item: row.id, label: "Review", state: state)], acknowledgments: nil,
+          version: 1, id: original.id, title: original.title, items: [parent, row])
+        manifest.processingDevices = original.processingDevices
+        manifest.steps = [parent.id: DeskStep(kind: .inspect, key: String(repeating: "a", count: 64), claims: nil, checked: 10, ok: true)]
+        return manifest
+      }
+      doc = edition(.action)
+      let url = soundDraft(row)
+      defer { try? FileManager.default.removeItem(at: url) }
+      var draft = SoundChoices()
+      draft.picks[media[0].file] = .keep
+      try draft.save(url)
+      guard currentSoundReview(row), try SoundChoices.load(url) == draft, !draft.ready(row),
+        (try? submitSound(row, draft)) == nil else { throw ReviewError("Invalid partial sound review.") }
+      draft.picks[media[1].file] = .change
+      draft.picks[media[2].file] = .keep
+      try draft.save(url)
+      doc = edition(.history)
+      guard (try? submitSound(row, draft)) == nil else { throw ReviewError("Stale review accepted.") }
+      doc = edition(.action)
+      try submitSound(row, draft)
+      guard let event = soundEvent(row), let raw = event.anchor["response"],
+        try JSONDecoder().decode(SoundChoices.self, from: Data(raw.utf8)) == draft,
+        (try? submitSound(row, draft)) == nil, !FileManager.default.fileExists(atPath: url.path)
+      else { throw ReviewError("Sound choices lost or duplicated.") }
+      try FileManager.default.removeItem(at: file("event-" + event.id + ".json"))
+    }
+
     private func checkListenSave(_ item: DeskItem, _ offer: AudioDeskOffer, _ changed: AudioDeskOffer) throws {
       let before = notes
       guard (try? saveListeningNote(item, offer: offer, text: " ", firstTime: false)) == nil,
@@ -1219,6 +1258,7 @@
               (try? ReviewAudioFiles.check(media, sha: priority)) == nil,
               (try? returnAudio(row, offer: listening, fields: [:])) == nil
             else { throw ReviewError("Incorrect audio scope.") }
+            try checkSoundNotes(reference)
             try checkListenSave(reference, listening, extra)
             guard audioSubmitted(reference, token: check),
               (try? returnAudio(reference, offer: listening, fields: [:])) == nil else {

@@ -432,7 +432,24 @@ struct DeskReview: View {
         }
       }.padding().background(Color.panel, in: RoundedRectangle(cornerRadius:12))
     }
-    if let request = desk.doc?.requests[item.id], request.state == .waiting && checks.isEmpty {
+    if let form = desk.doc?.soundReview(for: item) {
+      VStack(alignment: .leading, spacing: 10) {
+        Label("First listen complete", systemImage: "checkmark.circle").font(.headline)
+        if let saved = desk.soundEvent(form) {
+          Text(desk.transferStatus(saved))
+        } else if !desk.paired || desk.restricted(item, "audio") {
+          pairingHelp
+        } else {
+          Text("Review the short clips and choose which sounds to keep or change.")
+          Button("Review sound notes", systemImage: "waveform") {
+            Task { await desk.open(form) }
+          }.buttonStyle(.borderedProminent).disabled(desk.busy)
+          if desk.busy { ProgressView("Loading…") }
+        }
+        DisclosureGroup("Production details") { productionTools(desk.doc?.steps?[item.id]) }
+      }.padding().frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
+    } else if let request = desk.doc?.requests[item.id], request.state == .waiting && checks.isEmpty {
       VStack(alignment: .leading, spacing: 6) {
         let step = desk.doc?.steps?[item.id]
         let prepared = !desk.restricted(item, "audio") && desk.takesReady(item)
@@ -3632,5 +3649,107 @@ private struct ListenerConfirmation: View {
         Button("Discard unsaved changes…", role: .destructive) { discardDetails = true }
       }
       Button("Save story review") { send() }.disabled(!confirmed || saveFailed)
+  }
+}
+
+struct SoundNotesReview: View {
+  @ObservedObject var desk: ProductionDesk
+  let item: DeskItem
+  @StateObject private var player = DeskAudition()
+  @State private var draft = SoundChoices()
+  @State private var loaded: URL?
+  @State private var message: String?
+  @State private var saveFailed = false
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 18) {
+        Text(item.title).font(.title2.bold())
+        if let saved = desk.soundEvent(item) {
+          Label("Sound choices saved", systemImage: "checkmark.circle.fill").font(.headline)
+          Text(desk.currentSoundReview(item) ? desk.transferStatus(saved) :
+            desk.doc?.requests[item.id]?.label ?? "Check My Work for the latest status.")
+          Text(saved.text)
+          Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
+        } else if !desk.currentSoundReview(item) {
+          Text(desk.doc?.requests[item.id]?.label ?? "This review has closed. Sync for the current episode.")
+        } else if !desk.paired || desk.restricted(item, "audio") {
+          Text("Connect a paired device with audio review access to submit choices.")
+        } else if loaded == desk.soundDraft(item) {
+          Text("Play each clip and choose what to do. This won’t change the first listen or order recordings.")
+          ProgressView(value: Double(draft.picks.count), total: Double(item.media.count)) {
+            Text("\(draft.picks.count) of \(item.media.count) chosen").font(.subheadline)
+          }
+          ForEach(item.media.indices, id: \.self) { i in clip(i) }
+          TextField("Additional feedback (optional)", text: $draft.note, axis: .vertical)
+            .textFieldStyle(.roundedBorder).lineLimit(2...6)
+          if draft.note.utf8.count > 8000 { Text("Please shorten the feedback.").foregroundStyle(.orange) }
+          if saveFailed { Button("Retry saving draft") { persist() } }
+          Button("Submit sound review") {
+            player.stop()
+            persist()
+            do { if !saveFailed { try desk.submitSound(item, draft) } }
+            catch { message = error.localizedDescription }
+          }.buttonStyle(.borderedProminent).disabled(saveFailed || !draft.ready(item))
+          if !saveFailed && !draft.picks.isEmpty { Text("Draft saved on this device.").font(.footnote) }
+        }
+        if let message { Text(message).foregroundStyle(.orange) }
+      }.frame(maxWidth: 720, alignment: .leading).padding()
+    }
+    .navigationTitle("Sound notes").navigationBarTitleDisplayMode(.inline)
+    .task(id: desk.soundDraft(item)) {
+      player.stop()
+      player.completed = []
+      loaded = nil
+      guard desk.currentSoundReview(item), desk.soundEvent(item) == nil, desk.paired, !desk.restricted(item, "audio") else { return }
+      do {
+        let url = desk.soundDraft(item)
+        draft = try SoundChoices.load(url)
+        loaded = url
+      } catch { message = "Unlock this device and reopen the review. Your draft was kept." }
+    }
+    .onChange(of: draft) { _, _ in persist() }
+    .onChange(of: desk.currentSoundReview(item)) { _, active in if !active { player.stop() } }
+    .onDisappear { player.stop() }
+  }
+  private func persist() {
+    guard let loaded, loaded == desk.soundDraft(item), desk.soundEvent(item) == nil,
+      desk.currentSoundReview(item) else { return }
+    do { try draft.save(loaded); saveFailed = false; message = nil }
+    catch { saveFailed = true; message = "Couldn’t save. Keep this screen open and retry." }
+  }
+  private func clip(_ i: Int) -> some View {
+    let media = item.media[i], key = media.file
+    let playing = player.active == key && player.playing
+    let heard = player.completed.contains(key) || draft.picks[key] != nil
+    return VStack(alignment: .leading, spacing: 10) {
+      Text(media.label).font(.headline)
+      Text(item.blocks[i].text)
+      Button(playing ? "Pause" : player.active == key ? "Resume" : heard ? "Replay" : "Play clip",
+             systemImage: playing ? "pause.fill" : "play.fill") {
+        do {
+          let file = desk.file(key)
+          try ReviewAudioFiles.check(file, sha: String(key.prefix(64)))
+          player.issue = nil
+          player.toggle(key, url: file)
+        } catch { player.stop(); player.issue = "This clip couldn’t be verified. Sync and reopen the review." }
+      }.buttonStyle(.bordered).accessibilityHint(media.label)
+      if player.active == key { ProgressView(value: player.position, total: max(player.duration, 0.01)) }
+      if let issue = player.issue { Text(issue).font(.caption).foregroundStyle(.orange) }
+      ViewThatFits(in: .horizontal) {
+        HStack { options(key) }.fixedSize(horizontal: true, vertical: false)
+        VStack(alignment: .leading) { options(key) }
+      }.disabled(!heard)
+    }.padding().frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.panel, in: RoundedRectangle(cornerRadius: 14))
+  }
+  @ViewBuilder private func options(_ key: String) -> some View {
+    ForEach([SoundChoices.Choice.keep, .change], id: \.rawValue) { pick in
+      let selected = draft.picks[key] == pick
+      Button(pick == .keep ? "Keep as is" : "Request changes",
+             systemImage: selected ? "checkmark.circle.fill" : "circle") { draft.picks[key] = pick }
+        .buttonStyle(.bordered).accessibilityAddTraits(selected ? .isSelected : [])
+    }
   }
 }

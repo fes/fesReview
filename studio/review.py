@@ -326,7 +326,17 @@ def validate(doc):
             ):
                 need(len(extensions) == 1, "Create one review per package or model")
             if row["kind"] == "audio":
-                need(len(extensions) <= 2, "Use a casting round for larger voice sets")
+                if blocks and blocks[0]["id"] == "soundNotesV1":
+                    parent = next((i for i in doc["items"] if row["refs"] == [i["id"]]), None)
+                    need(parent and parent["kind"] == "direction"
+                         and all(parent[k] == row[k] for k in ("show", "season", "episode", "revision"))
+                         and not questions and "decisionMode" not in row
+                         and 1 <= len(extensions) == len(blocks) <= 12
+                         and set(extensions) == {".wav"}
+                         and len({m["file"] for m in row["media"]}) == len(blocks),
+                         "Check sound note clips and edition")
+                else:
+                    need(len(extensions) <= 2, "Use a casting round for larger voice sets")
         if row["kind"] == "classification":
             need(
                 "reviewAccess" in row

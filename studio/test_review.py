@@ -141,6 +141,20 @@ class ReviewTest(unittest.TestCase):
             attachments=[],
         )
 
+    def test_editor_clips_are_bound_to_one_direction_edition(self):
+        parent = next(i for i in self.doc["items"] if i["kind"] == "direction")
+        form = dict(parent, id="clips", subject="clips", kind="audio", refs=[parent["id"]],
+                    questions=[], blocks=[dict(id=k, text="Check this cue") for k in ("soundNotesV1","b","c")],
+                    media=[dict(file=c*64+".wav", label="Bell") for c in "abc"])
+        form.pop("decisionMode", None)
+        self.doc["items"].append(form)
+        r.validate(self.doc)
+        for field, value in (("revision", parent["revision"]+1), ("refs", []), ("blocks", []),
+                             ("media", form["media"][:1]*3), ("media", form["media"][:2])):
+            self.doc["items"][-1] = dict(form, **{field:value})
+            with self.assertRaises(ValueError):
+                r.validate(self.doc)
+
     def test_application_requires_exact_transport_receipt(self):
         result = dict(state="applied", sha256="a"*64)
         doc = dict(self.doc, applications={"evt": result})

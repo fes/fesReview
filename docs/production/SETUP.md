@@ -339,3 +339,9 @@ Finishing a download does not count as listening. Return to the player to start.
 ## Short episode review protocol
 
 Set `episodeReview` to `episode-v1` on a ready listening assignment with an active mobile copy when its receiver supports this response. Older clients can still send the detailed review. The existing signed `audioV1` response contains one `$episodeV1` string encoding the mix digest and review. Check the exact offer, digest, unique reviewer, full first playback and independent attestation. Validate all five choices and optional notes. The receiver determines the result. Concerns go to the editor. A receipt alone only establishes delivery.
+
+### Editor sound notes
+
+For an episode awaiting editorial follow-up, open **Review sound notes**. Play each excerpt, then choose **Keep as is** or **Request changes**. Add feedback if helpful and tap **Submit sound review** once. The app saves a draft on this device. Sync for delivery status. These choices guide the editor and leave the original listening verdict, spending and release decisions unchanged.
+
+Publish one immutable audio item as action work. Its only reference is the matching waiting direction item with an inspect step. Supply 1–12 distinct WAV clips and one ordered block per clip. The first block ID is `soundNotesV1`. Use the label for the time and subject and the block for the question. Change the item ID when the mix, clip, prompt or assignment changes. The paired audio reviewer returns a note anchored to this item ID under `soundNotesV1`. Its JSON response contains picks keyed by exact media filename (keep or change) and a note. Verify the signed event, permission, receipt and current edition before recording any choices. Retire the action on completion or replacement. Keep earlier returns for reconciliation.

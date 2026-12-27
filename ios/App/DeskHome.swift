@@ -457,7 +457,11 @@ struct DeskHome: View {
         .navigationDestination(isPresented: $connection) { connectionSettings }
         .navigationDestination(for: String.self) { id in
           if let item = items.first(where: { $0.id == id }) {
-            DeskReview(desk: desk, item: item, connectionView: { AnyView(connectionSettings) }).id(item.id)
+            if item.soundNotes {
+              SoundNotesReview(desk: desk, item: item).id(item.id)
+            } else {
+              DeskReview(desk: desk, item: item, connectionView: { AnyView(connectionSettings) }).id(item.id)
+            }
           }
         }
     }

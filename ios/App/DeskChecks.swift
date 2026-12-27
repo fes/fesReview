@@ -264,6 +264,11 @@
         (try? restored.payload(item, changed)) == nil,
         try ListenDraft.load(root, ListenDraft.key(item, changed)).answers.isEmpty
       else { throw ReviewError("First listen changed identity or cut.") }
+      draft.complete = false
+      try draft.persist(root)
+      guard (try? draft.payload(item, offer)) == nil,
+        try draft.payload(item, offer, forConfirmation: true) == fields
+      else { throw ReviewError("Seeking changed the explicit review path.") }
       let details = ["reviewer":"Listener", "confirmed":"complete-first-listen", "frame":"0",
                      "evidence":"A bell", "setup":"0", "action":"edit", "correction":"Pause"]
       guard (try? confirmListen(item, offer: offer, original: "fresh", answers: fields, fields: [:])) == nil,
@@ -277,6 +282,7 @@
       else { throw ReviewError("Combined story response lost listener evidence.") }
       try FileManager.default.removeItem(at: file("event-" + combined.id + ".json"))
       notes = before
+      try restored.persist(root)
       try returnAudio(item, offer: offer, fields: fields)
       guard audioStatus(item, token: offer.token)?.contains("awaiting receipt") == true
       else { throw ReviewError("First listen was not queued.") }

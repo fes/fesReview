@@ -2729,9 +2729,13 @@ private struct DeskAudioRoom: View {
     .onChange(of: assignmentCurrent) { _, valid in
       if !valid {
         firstTime = false
-        privateStage.close()
+        pauseFirstListen()
         opening.cancel()
         player.stop()
+        if ready && offer.listen && draftProblem == nil && (listenerWriteFailed || !saveListen()) {
+          player.issue = "The assignment changed. Keep this screen open until your draft is saved."
+          return
+        }
         if unsavedChoices && !saveChoices() { return }
         dismiss()
       }
@@ -2742,7 +2746,7 @@ private struct DeskAudioRoom: View {
   private var assignmentCurrent: Bool {
     guard desk.doc?.id == directory.lastPathComponent,
       let live = desk.doc?.steps?[item.id]?.assignment?.mobile else { return false }
-    return live.token == offer.token && live.sha256 == offer.sha256
+    return live.token == offer.token && live.sha256 == offer.sha256 && live.outcome == offer.outcome
   }
 
   @ViewBuilder private var openingControls: some View {
@@ -2850,7 +2854,7 @@ private struct DeskAudioRoom: View {
   private func saveNote() {
     do {
       let rows = (listen.moments ?? []).map { row in
-        clock(Double(row.frame) / Double(offer.fps)) + " · " + row.text
+        timecode(Double(row.frame) / Double(offer.fps)) + " · " + row.text
       }
       let text = ([listen.note ?? ""] + rows).filter { nonempty($0) }.joined(separator: "\n")
       try desk.saveListeningNote(item, offer: offer, text: text, firstTime: firstTime)
@@ -2871,7 +2875,7 @@ private struct DeskAudioRoom: View {
       Text("Couldn’t save this draft. Keep this screen open and try again.").foregroundStyle(.orange)
       Button("Retry save") { saveListen() }
     }
-    if !resumed && !drafts.isEmpty && !listen.hasWriting && !questions {
+    if !resumed && !drafts.isEmpty && !listen.hasWriting && !questions && savedNote == nil {
       Section {
         Menu("Resume my saved notes") {
           ForEach(drafts) { draft in
@@ -2926,7 +2930,9 @@ private struct DeskAudioRoom: View {
         if nonempty(listen.note) { Text("Save your notes before starting the story review.").font(.footnote) }
         if offer.outcome == nil {
           DisclosureGroup("Production tools") {
+            Text("For the editor. Return the device before opening production feedback.").font(.footnote)
             Button("Flag this moment", systemImage: "flag") { markPerformance(0) }
+            DisclosureGroup("Production feedback") { performanceHistory }
           }
         }
       }
@@ -3017,11 +3023,11 @@ private struct DeskAudioRoom: View {
   }
   @discardableResult private func saveListen() -> Bool {
     guard offer.listen, draftProblem == nil else { return false }
-    if !resumed && !listen.hasWriting && (!drafts.isEmpty || listen.position == 0) { return true }
+    if !resumed && !listen.hasWriting && listen.position == 0 &&
+        !FileManager.default.fileExists(atPath: ListenDraft.file(directory, listen.binding, slot: listen.slot).path) { return true }
     guard UIApplication.shared.isProtectedDataAvailable else { saveFailed = true; return false }
     do {
       try listen.persist(directory)
-      resumed = true
       saveFailed = false
       return true
     } catch { saveFailed = true; return false }

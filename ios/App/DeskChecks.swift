@@ -1,5 +1,6 @@
 #if REVIEW_SMOKE && targetEnvironment(simulator)
   import AVFoundation
+  import Combine
   import ZIPFoundation
   import SwiftUI
 
@@ -124,12 +125,28 @@
         userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
       try await Task.sleep(for: .milliseconds(150))
       guard !take.playing, take.completed.isEmpty else { throw ReviewError("Interrupted take counted.") }
+      if let paused = take.player {
+        take.audioPlayerDidFinishPlaying(paused, successfully: true)
+        try await Task.sleep(for: .milliseconds(50))
+        guard take.completed.isEmpty, !take.playing else { throw ReviewError("Paused queue advanced.") }
+      }
       take.stop()
       take.transport.request(true)
       guard !take.playing else { throw ReviewError("A closed take resumed.") }
       take.toggle("missing", url: url.appendingPathExtension("absent"))
       guard !take.playing, !take.transport.ownsSession, take.issue != nil else {
         throw ReviewError("A failed recording retained the shared session.")
+      }
+      let next = take.finished.sink { key in
+        if key == "one" { take.toggle("two", url: url, start: 7.5, resuming: true) }
+      }
+      take.toggle("one", url: url, start: 7.5, resuming: true)
+      for _ in 0..<60 where !take.completed.contains("two") {
+        try await Task.sleep(for: .milliseconds(100))
+      }
+      next.cancel()
+      guard take.completed == ["one", "two"], !take.transport.ownsSession else {
+        throw ReviewError("The next recording did not finish and release playback.")
       }
     }
 

@@ -252,7 +252,7 @@ final class DeskStage: ObservableObject {
       if loop {
         seek(0)
         play()
-      }
+      } else { transport.end() }
     } else if paired && ProcessInfo.processInfo.systemUptime - scheduled > 0.8
       && abs(b.currentTime().seconds - time) > 0.12
     {
@@ -406,11 +406,13 @@ struct DeskStageView: View {
       if let start, start > 0 { stage.seek(max(0, min(start, stage.duration) - 1)) }
     }.onReceive(timer) { _ in stage.tick() }
       .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { event in
-        guard firstPass != nil, let current = stage.a.currentItem,
+        guard let current = stage.a.currentItem,
               event.object as? AVPlayerItem === current, current.status == .readyToPlay,
               stage.duration > 0, stage.a.currentTime().seconds >= stage.duration - 0.05 else { return }
-        stage.close()
-        onEnd?()
+        if firstPass != nil {
+          stage.close()
+          onEnd?()
+        } else if stage.audioOnly && !stage.loop { stage.close() }
       }
       .onDisappear { stage.close() }
   }

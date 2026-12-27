@@ -2397,7 +2397,8 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
             self.issue = "Sound was muted. A complete listen with sound is required."
             return
           }
-          if !audio.isPlaying { self.pause(); return }
+          // The completion delegate owns natural end and queue advancement.
+          if !audio.isPlaying { return }
           self.position = audio.currentTime
         }
       }
@@ -2410,9 +2411,17 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
     playing = false
     transport.pause(at: position)
   }
+  nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+    Task { @MainActor [weak self] in
+      guard let self, self.player === player else { return }
+      self.stop()
+      self.issue = "Couldn’t finish this recording. Reopen the verified copy."
+    }
+  }
   nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
     Task { @MainActor [weak self] in
       guard let self, self.player === player, let key = self.active else { return }
+      guard self.playing, self.transport.ownsSession else { return }
       if flag && self.uninterrupted && AVAudioSession.sharedInstance().outputVolume > 0 {
         self.completed.insert(key)
         self.stop()

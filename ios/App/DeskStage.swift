@@ -114,7 +114,6 @@ final class DeskStage: ObservableObject {
   }
   let transport = ReviewTransport()
   private(set) var audioOnly = false
-  var continuousListen = false
   var projection = false
   var files = [URL]()
   var paired: Bool { files.count > 1 }
@@ -238,6 +237,11 @@ final class DeskStage: ObservableObject {
       p.seek(to: clockTime(time), toleranceBefore: .zero, toleranceAfter: .zero)
     }
   }
+  func moveEpisode(to position: Double, resume: Bool) {
+    guard audioOnly, duration > 0, position.isFinite else { return }
+    seek(position)
+    if resume && time < duration - 0.01 { play() }
+  }
   func tick() {
     guard playing, ProcessInfo.processInfo.systemUptime - scheduled > 0.16 else { return }
     let t = a.currentTime().seconds
@@ -247,7 +251,7 @@ final class DeskStage: ObservableObject {
       pause()
       issue = "Playback interrupted. Reopen the item."
     }
-    if time >= duration - 0.008 && !continuousListen {
+    if time >= duration - 0.008 {
       pause()
       if loop {
         seek(0)
@@ -292,13 +296,14 @@ struct DeskStageView: View {
   @ObservedObject var stage: DeskStage
   let item: DeskItem
   let files: [URL]
-  var firstPass: Double? = nil
-  var onEnd: (() -> Void)? = nil
+  var episode = false
+  @State private var scrub: Double?
+  @State private var resumeAfterDrag = false
   @State private var controls = false
   private let timer = Timer.publish(every: 0.033, on: .main, in: .common).autoconnect()
   var body: some View {
     VStack(spacing: 12) {
-      if firstPass != nil || item.kind == "audio" {
+      if episode || item.kind == "audio" {
         Canvas { ctx, size in
           for (n, peak) in stage.samples.enumerated() {
             let h = max(2, peak * size.height)
@@ -307,7 +312,7 @@ struct DeskStageView: View {
               Path(CGRect(x: x, y: (size.height - h) / 2, width: size.width / 140, height: h)),
               with: .color(.accent))
           }
-        }.frame(height: 128).background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
+        }.frame(height: episode ? 76 : 128).background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
       } else {
         GeometryReader { g in
           ZStack {
@@ -336,16 +341,38 @@ struct DeskStageView: View {
           if stage.projection { Text("Combined").tag(2) }
         }.pickerStyle(.segmented).onChange(of: stage.mode) { _, _ in stage.route() }
       }
-      if firstPass != nil {
-        ProgressView(value: stage.time, total: max(stage.time, stage.duration, 0.01))
+      if episode {
+        let position = scrub ?? stage.time
+        Slider(value: Binding(get: { min(stage.duration, position) }, set: { scrub = $0 }),
+               in: 0...max(stage.duration, 0.01), onEditingChanged: { dragging in
+          if dragging {
+            resumeAfterDrag = stage.playing
+            stage.pause()
+          } else {
+            stage.moveEpisode(to: scrub ?? stage.time, resume: resumeAfterDrag)
+            scrub = nil
+          }
+        }).accessibilityLabel("Playback position")
+          .accessibilityValue(clock(position))
+          .accessibilityAdjustableAction { direction in
+            stage.moveEpisode(to: stage.time + (direction == .increment ? 10 : -10), resume: stage.playing)
+          }
         HStack {
-          Text(timecode(stage.time)).monospacedDigit()
+          Text(clock(position))
           Spacer()
-          Button(stage.playing ? "Pause" : stage.time == 0 ? "Play" : "Resume",
-                 systemImage: stage.playing ? "pause.fill" : "play.fill") {
-            stage.playing ? stage.pause() : stage.play()
-          }.buttonStyle(.borderedProminent).disabled(stage.duration <= 0)
-        }
+          Text(clock(stage.duration))
+        }.font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+        HStack(spacing: 28) {
+          Button { stage.moveEpisode(to: stage.time - 15, resume: stage.playing) } label: {
+            Image(systemName: "gobackward.15").frame(width: 44, height: 44)
+          }.accessibilityLabel("Rewind 15 seconds")
+          Button { stage.playing ? stage.pause() : stage.play() } label: {
+            Image(systemName: stage.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 50))
+          }.accessibilityLabel(stage.playing ? "Pause" : "Play")
+          Button { stage.moveEpisode(to: stage.time + 15, resume: stage.playing) } label: {
+            Image(systemName: "goforward.15").frame(width: 44, height: 44)
+          }.accessibilityLabel("Forward 15 seconds")
+        }.font(.title2).buttonStyle(.borderless).disabled(stage.duration <= 0)
       } else {
       HStack {
         Text(timecode(stage.time)).font(.caption.monospacedDigit())
@@ -400,20 +427,18 @@ struct DeskStageView: View {
       }
       if let issue = stage.issue { Text(issue).foregroundStyle(.orange) }
     }.task {
-      let start = firstPass
-      stage.continuousListen = start != nil
-      await stage.install(files, kind: start == nil ? item.kind : "audio")
-      if let start, start > 0 { stage.seek(max(0, min(start, stage.duration) - 1)) }
-    }.onReceive(timer) { _ in stage.tick() }
+      if !episode { await stage.install(files, kind: item.kind) }
+    }.onReceive(timer) { _ in if !episode { stage.tick() } }
       .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { event in
         guard let current = stage.a.currentItem,
               event.object as? AVPlayerItem === current, current.status == .readyToPlay,
               stage.duration > 0, stage.a.currentTime().seconds >= stage.duration - 0.05 else { return }
-        if firstPass != nil {
-          stage.close()
-          onEnd?()
-        } else if stage.audioOnly && !stage.loop { stage.close() }
+        if stage.audioOnly && !stage.loop { stage.close() }
       }
-      .onDisappear { stage.close() }
+      .onDisappear { if !episode { stage.close() } }
+  }
+
+  private func clock(_ seconds: Double) -> String {
+    String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60)
   }
 }

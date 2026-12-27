@@ -260,6 +260,7 @@ struct ListenDraft: Codable, Equatable {
   }
   // Optional for drafts saved before timed observations were supported.
   var moments: [Moment]?
+  var note: String?
 
   static func key(_ item: DeskItem, _ offer: AudioDeskOffer) -> String {
     let parts = [item.id, String(item.revision), offer.token + (offer.outcome == "held" ? "-fresh" : ""), offer.sha256,
@@ -282,12 +283,12 @@ struct ListenDraft: Codable, Equatable {
   func persist(_ root: URL) throws {
     try JSONEncoder().encode(self).write(to: Self.file(root, binding), options: [.atomic, .completeFileProtection])
   }
-  func payload(_ item: DeskItem, _ offer: AudioDeskOffer) throws -> [String:String] {
+  func payload(_ item: DeskItem, _ offer: AudioDeskOffer, forConfirmation: Bool = false) throws -> [String:String] {
     let required = ["retelling", "heard", "score"] + Array(offer.questions.keys)
-    guard offer.listen, binding == Self.key(item, offer), complete,
+    guard offer.listen, binding == Self.key(item, offer), complete || forConfirmation,
       required.allSatisfy({ answers[$0]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }),
       ["3","2","1","0","?"].contains(answers["score"] ?? "") else {
-      throw ReviewError("Finish playback and answer each question for this edition.")
+      throw ReviewError("Answer each question for this edition.")
     }
     var result = answers.filter { required.contains($0.key) }
     if let fix = answers["correction"], !fix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -632,7 +633,7 @@ struct DeskStep: Codable {
       switch self {
       case .research: "A researcher must check the original sources and record the findings."
       case .recordings: "Production must select current takes before the audio check."
-      case .listen: "An independent listener must play the full mix in the private player."
+      case .listen: "An independent listener can complete the story review in Listen."
       case .inspect: "The operator must inspect the production report and resolve the first unmet prerequisite."
       }
     }
@@ -713,7 +714,7 @@ struct DeskStep: Codable {
           default: break
           }
         }
-        if offer.listen { return "Private first listen" }
+        if offer.listen { return "Episode audio" }
         return offer.required.isEmpty ? "Request recordings" : "Audition and choose takes"
       }
       if assignment.remoteRequested == true { return "Remote review requested" }
@@ -1737,7 +1738,7 @@ final class ProductionDesk: ObservableObject {
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { throw ReviewError("Enter feedback for this item.") }
     if action == "note" {
-      let audio = anchor["releaseListenV1"] != nil || anchor["performanceV1"] != nil || anchor["audioV1"] != nil || anchor["listenerV1"] != nil
+      let audio = anchor["listenNoteV1"] != nil || anchor["releaseListenV1"] != nil || anchor["performanceV1"] != nil || anchor["audioV1"] != nil || anchor["listenerV1"] != nil
         || anchor["assignmentV1"] != nil || anchor["remoteReviewV1"] != nil
       let order = ["recoverV1", "generationV1", "rightsV1", "rightsV2"].contains { anchor[$0] != nil }
       if (order || (anchor["audioV1"] != nil && doc.steps?[row.id]?.kind == .recordings)) && scriptHeld(row) {
@@ -2174,16 +2175,37 @@ extension ProductionDesk {
     return audioStatus(row, token: offer.token)
   }
   func audioSubmitted(_ row: DeskItem, token: String) -> Bool { audioStatus(row, token: token) != nil }
+  // A self-report can accompany an ordinary note without consuming the story
+  // questionnaire. The checkbox is transient and never restored from a draft.
+  func saveListeningNote(_ row: DeskItem, offer: AudioDeskOffer, text: String, firstTime: Bool) throws {
+    let note = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard paired, doc?.requests[row.id]?.state == .waiting, let step = doc?.steps?[row.id],
+      step.kind == .listen, let current = step.assignment?.mobile, current.outcome == nil,
+      current.listen, offer.listen, offer.outcome == nil, !audioSubmitted(row, token: offer.token),
+      ListenDraft.key(row, current) == ListenDraft.key(row, offer), !note.isEmpty || firstTime
+    else { throw ReviewError("Add a note or check the current listening assignment.") }
+    let anchor = ["listenNoteV1": offer.token, "mix": offer.sha256, "firstTime": firstTime ? "yes" : "no"]
+    let label = firstTime ? "Independent first listen reported" : "Listening note"
+    let body = note.isEmpty ? label : label + "\n" + note
+    guard !notes.contains(where: {
+      $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
+      $0.author == Self.author && $0.anchor == anchor && $0.text == body
+    }) else { throw ReviewError("This response is already saved.") }
+    try add(row, action: "note", text: body, anchor: anchor)
+  }
+
   func confirmListen(_ row: DeskItem, offer: AudioDeskOffer, original: String,
                      answers: [String:String], fields: [String:String]) throws {
     guard paired, doc?.requests[row.id]?.state == .waiting, let step = doc?.steps?[row.id],
-      step.kind == .listen, let current = step.assignment?.mobile, current.outcome == "held",
-      offer.listen, offer.outcome == "held", ListenDraft.key(row, current) == ListenDraft.key(row, offer),
+      step.kind == .listen, let current = step.assignment?.mobile, current.outcome == offer.outcome,
+      (current.outcome == "held" || (current.outcome == nil && original == "fresh" && !audioSubmitted(row, token: offer.token))),
+      offer.listen, current.listen, fields["confirmed"] == "complete-first-listen",
+      ListenDraft.key(row, current) == ListenDraft.key(row, offer),
       audioEvent(row, token: offer.token, confirmation: true) == nil
     else { throw ReviewError("This listen changed or was confirmed. Sync to check its status.") }
     if original == "fresh" {
       let draft = try ListenDraft.load(root, ListenDraft.key(row, current))
-      guard try draft.payload(row, current) == answers else {
+      guard try draft.payload(row, current, forConfirmation: true) == answers else {
         throw ReviewError("Save this listener’s answers before confirming.")
       }
     } else {
@@ -2194,6 +2216,13 @@ extension ProductionDesk {
     }
     let data = try JSONEncoder().encode(["answers":answers,"fields":fields])
     guard data.count < 64000 else { throw ReviewError("Shorten your example.") }
+    if current.outcome == nil {
+      let response = try JSONEncoder().encode(["$confirmation": String(decoding: data, as: UTF8.self)])
+      guard response.count < 64000 else { throw ReviewError("Shorten the story review.") }
+      try add(row, action: "note", text: "Independent story review",
+        anchor: ["audioV1":offer.token, "response":String(decoding:response,as:UTF8.self)])
+      return
+    }
     try add(row, action: "note", text: "Independent listener confirmation",
       anchor: ["listenerV1":offer.token, "original":original, "response":String(decoding:data,as:UTF8.self)])
   }

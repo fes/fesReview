@@ -734,7 +734,7 @@ struct DeskHome: View {
               let title = desk.pendingAudio(item) != nil ? "Submission saved" : prepared ? "Ready to submit" : step?.heading ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
               let isListen = state == .listener && step?.assignment?.mobile != nil
               let heading = state == .access ? "Access needed" : state == .sent ? "Saved · Sync for status" : title
-              Label(state == .stale ? state.rawValue : isListen ? "Set up first listen" : heading, systemImage: state.icon)
+              Label(state == .stale ? state.rawValue : isListen ? "Episode audio" : heading, systemImage: state.icon)
                 .font(.caption.bold())
                 .foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
             }

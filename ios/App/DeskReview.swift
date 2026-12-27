@@ -48,8 +48,7 @@ struct DeskReview: View {
   let connectionView: () -> AnyView
   private struct Playback: Identifiable {
     let offer: AudioDeskOffer
-    var editor = false
-    var id: String { (editor ? "editor-" : "review-") + offer.token }
+    var id: String { offer.token }
   }
   @State private var audioRoom: Playback?
   @State private var confirmCopy = false
@@ -189,12 +188,9 @@ struct DeskReview: View {
             if desk.audioEvent(item, token: offer.token) != nil {
               Button("Original listener · Confirm answers") { confirmListener = offer }.buttonStyle(.borderedProminent)
             }
-            if FileManager.default.fileExists(atPath: ListenDraft.file(desk.root, ListenDraft.key(item, offer)).path) {
-              Text("An unfinished listen is saved. Return this device to the listener who started it.")
-              Button("Resume with the same listener") { audioRoom = Playback(offer: offer) }.buttonStyle(.bordered)
-            } else {
-              Text("Otherwise, open the private player here for someone outside production who hasn’t heard the mix. Earlier answers stay hidden.")
-              Button("Start with a new listener") { audioRoom = Playback(offer: offer) }.buttonStyle(.bordered)
+            if !desk.restricted(item, "audio") {
+              Button("Listen", systemImage: "headphones") { audioRoom = Playback(offer: offer) }
+                .buttonStyle(.borderedProminent)
             }
           } else { pairingHelp }
         } else { Text("Processed by production.") }
@@ -216,15 +212,7 @@ struct DeskReview: View {
           GenerationPanel(desk: desk, item: item, plan: plan, audio: offer)
         }
         if !desk.restricted(item, "audio") && (!offer.required.isEmpty || job.generation == nil) {
-          if offer.listen {
-            Button("Review performance", systemImage: "waveform") {
-              audioRoom = Playback(offer: offer, editor: true)
-            }.buttonStyle(.borderedProminent)
-            Text("For the editor. Reserve first listen for someone new to this mix.").font(.caption)
-          }
-          let saved = offer.listen && FileManager.default.fileExists(atPath:
-            ListenDraft.file(desk.root, ListenDraft.key(item, offer)).path)
-          Button(offer.listen ? (saved ? "Resume saved first listen" : "Start first listen") : offer.required.isEmpty ? "Request readings" : desk.takesReady(item) ? "Review saved choices" : "Review takes",
+          Button(offer.listen ? "Listen" : offer.required.isEmpty ? "Request readings" : desk.takesReady(item) ? "Review saved choices" : "Review takes",
                systemImage: offer.listen ? "headphones" : "waveform") { audioRoom = Playback(offer: offer) }
             .buttonStyle(.borderedProminent)
         }
@@ -592,7 +580,7 @@ struct DeskReview: View {
         if marking { marking = false; cleanVoice() }
         mark = nil
       }) { playback in
-        DeskAudioRoom(desk: desk, item: item, offer: playback.offer, directory: desk.root, editor: playback.editor) { point in
+        DeskAudioRoom(desk: desk, item: item, offer: playback.offer, directory: desk.root) { point in
           prepare("note", "", nil)
           draftAnchor = [:]
           change = nil
@@ -2570,7 +2558,10 @@ private struct DeskAudioRoom: View {
   @StateObject private var opening = EpisodeOpening()
   @State private var started = false
   @State private var ready = false
-  @State private var blind = false
+  @State private var questions = false
+  @State private var firstTime = false
+  @State private var savedNote: DeskEvent?
+  private let episodeClock = Timer.publish(every: 0.15, on: .main, in: .common).autoconnect()
   @State private var submitted = false
   @State private var listen: ListenDraft
   @State private var draftProblem: String?
@@ -2592,14 +2583,10 @@ private struct DeskAudioRoom: View {
   @State private var undoGroup = [Int]()
   @State private var reviewGroup: TakeSequence.Group?
 
-  let editor: Bool
   let flag: (PerformanceMark) -> Void
-  @State private var scrub = 0.0
-  @State private var dragging = false
 
   init(desk: ProductionDesk, item: DeskItem, offer: AudioDeskOffer, directory: URL,
-       editor: Bool, flag: @escaping (PerformanceMark) -> Void) {
-    self.editor = editor
+       flag: @escaping (PerformanceMark) -> Void) {
     self.flag = flag
     self.desk = desk
     self.item = item
@@ -2620,8 +2607,6 @@ private struct DeskAudioRoom: View {
       List {
         if !ready {
           openingControls
-        } else if editor && offer.listen {
-          editorMix
         } else if let draftProblem {
           Text(draftProblem)
           Button("Retry saved draft") { verify(nil) }
@@ -2635,24 +2620,18 @@ private struct DeskAudioRoom: View {
             }
             Text("Please return the device to its owner.")
           }
-        } else if !blind {
-          Section {
-            if returning {
-              Label("Draft saved on this device", systemImage: "bookmark")
-              Text("Only the listener who started this draft should reopen it.")
-            } else {
-              Text("Give the device to someone new to this episode. Only the player and questions will appear.")
-            }
-            Button(returning ? "Resume with the same listener" : "Open private player") { blind = true }
-          }
-        } else { firstListen }
+        } else { episodePlayer }
       }
       .onChange(of: listen.page) { _, _ in proxy.scrollTo("listen-question", anchor: .top) }
-      .onChange(of: privateStage.time) { _, position in
-        if offer.listen && !listen.complete && position >= listen.position + 3 {
-          listen.position = position
-          saveListen()
-        }
+      .task(id: ready) {
+        guard ready, offer.listen, draftProblem == nil else { return }
+        await privateStage.install([file(offer.sha256)], kind: "audio")
+        if !returning && listen.position > 0 { privateStage.seek(listen.position) }
+      }
+      .onReceive(episodeClock) { _ in
+        guard offer.listen, ready, privateStage.playing else { return }
+        privateStage.tick()
+        if !returning && abs(privateStage.time - listen.position) >= 3 { checkpointListen() }
       }
       .onChange(of: following) { _, number in
         if let number { proxy.scrollTo(number, anchor: .center) }
@@ -2672,11 +2651,11 @@ private struct DeskAudioRoom: View {
         }
       }
       }
-      .navigationTitle(editor ? "Review performance" : blind ? "First listen" : offer.listen ? "Private listening" : "Recordings")
+      .navigationTitle(offer.listen ? "Listen" : "Recordings")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button(blind && !submitted ? "Save & close" : "Close") {
+          Button("Close") {
             if unsavedChoices && !submitted && !saveChoices() { return }
             if listenerWriteFailed {
               player.issue = "Retry saving listener details or discard the unsaved changes before closing."
@@ -2684,7 +2663,7 @@ private struct DeskAudioRoom: View {
             }
             opening.cancel()
             pauseFirstListen()
-            if blind && !submitted && !saveListen() { player.issue = "Couldn’t save. Keep this screen open and retry."; return }
+            if ready && offer.listen && !returning && draftProblem == nil && !submitted && !saveListen() { player.issue = "Couldn’t save. Keep this screen open and retry."; return }
             player.stop()
             dismiss()
           }
@@ -2745,7 +2724,8 @@ private struct DeskAudioRoom: View {
       checkpointListen()
     }
     .onChange(of: assignmentCurrent) { _, valid in
-      if !valid && !blind {
+      if !valid {
+        privateStage.close()
         opening.cancel()
         player.stop()
         if unsavedChoices && !submitted && !saveChoices() { return }
@@ -2833,10 +2813,10 @@ private struct DeskAudioRoom: View {
       try ReviewAudioFiles.open(current, library: library, root: dir, selected: input, mode: mode)
     } ready: {
       guard active() else { player.issue = "This assignment changed. Close and sync for the latest audio."; return }
-      if current.listen && !editor {
+      if current.listen {
         do {
           listen = try ListenDraft.load(dir, ListenDraft.key(item, current))
-          returning = FileManager.default.fileExists(atPath: ListenDraft.file(dir, listen.binding).path)
+          returning = !listen.answers.isEmpty || !(listen.moments ?? []).isEmpty || nonempty(listen.note)
           draftProblem = nil
         } catch { draftProblem = "Saved answers couldn’t be opened. Unlock the device and reopen this review. Your draft was kept." }
       }
@@ -2853,45 +2833,88 @@ private struct DeskAudioRoom: View {
   }
 
   private func markPerformance(_ cue: Int) {
-    let active = player.active == (cue == 0 ? "mix" : String(cue))
-    let now = active ? (player.player?.currentTime ?? player.position) : 0
+    if cue == 0 { pauseFirstListen() }
+    let now = cue == 0 ? privateStage.time : player.active == String(cue) ? (player.player?.currentTime ?? player.position) : 0
     player.pause()
     player.transport.end()
     let limit = cue == 0 ? (offer.frames * 1000 - 1) / max(1, offer.fps) : 86_400_000
     flag(PerformanceMark(offer: offer.token, cue: cue, ms: min(limit, max(0, Int(now * 1000)))))
   }
 
-  @ViewBuilder private var editorMix: some View {
-    Section("Editor playback") {
-      Text("Your notes go to production. This player does not count as an independent first listen.")
-        .font(.footnote).foregroundStyle(.secondary)
-      let duration = Double(offer.frames) / Double(offer.fps)
-      let position = dragging ? scrub : player.position
-      Slider(value: Binding(get: { min(duration, position) }, set: { scrub = $0 }),
-             in: 0...duration, onEditingChanged: { moving in
-        if moving { player.pause(); scrub = player.position }
-        dragging = moving
-        if !moving {
-          let start = min(scrub, max(0, duration - 0.05))
-          if let audio = player.player {
-            player.pause()
-            audio.currentTime = start
-            player.position = start
-            player.transport.pause(at: start)
-          } else { player.toggle("mix", url: file(offer.sha256), start: start) }
-        }
-      }).accessibilityLabel("Playback position")
-      HStack {
-        Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill") {
-          player.toggle("mix", url: file(offer.sha256))
-        }.buttonStyle(.bordered)
-        Spacer()
-        Text(clock(position) + " / " + clock(duration)).monospacedDigit()
+  private func saveNote() {
+    do {
+      let rows = (listen.moments ?? []).map { row in
+        clock(Double(row.frame) / Double(offer.fps)) + " · " + row.text
       }
-      Button("Flag this moment", systemImage: "flag") { markPerformance(0) }
-        .buttonStyle(.borderedProminent)
+      let text = ([listen.note ?? ""] + rows).filter { nonempty($0) }.joined(separator: "\n")
+      try desk.saveListeningNote(item, offer: offer, text: text, firstTime: firstTime)
+      savedNote = desk.notes.first
+      listen.note = nil
+      listen.moments = nil
+      editingMoment = nil
+      firstTime = false
+      saveListen()
+    } catch { player.issue = error.localizedDescription }
+  }
+
+  @ViewBuilder private var episodePlayer: some View {
+    Section {
+      DeskStageView(stage: privateStage, item: item, files: [file(offer.sha256)], episode: true)
     }
-    performanceHistory
+    if saveFailed {
+      Text("Couldn’t save this draft. Keep this screen open and try again.").foregroundStyle(.orange)
+      Button("Retry save") { saveListen() }
+    }
+    if returning {
+      Section {
+        Text("There’s a private draft on this device. Only the person who wrote it should open it.")
+        Button("Resume my saved notes") {
+          returning = false
+          privateStage.seek(listen.position)
+          questions = !listen.answers.isEmpty
+        }
+      }
+    } else if questions {
+      storyQuestions
+    } else if offer.outcome == nil {
+      Section("Notes") {
+        TextField("What did you notice?", text: Binding(get: { listen.note ?? "" }, set: {
+          listen.note = $0
+          saveListen()
+        }), axis: .vertical).lineLimit(2...6)
+        momentEditor
+        Button {
+          firstTime.toggle()
+        } label: {
+          Label("I’m an independent listener hearing this episode for the first time.",
+                systemImage: firstTime ? "checkmark.square.fill" : "square")
+            .foregroundStyle(.primary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        }.buttonStyle(.borderless).accessibilityValue(firstTime ? "Checked" : "Unchecked")
+        Button(firstTime ? "Save first listen" : "Save notes") { saveNote() }
+          .buttonStyle(.borderedProminent)
+          .disabled(!momentsFinished || !(firstTime || nonempty(listen.note) || !(listen.moments ?? []).isEmpty))
+        if let savedNote {
+          Label(savedNote.anchor["firstTime"] == "yes" ? "First listen saved" : "Notes saved", systemImage: "checkmark.circle")
+          Text(desk.transferStatus(savedNote)).font(.footnote)
+        }
+      }
+    }
+    if !questions && !returning {
+      Section {
+        Button("Answer story questions", systemImage: "text.bubble") {
+          privateStage.pause()
+          firstTime = false
+          questions = true
+        }.disabled(nonempty(listen.note) || !momentsFinished)
+        if nonempty(listen.note) { Text("Save your notes before starting the story review.").font(.footnote) }
+        if offer.outcome == nil {
+          DisclosureGroup("Production tools") {
+            Button("Flag this moment", systemImage: "flag") { markPerformance(0) }
+            performanceHistory
+          }
+        }
+      }
+    }
   }
 
   @ViewBuilder private var performanceHistory: some View {
@@ -2916,18 +2939,17 @@ private struct DeskAudioRoom: View {
   }
 
   private func checkpointListen() {
-    guard blind, !editor, !submitted, draftProblem == nil else { return }
-    if !listen.complete {
+    guard ready, offer.listen, !returning, !submitted, draftProblem == nil else { return }
+    if privateStage.duration > 0 {
       privateStage.tick()
-      listen.position = max(listen.position, privateStage.time)
+      listen.position = privateStage.time
     }
     if UIApplication.shared.isProtectedDataAvailable { saveListen() }
   }
   private func pauseFirstListen() {
-    guard offer.listen, !listen.complete, privateStage.duration > 0 else { return }
-    privateStage.tick()
+    guard offer.listen, privateStage.duration > 0 else { return }
     privateStage.close()
-    listen.position = max(listen.position, privateStage.time)
+    if !returning { listen.position = privateStage.time }
   }
   private var momentsFinished: Bool {
     (listen.moments ?? []).allSatisfy {
@@ -2935,10 +2957,10 @@ private struct DeskAudioRoom: View {
     }
   }
   @ViewBuilder private var momentEditor: some View {
-    if !listen.complete && (listen.moments?.count ?? 0) < 32 {
+    if (listen.moments?.count ?? 0) < 32 {
       Button("Note at this moment", systemImage: "plus.bubble") {
         pauseFirstListen()
-        let time = privateStage.a.currentTime().seconds
+        let time = privateStage.time
         guard time.isFinite else { return }
         let frame = max(0, min(offer.frames - 1, Int(time * Double(offer.fps))))
         var rows = listen.moments ?? []
@@ -2978,7 +3000,7 @@ private struct DeskAudioRoom: View {
     }.buttonStyle(.borderless)
   }
   @discardableResult private func saveListen() -> Bool {
-    guard offer.listen, !editor, draftProblem == nil, !submitted else { return false }
+    guard offer.listen, !returning, draftProblem == nil, !submitted else { return false }
     guard UIApplication.shared.isProtectedDataAvailable else { saveFailed = true; return false }
     do {
       try listen.persist(directory)
@@ -3008,30 +3030,8 @@ private struct DeskAudioRoom: View {
     listen.page = page
     saveListen()
   }
-  private func submitListen() {
-    do {
-      guard saveListen() else { throw ReviewError("Couldn’t save the draft. Please retry.") }
-      try desk.returnAudio(item, offer: offer, fields: listen.payload(item, offer))
-      submitted = true
-      player.stop()
-    } catch { player.issue = error.localizedDescription }
-  }
-  @ViewBuilder private var firstListen: some View {
-    if saveFailed {
-      Text("Couldn’t save this draft. Keep this screen open and try again.").foregroundStyle(.orange)
-      Button("Retry save") { saveListen() }
-    }
-    if !listen.complete {
-      Section {
-        Text("Listen through to the end to unlock the questions. Adding a note pauses playback.")
-        DeskStageView(stage: privateStage, item: item, files: [file(offer.sha256)],
-                      firstPass: listen.position) {
-          listen.complete = true
-          saveListen()
-        }
-        momentEditor
-      }
-    } else {
+  @ViewBuilder private var storyQuestions: some View {
+      Button("Back to notes") { questions = false }.disabled(listenerWriteFailed)
       let pages = prompts
       let index = min(listen.page, pages.count)
       Section {
@@ -3056,21 +3056,11 @@ private struct DeskAudioRoom: View {
             if key == "correction" { moment }
           }
         } else {
-          Text("Send your answers to production? You can still go back and change them.")
-          if !(listen.moments ?? []).isEmpty {
-            Text("Timed notes will be sent with these answers.").font(.footnote)
-            // Keep the confirmation form mounted until its pending edits are saved or discarded.
-            momentEditor.disabled(listenerWriteFailed)
-          }
-          if offer.outcome == "held" {
-            if (!saveFailed || listenerWriteFailed), let fields = try? listen.payload(item, offer), momentsFinished {
-              ListenerConfirmation(desk: desk, item: item, offer: offer, answers: fields, original: "fresh",
-                reportSaveFailure: { listenerWriteFailed = $0 })
-            } else { Text("Complete the answers and timed notes first.") }
-          } else {
-            Button("Submit first listen") { submitListen() }.buttonStyle(.borderedProminent)
-              .disabled(!momentsFinished)
-          }
+          if !(listen.moments ?? []).isEmpty { momentEditor.disabled(listenerWriteFailed) }
+          if (!saveFailed || listenerWriteFailed), let fields = try? listen.payload(item, offer, forConfirmation: true), momentsFinished {
+            ListenerConfirmation(desk: desk, item: item, offer: offer, answers: fields, original: "fresh",
+              reportSaveFailure: { listenerWriteFailed = $0 })
+          } else { Text("Complete the answers and timed notes first.") }
         }
         HStack {
           Button("Previous") { go(index - 1) }.disabled(index == 0 || listenerWriteFailed)
@@ -3082,7 +3072,6 @@ private struct DeskAudioRoom: View {
         }.buttonStyle(.bordered)
         if !saveFailed && !listenerWriteFailed { Label("Draft saved on this device · not submitted", systemImage: "bookmark").font(.footnote) }
       }
-    }
   }
   @ViewBuilder private var moment: some View {
     DisclosureGroup("Mark a moment (optional)") {
@@ -3092,11 +3081,8 @@ private struct DeskAudioRoom: View {
         listen.answers["frame"] = String(Int(v))
         saveListen()
       }), in: 0...Double(offer.frames - 1), step: 1)
-      Button(player.playing ? "Stop replay" : "Replay from here") {
-        if player.playing { player.stop() } else {
-          player.stop()
-          player.toggle(offer.sha256, url: file(offer.sha256), start: frame / Double(offer.fps))
-        }
+      Button("Replay from here") {
+        privateStage.moveEpisode(to: frame / Double(offer.fps), resume: true)
       }
       if listen.answers["frame"] != nil {
         Button("Clear marker") { listen.answers.removeValue(forKey: "frame"); saveListen() }
@@ -3447,7 +3433,7 @@ private struct ListenerConfirmation: View {
     let reviewer = details.reviewer, evidence = details.evidence
     guard confirmed, !saveFailed, !loadFailed, details.binding == key, desk.paired, let time = frame(details.seconds), !reviewer.trimmingCharacters(in: .whitespaces).isEmpty,
       !evidence.trimmingCharacters(in: .whitespaces).isEmpty, let current = desk.doc?.steps?[item.id]?.assignment?.mobile,
-      current.token == offer.token, current.outcome == "held", current.sha256 == offer.sha256 else {
+      current.token == offer.token, current.outcome == offer.outcome, current.sha256 == offer.sha256 else {
       issue = "Check your listener ID, example and time, or sync to check this episode."; return
     }
     var fields = ["reviewer":reviewer, "evidence":evidence, "frame":String(time), "confirmed":"complete-first-listen"]
@@ -3473,6 +3459,7 @@ private struct ListenerConfirmation: View {
       } else { ProgressView() }
     }
     .task(id: key) { restore() }
+    .onChange(of: answers) { _, _ in confirmed = false }
     .onChange(of: saveFailed) { _, failed in reportSaveFailure(failed) }
     .interactiveDismissDisabled(saveFailed)
     .confirmationDialog("Discard only the latest unsaved listener details?",
@@ -3506,6 +3493,6 @@ private struct ListenerConfirmation: View {
         Button("Retry save") { save() }
         Button("Discard unsaved changes…", role: .destructive) { discardDetails = true }
       }
-      Button("Confirm and submit") { send() }.disabled(!confirmed || saveFailed)
+      Button("Save story review") { send() }.disabled(!confirmed || saveFailed)
   }
 }

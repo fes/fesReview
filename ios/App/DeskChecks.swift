@@ -118,7 +118,6 @@
         try audio.write(from: buffer)
       }
       let first = DeskStage()
-      first.continuousListen = true
       await first.install([url], kind: "audio")
       first.play()
       try await Task.sleep(for: .milliseconds(550))
@@ -130,6 +129,13 @@
             first.transport.playing, AVAudioSession.sharedInstance().category == .playback else {
         throw ReviewError("Lock interrupted first listen.")
       }
+      first.moveEpisode(to: 4, resume: true)
+      guard first.playing, first.time == 4 else { throw ReviewError("Seek did not preserve play.") }
+      first.moveEpisode(to: -15, resume: false)
+      guard !first.playing, first.time == 0 else { throw ReviewError("Rewind crossed the beginning.") }
+      first.moveEpisode(to: first.duration + 15, resume: true)
+      guard !first.playing, first.time == first.duration else { throw ReviewError("Forward jumped back to zero.") }
+      first.moveEpisode(to: 2, resume: true)
       first.transport.request(false)
       guard !first.playing && first.time > 0 else { throw ReviewError("Remote pause lost position.") }
       first.transport.request(true)
@@ -213,6 +219,21 @@
     }
 
     private func checkListenSave(_ item: DeskItem, _ offer: AudioDeskOffer, _ changed: AudioDeskOffer) throws {
+      let before = notes
+      guard (try? saveListeningNote(item, offer: offer, text: " ", firstTime: false)) == nil,
+        (try? saveListeningNote(item, offer: changed, text: "Wrong mix", firstTime: true)) == nil else {
+        throw ReviewError("Empty or stale listen saved.")
+      }
+      try saveListeningNote(item, offer: offer, text: "At the bell", firstTime: false)
+      guard notes.first?.anchor["firstTime"] == "no" else { throw ReviewError("Ordinary note certified.") }
+      try saveListeningNote(item, offer: offer, text: "", firstTime: true)
+      guard notes.first?.anchor["mix"] == offer.sha256, notes.first?.anchor["firstTime"] == "yes",
+        !audioSubmitted(item, token: offer.token),
+        (try? saveListeningNote(item, offer: offer, text: "", firstTime: true)) == nil else {
+        throw ReviewError("First-time report consumed a verdict or duplicated a note.")
+      }
+      for event in notes.prefix(2) { try FileManager.default.removeItem(at: file("event-" + event.id + ".json")) }
+      notes = before
       let binding = ListenDraft.key(item, offer)
       var draft = ListenDraft(binding: binding)
       draft.answers = ["retelling":"A turn", "heard":"At the bell", "score":"2"]
@@ -236,6 +257,17 @@
         (try? restored.payload(item, changed)) == nil,
         try ListenDraft.load(root, ListenDraft.key(item, changed)).answers.isEmpty
       else { throw ReviewError("First listen changed identity or cut.") }
+      let details = ["reviewer":"Listener", "confirmed":"complete-first-listen", "frame":"0",
+                     "evidence":"A bell", "setup":"0", "action":"edit", "correction":"Pause"]
+      guard (try? confirmListen(item, offer: offer, original: "fresh", answers: fields, fields: [:])) == nil
+      else { throw ReviewError("Submitted without attestation.") }
+      try confirmListen(item, offer: offer, original: "fresh", answers: fields, fields: details)
+      guard let combined = audioEvent(item, token: offer.token), let raw = combined.anchor["response"],
+        let body = try JSONDecoder().decode([String:String].self, from: Data(raw.utf8))["$confirmation"],
+        try JSONDecoder().decode([String:[String:String]].self, from: Data(body.utf8)) == ["answers":fields, "fields":details]
+      else { throw ReviewError("Combined story response lost listener evidence.") }
+      try FileManager.default.removeItem(at: file("event-" + combined.id + ".json"))
+      notes = before
       try returnAudio(item, offer: offer, fields: fields)
       guard audioStatus(item, token: offer.token)?.contains("awaiting receipt") == true
       else { throw ReviewError("First listen was not queued.") }

@@ -2274,6 +2274,10 @@ extension ProductionDesk {
     guard response.count < 64000 else { throw ReviewError("Shorten the feedback before submitting.") }
     try add(row, action: "note", text: "Independent episode review",
       anchor: ["audioV1":current.token, "response":String(decoding: response, as: UTF8.self)])
+    // The immutable outbox now owns this response. Never remove another writer's slot.
+    if draft.answers.isEmpty {
+      try? FileManager.default.removeItem(at: ListenDraft.file(root, draft.binding, slot: draft.slot))
+    }
   }
 
   func confirmListen(_ row: DeskItem, offer: AudioDeskOffer, original: String,

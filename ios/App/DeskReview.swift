@@ -2937,8 +2937,8 @@ private struct DeskAudioRoom: View {
           firstTime = false
           episodeConfirmed = false
           questions = true
-        }.disabled(nonempty(listen.note) || !momentsFinished)
-        if nonempty(listen.note) { Text("Finish or save your notes before switching reviews.").font(.footnote) }
+        }.disabled((!shortReview && nonempty(listen.note)) || !momentsFinished)
+        if !shortReview && nonempty(listen.note) { Text("Save your notes before starting the story review.").font(.footnote) }
         if offer.outcome == nil {
           DisclosureGroup("Production tools") {
             if shortReview {
@@ -3031,7 +3031,7 @@ private struct DeskAudioRoom: View {
         guard saveListen() else { return }
         do {
           try desk.submitEpisode(item, offer: offer, draft: listen, confirmed: episodeConfirmed)
-          // Keep the protected source on disk. Hide the response after queuing.
+          // The signed return is queued. Hide this listener’s answers.
           resetConfirmation()
           listen = ListenDraft(binding: listen.binding, slot: UUID())
         } catch { episodeIssue = error.localizedDescription }
@@ -3166,6 +3166,9 @@ private struct DeskAudioRoom: View {
   }
   @ViewBuilder private var storyQuestions: some View {
       Button(shortReview ? "Back to short review" : "Back to notes") { questions = false }.disabled(listenerWriteFailed)
+      if shortReview && (nonempty(listen.note) || listen.ratings != nil) {
+        Text("Your short review stays in its draft. Only detailed answers and timed notes will be submitted.").font(.footnote)
+      }
       let pages = prompts
       let index = min(listen.page, pages.count)
       Section {

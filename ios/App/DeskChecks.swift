@@ -261,7 +261,10 @@
         (try? submitEpisode(item, offer: offer, draft: short, confirmed: true)) == nil
       else { throw ReviewError("Short review lost answers or allowed a duplicate.") }
       try FileManager.default.removeItem(at: file("event-" + event.id + ".json"))
-      try FileManager.default.removeItem(at: ListenDraft.file(root, binding, slot: short.slot))
+      guard try ListenDraft.saved(root, binding).isEmpty,
+        let index = doc, try DeskStore.events(root, index).contains(where: { $0.id == event.id }) else {
+        throw ReviewError("Submitted answers reappeared as a draft or the outbox lost the event.")
+      }
       notes = before
       var draft = ListenDraft(binding: binding)
       draft.answers = ["retelling":"A turn", "heard":"At the bell", "score":"2"]

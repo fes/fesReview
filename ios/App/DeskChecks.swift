@@ -256,7 +256,7 @@
       annotated.note = "Music was clear."
       annotated.moments = [.init(frame: offer.frames - 1, text: "Last bell")]
       let example = try EpisodeResponse(annotated, offer: offer, confirmed: true)
-      annotated.moments?[0].frame = offer.frames
+      annotated.moments = [.init(frame: offer.frames, text: "Last bell")]
       guard example.review.feedback == "Music was clear.", example.review.moments.first?.text == "Last bell",
         (try? EpisodeResponse(annotated, offer: offer, confirmed: true)) == nil else {
         throw ReviewError("Optional notes changed or accepted an invalid time.")

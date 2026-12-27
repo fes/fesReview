@@ -7,7 +7,7 @@ extension UTType {
 
 struct FileRequest: Identifiable {
     enum Action {
-        case movie, link, copy
+        case library, movie, link, copy
         case export(SharedArchive)
     }
     let action: Action
@@ -26,6 +26,9 @@ struct CloudFilePicker: UIViewControllerRepresentable {
         switch request.action {
         case .export(let archive):
             picker = UIDocumentPickerViewController(forExporting: [archive.url], asCopy: true)
+        case .library:
+            picker = UIDocumentPickerViewController(
+                forOpeningContentTypes: [.movie, .fesReviewPackage, .zip], asCopy: true)
         case .movie:
             picker = UIDocumentPickerViewController(forOpeningContentTypes: [.movie], asCopy: true)
         case .link:

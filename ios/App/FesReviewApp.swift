@@ -40,7 +40,6 @@ struct LibraryView: View {
     @State private var player: TimelinePlayer?
     @State private var projectAccess = false
     @State private var choices: Choices?
-    @State private var pickingDirectory = false
     @State private var cuts = Cut.recent()
     @State private var session: Session?
     @State private var importing = false
@@ -105,13 +104,7 @@ struct LibraryView: View {
         }
         .fullScreenCover(isPresented:$showDesk) { DeskHome(desk:desk) { url in
             showDesk = false
-            switch url.pathExtension.lowercased() {
-            case "mov","mp4","m4v": open(url, copiedMovie: true)
-            case "otio":
-                // The inbox holds a copy of the timeline. Resolve its media in the original folder.
-                pick(directory: true)
-            default: receive(url)
-            }
+            openFile(url)
         } }
         .task(id:phase) {
             guard phase == .active else { return }
@@ -176,7 +169,7 @@ struct LibraryView: View {
         }
         .fileImporter(
             isPresented: $importing,
-            allowedContentTypes: pickingDirectory
+            allowedContentTypes: pendingRepair == nil
                 ? [.folder] : [.mpeg4Movie, .quickTimeMovie, UTType(filenameExtension: "m4v") ?? .movie]
         ) { result in
             do {
@@ -184,10 +177,8 @@ struct LibraryView: View {
                 if let cut = pendingRepair {
                     pendingRepair = nil
                     restore(cut, from: url)
-                } else if pickingDirectory {
-                    browse(url)
                 } else {
-                    open(url)
+                    browse(url)
                 }
             } catch {
                 if (error as? CocoaError)?.code != .userCancelled { problem = error.localizedDescription }
@@ -207,12 +198,10 @@ struct LibraryView: View {
             CloudFilePicker(request: request) { url in
                 fileRequest = nil
                 guard let url else { return }
-                if case .copy = request.action {
-                    receive(url)
+                if case .library = request.action {
+                    openFile(url)
                 } else if let package {
                     findMovie(package, url: url)
-                } else {
-                    open(url, copiedMovie: true)
                 }
             }
         }
@@ -227,7 +216,7 @@ struct LibraryView: View {
                 get: { repair != nil }, set: { if !$0 { repair = nil } }
             ), presenting: repair
         ) { cut in
-            Button("Locate Original") { pick(directory: false, repairing: cut) }
+            Button("Locate Original") { pick(repairing: cut) }
             Button("Export Notes") { export(cut) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
@@ -264,6 +253,8 @@ struct LibraryView: View {
                 } else if let step = ProcessInfo.processInfo.environment["REVIEW_DESK_CHECK"] {
                     showDesk = true
                     await desk.checkDesk(step)
+                } else if ProcessInfo.processInfo.environment["REVIEW_DESK_TAB"] != nil {
+                    showDesk = true
                 } else if let stage = ProcessInfo.processInfo.environment["REVIEW_LIBRARY_CHECK"] {
                     let docs = URL.documentsDirectory
                     do {
@@ -276,7 +267,7 @@ struct LibraryView: View {
                     }
                 } else if let item = ProcessInfo.processInfo.environment["REVIEW_PROJECT_INPUT"] {
                     let url = URL.documentsDirectory.appendingPathComponent(item)
-                    if item.hasSuffix(".zip") { receive(url) } else { browse(url) }
+                    if item.lowercased().hasSuffix(".zip") { openFile(url) } else { browse(url) }
                 } else if ProcessInfo.processInfo.environment["REVIEW_RESUME"] != nil, let saved = cuts.first {
                     open(saved.video, existing: saved)
                 } else if let timeline = ProcessInfo.processInfo.environment["REVIEW_OTIO"] {
@@ -284,38 +275,37 @@ struct LibraryView: View {
                 } else if let movie = ProcessInfo.processInfo.environment["REVIEW_SCREEN"] {
                     open(URL.documentsDirectory.appendingPathComponent(movie))
                 } else if let filename = ProcessInfo.processInfo.environment["REVIEW_FIXTURE"] {
-                    open(URL.documentsDirectory.appendingPathComponent((filename as NSString).lastPathComponent))
+                    openFile(URL.documentsDirectory.appendingPathComponent((filename as NSString).lastPathComponent))
                 }
             }
         #endif
     }
 
+    private var openFileButton: some View {
+        Button("Open File", systemImage: "doc") { fileRequest = FileRequest(.library) }
+    }
+
+    private var libraryActions: some View {
+        HStack(spacing: 16) {
+            Button("Open Folder", systemImage: "folder") { pick() }.frame(minHeight: 44)
+            openFileButton.frame(minHeight: 44)
+        }.font(.subheadline.weight(.semibold))
+    }
+
     var library: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("fes").foregroundStyle(Color.accent) + Text("Review")
-                Spacer()
-                if !cuts.isEmpty || !projects.isEmpty {
-                    Button {
-                        pick(directory: true)
-                    } label: {
-                        Label("Open Folder", systemImage: "folder").font(.subheadline.weight(.semibold))
-                            .frame(minHeight: 44)
-                    }
-                    Menu {
-                        Button("Open Review Package or Project ZIP", systemImage: "doc.zipper") {
-                            fileRequest = FileRequest(.copy)
-                        }
-                        Button("Import Video", systemImage: "film") { pick(directory: false) }
-                        Button("Google Drive or Files", systemImage: "icloud.and.arrow.down") {
-                            fileRequest = FileRequest(.movie)
-                        }
-                    } label: {
-                        Image(systemName: "plus.circle.fill").frame(width: 44, height: 44)
-                    }.accessibilityLabel("Import video")
+            let title = (Text("fes").foregroundStyle(Color.accent) + Text("Review")).font(.title.bold())
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    title
+                    Spacer()
+                    if !cuts.isEmpty || !projects.isEmpty { libraryActions }
                 }
-            }
-            .font(.title.bold()).padding(20)
+                VStack(alignment: .leading) {
+                    title
+                    if !cuts.isEmpty || !projects.isEmpty { libraryActions }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(20)
             Button { showDesk = true } label: {
                 HStack {
                     Image(systemName:"rectangle.stack.fill")
@@ -330,21 +320,18 @@ struct LibraryView: View {
                 Image(systemName: "play.rectangle.on.rectangle.fill")
                     .font(.system(size: 64)).foregroundStyle(Color.accent).padding(.bottom, 20)
                 Text("Start a review").font(.title2.bold())
-                Text(
-                    "Open a folder to review a movie, compare takes or edit an OTIO timeline."
-                )
-                .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                .frame(maxWidth: 300).padding(.vertical, 12)
-                Button {
-                    pick(directory: true)
-                } label: {
-                    Label("Open Folder", systemImage: "folder.fill").fontWeight(.semibold).padding(.horizontal)
-                }.buttonStyle(.borderedProminent).controlSize(.large).foregroundStyle(Color.ink)
-                Button("Open Review Package or Project ZIP") { fileRequest = FileRequest(.copy) }.frame(minHeight: 44)
-                Button("Import Video") { pick(directory: false) }.frame(minHeight: 44)
-                Button("Google Drive or Files") { fileRequest = FileRequest(.movie) }.frame(minHeight: 44)
+                VStack(spacing: 8) {
+                    Button("Open Folder", systemImage: "folder.fill") { pick() }
+                        .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+                    Text("Compare takes or open an OTIO timeline")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    openFileButton.buttonStyle(.bordered).padding(.top, 12)
+                    Text("Video, review package or project ZIP")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                .controlSize(.large).font(.headline).multilineTextAlignment(.center).padding()
                 Spacer()
-                Text("FESREV   ·   OTIO   ·   MP4   ·   MOV   ·   M4V").font(.caption.monospaced())
+                Text("FESREV  ·  ZIP  ·  OTIO  ·  MP4  ·  MOV  ·  M4V").font(.caption.monospaced())
                     .foregroundStyle(.secondary)
                     .padding()
             } else {
@@ -400,7 +387,7 @@ struct LibraryView: View {
                                             Label("Export Notes", systemImage: "square.and.arrow.up")
                                         }
                                         Button {
-                                            pick(directory: false, repairing: cut)
+                                            pick(repairing: cut)
                                         } label: {
                                             Label("Locate Original", systemImage: "link")
                                         }
@@ -471,6 +458,16 @@ struct LibraryView: View {
                 try await BackgroundTransfer.run("Delete local project") { try project.deleteLocalCopy() }
                 ProjectLibrary.setArchived(false, folder: project.folder)
             } catch { problem = error.localizedDescription }
+        }
+    }
+
+    // Files and the ideas inbox both supply copies, never a grant to the parent folder.
+    private func openFile(_ url: URL) {
+        switch url.pathExtension.lowercased() {
+        case "mov", "mp4", "m4v": open(url, copiedMovie: true)
+        case "otio": pick() // Resolve media beside the original timeline.
+        case "fesrev", "zip": receive(url)
+        default: problem = "Choose an MP4, MOV, M4V, review package or project ZIP."
         }
     }
 
@@ -588,9 +585,8 @@ struct LibraryView: View {
         }
     }
 
-    func pick(directory: Bool, repairing: Cut? = nil) {
+    func pick(repairing: Cut? = nil) {
         pendingRepair = repairing
-        pickingDirectory = directory
         importing = true
     }
 

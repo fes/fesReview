@@ -14,7 +14,7 @@ Open [the Xcode project](ios/fesReview.xcodeproj) for iOS 17 or later. [Install 
 
 ## Review packages and Screening
 
-Double-click a `.fesrev` file in Finder or tap it in Files. The package is a ZIP snapshot of the review, including its recordings and stills. Keep the movie separate. Earlier `.fesreview.zip` snapshots also open through **⌘O** on Mac or **Open Review Package** on iOS. The unpacked working directory still uses `.fesreview`.
+Double-click a `.fesrev` file in Finder or tap it in Files. The package is a ZIP snapshot of the review, including its recordings and stills. Keep the movie separate. Earlier `.fesreview.zip` snapshots also open through **⌘O** on Mac or **Open File** on iOS. The unpacked working directory still uses `.fesreview`.
 
 On Mac, place the original movie alongside the package or locate it when prompted. The app verifies the movie fingerprint. Package edits autosave to a separate working copy in `~/Library/Application Support/fesReview/Packages`. Reopen the same package to resume. Use **⋯ → Export Review Package…** and choose a new filename to send your edits.
 

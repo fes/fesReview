@@ -2,6 +2,46 @@ import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+// Counts and search results change independently of the reviewer's layout.
+// Keep imported production and episode names out of preference keys.
+struct DeskSection<Content: View>: View {
+  @AppStorage var expanded: Bool
+  let title: String
+  let nested: Bool
+  @ViewBuilder let content: () -> Content
+
+  init(_ library: String, _ section: String, _ title: String, nested: Bool = false,
+       @ViewBuilder content: @escaping () -> Content) {
+    let key = "desk.section." + DeskStore.hash(Data("\(library):\(section)".utf8))
+    _expanded = AppStorage(wrappedValue: !nested, key)
+    self.title = title
+    self.nested = nested
+    self.content = content
+  }
+
+  var body: some View {
+    if nested {
+      DisclosureGroup(title, isExpanded: $expanded, content: content)
+    } else {
+      Section {
+        if expanded { content() }
+      } header: {
+        Button { expanded.toggle() } label: {
+          HStack {
+            Text(title).multilineTextAlignment(.leading)
+            Spacer()
+            Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+              .foregroundStyle(Color.accent).accessibilityHidden(true)
+          }.frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        .accessibilityAddTraits(.isHeader)
+      }.listRowBackground(Color.panel)
+    }
+  }
+}
+
 struct DeskHome: View {
   @ObservedObject var desk: ProductionDesk
   let openReview: (URL) -> Void
@@ -36,7 +76,7 @@ struct DeskHome: View {
   @ViewBuilder private var productionSummary: some View {
     if desk.doc?.activity?.isEmpty == false {
       let counts = Dictionary(grouping: waiting, by: phase)
-      Section("Production activity") {
+      DeskSection(libraryID, "work.activity", "Production activity") {
         Text("Production tasks by status").font(.caption).foregroundStyle(.secondary)
         ForEach(phases, id: \.self) { state in
           if let rows = counts[state] {
@@ -63,7 +103,7 @@ struct DeskHome: View {
             }
           }.font(.caption).foregroundStyle(.secondary)
         }
-      }.listRowBackground(Color.panel)
+      }
     }
   }
   private var shows: [String] { Set(items.map(\.show).filter { !$0.isEmpty }).sorted() }
@@ -95,6 +135,7 @@ struct DeskHome: View {
   @State private var drive = false
   @State private var login = DriveLogin()
   @State private var library = ""
+  private var libraryID: String { desk.doc?.id ?? "" }
   private var items: [DeskItem] { desk.doc?.items ?? [] }
   private var latest: [DeskItem] { desk.doc?.latest ?? [] }
   private var due: [DeskItem] {
@@ -109,7 +150,7 @@ struct DeskHome: View {
       if item.kind == "classification" && !current.contains(item.id) { return false }
       if !show.isEmpty && item.show != show { return false }
       let state = lookup[item.id]?.state ?? .history
-      if category == "My work" && !active.contains(item.id) { return false }
+      if category == "Assigned to me" && !active.contains(item.id) { return false }
       if let scope = DeskActivity.Display(rawValue: category),
         state != .waiting || phase(item) != scope { return false }
       if category == "Waiting" && state != .waiting { return false }
@@ -132,7 +173,7 @@ struct DeskHome: View {
   }
   @ViewBuilder private var seriesRows: some View {
     if !shows.isEmpty {
-      Section("Productions") {
+      DeskSection(libraryID, "browse.productions", "Productions · \(shows.count)") {
         ForEach(shows, id: \.self) { name in
           Button {
             browse(name, indexed ? "Current" : "All")
@@ -158,7 +199,7 @@ struct DeskHome: View {
             }.padding(.vertical, 5)
           }
         }
-      }.listRowBackground(Color.panel)
+      }
     }
   }
   @ViewBuilder private var catalog: some View {
@@ -173,7 +214,7 @@ struct DeskHome: View {
       Spacer()
       if indexed {
         Menu {
-          ForEach(["All", "My work", "Current", "Waiting", "History"] + phases.filter { $0 != .unknown }.map(\.rawValue), id: \.self) { name in
+          ForEach(["All", "Assigned to me", "Current", "Waiting", "History"] + phases.filter { $0 != .unknown }.map(\.rawValue), id: \.self) { name in
             Button(name) { category = name }
           }
         } label: {
@@ -182,25 +223,58 @@ struct DeskHome: View {
       }
     }.buttonStyle(.borderless).listRowBackground(Color.panel)
     TextField("Find a title, episode or format", text: $filter).listRowBackground(Color.panel)
+    if show.isEmpty && category == "All" && filter.isEmpty { seriesRows }
     if sections.isEmpty { Text("No matching items").foregroundStyle(.secondary) }
     ForEach(sections.keys.sorted(), id: \.self) { name in
-      Section(name) { ForEach(sections[name] ?? []) { row($0) } }.listRowBackground(Color.panel)
+      let rows = sections[name] ?? []
+      DeskSection(libraryID, "browse.path." + name, "\(name) · \(rows.count)") {
+        ForEach(rows) { row($0) }
+      }
+    }
+  }
+  @ViewBuilder private var feedbackRows: some View {
+    let lookup = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+    let matches = desk.notes.filter { event in
+      guard let item = lookup[event.item] else { return false }
+      return filter.isEmpty || [item.path, item.title, event.text].contains {
+        $0.localizedCaseInsensitiveContains(filter)
+      }
+    }
+    let sections = Dictionary(grouping: matches) { event in
+      let path = lookup[event.item]?.path ?? ""
+      return path.isEmpty ? "Shared assets" : path
+    }
+    // Keep recent feedback first, both between episodes and within each episode.
+    let names = sections.keys.sorted {
+      let a = sections[$0]?.first?.created ?? 0
+      let b = sections[$1]?.first?.created ?? 0
+      return a == b ? $0 < $1 : a > b
+    }
+    TextField("Search feedback, titles or episodes", text: $filter).listRowBackground(Color.panel)
+    if matches.isEmpty {
+      Text(filter.isEmpty ? "No feedback yet." : "No matching feedback").listRowBackground(Color.panel)
+    }
+    ForEach(names, id: \.self) { name in
+      let rows = sections[name] ?? []
+      DeskSection(libraryID, "notes.path." + name, "\(name) · \(rows.count)") {
+        ForEach(rows) { entry($0) }
+      }
     }
   }
   private var decisionRows: some View {
     Group {
-      Section("Needs your review · \(pending.count)") {
+      DeskSection(libraryID, "work.due", "Needs your review · \(pending.count)") {
         ForEach(pending.filter { $0.decisionMode != .stage }) { row($0) }
         let stages = Dictionary(grouping:pending.filter { $0.decisionMode == .stage }, by: \.path)
         ForEach(stages.keys.sorted(), id: \.self) { name in
           if let rows = stages[name] {
-            DisclosureGroup("\(name) · \(rows.count) checks") {
+            DeskSection(libraryID, "work.stage." + name, "\(name) · \(rows.count) checks", nested: true) {
               ForEach(rows) { row($0) }
             }
           }
         }
         if pending.isEmpty { Text(waiting.isEmpty ? "No new requests" : "No decisions assigned.").foregroundStyle(.secondary) }
-      }.listRowBackground(Color.panel)
+      }
     }
   }
   var body: some View {
@@ -230,17 +304,17 @@ struct DeskHome: View {
           }.frame(minHeight: 32).padding(.horizontal)
           Picker("Section", selection: $tab) {
             Text("My Work").tag(0)
-            Text("Library").tag(1)
+            Text("Browse").tag(1)
             Text("Notes").tag(2)
           }.pickerStyle(.segmented).padding(.horizontal)
           List {
             if tab == 0 {
-              seriesRows
+              decisionRows
               if let id = UserDefaults.standard.string(forKey: "last." + doc.id),
                 let item = doc.resumable(id),
                 item.decisionMode == nil || desk.decisionStatus(item) == nil
               {
-                Section("Continue reviewing") { row(item) }.listRowBackground(Color.panel)
+                DeskSection(doc.id, "work.continue", "Continue reviewing") { row(item) }
               }
               if ideaReplies > 0 || !ideas.inbox.isEmpty {
                 Button { showingIdeas = true } label: {
@@ -251,25 +325,24 @@ struct DeskHome: View {
               if !tasks.isEmpty {
                 ForEach(phases, id: \.self) { state in
                   if let rows = tasks[state] {
-                    Section("\(state.rawValue) · \(rows.count)") {
+                    DeskSection(doc.id, "work.phase." + state.rawValue, "\(state.rawValue) · \(rows.count)") {
                       ForEach(rows) { row($0) }
-                    }.listRowBackground(Color.panel)
+                    }
                   }
                 }
               }
               let denied = due.filter { desk.decisionRestricted($0) }
               if !denied.isEmpty {
-                Section("Access needed · Decisions") {
+                DeskSection(doc.id, "work.access", "Access needed · Decisions · \(denied.count)") {
                   Text("Ask the owner to check your role in Users & Permissions.")
                   ForEach(denied) { row($0) }
-                }.listRowBackground(Color.panel)
+                }
               }
-              decisionRows
               if latest.contains(where: { $0.kind == "classification" }) {
-                Button("Browse AI review permissions") { tab = 1 }.listRowBackground(Color.panel)
+                Button("Browse AI review permissions") { browse("") }.listRowBackground(Color.panel)
               }
               if !submitted.isEmpty {
-                Section("Saved decisions") {
+                DeskSection(doc.id, "work.saved", "Saved decisions · \(submitted.count)") {
                   ForEach(submitted) { row($0) }
                   if desk.indexOnly && desk.autoLink == nil && desk.pending > 0 {
                     Text("Sync only checks for updates. Return the file to production or enable Auto-Send for pending and future feedback.")
@@ -277,7 +350,7 @@ struct DeskHome: View {
                     Button("Export pending feedback") { exporting = true }
                     Button("Set up Auto-Send") { connection = true }
                   }
-                }.listRowBackground(Color.panel)
+                }
               }
               let follow = desk.notes.filter { event in
                 event.action == "ready"
@@ -286,8 +359,9 @@ struct DeskHome: View {
                   })
               }
               if !follow.isEmpty {
-                Section("Ready to verify") { ForEach(follow) { entry($0) } }.listRowBackground(
-                  Color.panel)
+                DeskSection(doc.id, "work.verify", "Ready to verify · \(follow.count)") {
+                  ForEach(follow) { entry($0) }
+                }
               }
               productionSummary
               if indexed {
@@ -299,16 +373,9 @@ struct DeskHome: View {
             } else if tab == 1 {
               catalog
             } else {
-              TextField("Search feedback", text: $filter).listRowBackground(Color.panel)
-              ForEach(
-                desk.notes.filter {
-                  filter.isEmpty || $0.text.localizedCaseInsensitiveContains(filter)
-                }
-              ) { entry($0) }
-              .listRowBackground(Color.panel)
-              if desk.notes.isEmpty { Text("No feedback yet.").listRowBackground(Color.panel) }
+              feedbackRows
             }
-          }.scrollContentBackground(.hidden)
+          }.listSectionSpacing(.compact).scrollContentBackground(.hidden).id(doc.id)
         } else {
           Spacer()
           Image(systemName: "rectangle.stack").font(.system(size: 54)).foregroundStyle(Color.accent)
@@ -362,6 +429,9 @@ struct DeskHome: View {
         .onAppear {
           ideas.refresh()
           #if REVIEW_SMOKE && targetEnvironment(simulator)
+          if let selected = ProcessInfo.processInfo.environment["REVIEW_DESK_TAB"].flatMap(Int.init) {
+            tab = selected
+          }
           if ProcessInfo.processInfo.environment["REVIEW_IDEAS"] != nil { showingIdeas = true }
           #endif
         }

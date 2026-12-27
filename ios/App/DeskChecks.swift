@@ -429,6 +429,20 @@
             let reference = d.items.first(where: { $0.id == "reference" }),
             decisionStatus(reference) == "No decision requested"
           else { throw ReviewError(error ?? "Missing reference or decision.") }
+          // The two steps run in separate launches. Counts, titles and filters are not identities.
+          let saved = DeskSection(d.id, "work.saved", "Saved decisions · \(notes.count)") { EmptyView() }
+          let group = DeskSection(d.id, "browse.path." + row.path, row.path) { EmptyView() }
+          let stage = DeskSection(d.id, "work.stage." + row.path, row.path, nested: true) { EmptyView() }
+          let feedback = DeskSection(d.id, "notes.path." + row.path, row.path) { EmptyView() }
+          let due = DeskSection(d.id, "work.due", "Needs your review") { EmptyView() }
+          let other = DeskSection("other", "work.saved", "Saved decisions") { EmptyView() }
+          let firstRun = step == "decisions"
+          guard saved.expanded == firstRun, group.expanded == firstRun,
+            stage.expanded != firstRun, feedback.expanded == firstRun,
+            due.expanded, other.expanded
+          else { throw ReviewError("Section preferences were lost or leaked across groups.") }
+          for section in [saved, group, stage, feedback] { section.expanded.toggle() }
+
           let approval = try DeskItem.DecisionMode.draft.submission(
             "pass", reviewed: true, comment: "", anchor: [:])
           if step == "decisions" {

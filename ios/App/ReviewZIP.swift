@@ -35,7 +35,7 @@ struct ReviewZIP {
         let archive = try Archive(url: Review.regularFile(file), accessMode: .read)
         let invalid = ReviewError("Choose a single fesReview package or ZIP with its review.json and attachments.")
         if archive.contains(where: { $0.type == .file && $0.path.lowercased().hasSuffix(".otio") }) {
-            throw ReviewError("This ZIP contains an OTIO project. Return to the library and choose Open Review Package or Project ZIP. For an unzipped project, use Open Folder.")
+            throw ReviewError("This ZIP contains an OTIO project. Choose Open File in the library. For an unzipped project, use Open Folder.")
         }
         var files = [String: Entry]()
         var prefix: String?

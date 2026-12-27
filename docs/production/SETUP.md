@@ -154,7 +154,7 @@ Run `python3 -B scripts/gate-report.py "$candidate" "$evidence"` with a private 
 
 ## AI review permissions
 
-Open **Productions → Library** on iPhone or iPad. Search by asset or by **Local only**, **Remote cleared** or **Unclassified**. Open a version to see its permission. Choose **Propose a change**, select a different level and explain the reason. The proposal goes through the ordinary note outbox. The producer verifies the person, evidence and original revision outside the app. A note cannot grant permission. A later producer snapshot shows the accepted state. A fixed restriction cannot be relaxed here.
+Open **Productions → Browse** on iPhone or iPad. Search by asset or by **Local only**, **Remote cleared** or **Unclassified**. Open a version to see its permission. Choose **Propose a change**, select a different level and explain the reason. The proposal goes through the ordinary note outbox. The producer verifies the person, evidence and original revision outside the app. A note cannot grant permission. A later producer snapshot shows the accepted state. A fixed restriction cannot be relaxed here.
 
 A studio may add the following optional field to a nonblind item in a private specification.
 
@@ -175,7 +175,9 @@ A proposed change is a note with `proposedAccess`, `accessAsset` and `accessPrev
 
 ## A private desk for one reviewer
 
-Open Productions at launch. Files returns to standalone projects. Use the library connection agreed with the publisher. My Work lists current assignments across the shows in that library. Select a show for current materials. The Library menu includes All, Current, My work, Waiting and History. Search includes passages and feedback summaries. Use separate libraries for distinct audiences.
+Open Productions at launch. Files returns to standalone projects. Use the library connection agreed with the publisher. Use **My Work** for requests, follow-ups and saved decisions. Use **Browse** to find material by production or episode, including previous reviews. Choose a production for its current material or filter by All, Assigned to me, Current, Waiting or History. Search includes passages and feedback summaries. **Notes** groups feedback by production and episode, with the most recent activity first. Search by episode, title or feedback text.
+
+Tap a section heading to collapse or expand its rows. This device remembers each section separately in each library. Counts stay visible when a section is collapsed. Use separate libraries for distinct audiences.
 
 When a form moves to History it disappears from Continue reviewing. Open the current request in My Work, even if the title and revision are unchanged. Previous forms retain their notes and queued feedback. They no longer accept new decisions.
 
@@ -185,7 +187,7 @@ If Files only offers individual files, use **Open library** and choose `producti
 
 ### Short decisions
 
-Submit once. The app returns to the list after saving your decision on this device. The request leaves My Work and its Library label shows the delivery status. In index-only mode, use **Export feedback**, then sync after the receiver processes the files. A receipt confirms delivery only. To clarify a saved decision, open it in the Library and add a note. A new assignment has its own decision.
+Submit once. The app returns to the list after saving your decision on this device. The request moves from Needs your review to Saved decisions, where you can check delivery. In index-only mode, use **Export feedback**, then sync after the receiver processes the files. A receipt confirms delivery only. To clarify a saved decision, open it in Browse and add a note. A new assignment has its own decision.
 
 A publisher may opt an item into a short form by setting `decisionMode` to
 `draft-v1` or `stage-v1` and supplying a nonempty `questions` list. Use a fresh
@@ -236,7 +238,7 @@ A compatible publisher may include `followUps`, mapping waiting item IDs to lowe
 
 ### Production activity
 
-In My Work, tap a production activity count to see the matching items in Library. Open one for the last report and next step. Queued work is scheduled for automatic processing. In progress means the receiver observed its worker start. Checking results means the worker exited and the outcome needs reconciliation. The app combines the service report with the current assignment. Ready to review is an available task. Needs a listener and Needs a researcher identify independent work. Access needed leads to connection help. Awaiting update keeps a submitted request visible. With production covers a handoff to the Mac. Blocked means a failed check or an unresolved production issue, including missing rights evidence. A successful diagnostic can leave a blocker open. A saved choice or a received submission never counts as approval. A flag does not launch a job. Use Sync to refresh the latest published state.
+In My Work, tap a production activity count to see the matching items in Browse. Open one for the last report and next step. Queued work is scheduled for automatic processing. In progress means the receiver observed its worker start. Checking results means the worker exited and the outcome needs reconciliation. The app combines the service report with the current assignment. Ready to review is an available task. Needs a listener and Needs a researcher identify independent work. Access needed leads to connection help. Awaiting update keeps a submitted request visible. With production covers a handoff to the Mac. Blocked means a failed check or an unresolved production issue, including missing rights evidence. A successful diagnostic can leave a blocker open. A saved choice or a received submission never counts as approval. A flag does not launch a job. Use Sync to refresh the latest published state.
 
 Publish an optional `activity` map keyed by current waiting item ID. Each value has `state` (one of `queued`, `running`, `checking`, `stalled`), `since` (first observation) and `checked` (snapshot time), both in integer Unix seconds. Keep the explanation in the assignment label. Omit entries without evidence. Those display as Waiting on production. Running reports expire after five minutes and queued or checking reports after ten. Expired entries display Update overdue until refreshed. A missing update cannot prove a failure or authorize a retry. Activity never changes the review assignment, decision or revision.
 

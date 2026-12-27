@@ -34,9 +34,15 @@ Open a casting ZIP from Files or the project library. Casting opens automaticall
 - Votes autosave in `Review-<project ID>.fesreview/Casting.json` in the working project. Opening a ZIP creates a local working copy under **fesReview → Projects**. The original ZIP and OTIO stay unchanged.
 - Choose **Share → Export Feedback ZIP** to save the ballot, reasons and attached feedback under **fesReview → Exports**. Send that ZIP to production when online. Its `feedback.json` contains the project ID, versioned casting choices keyed by shot and take, and the note index. `Notes.md` is the readable summary. Source media stays in the project.
 
+## Open a file or folder
+
+From **Files**, choose **Open File** for a single video (MP4, MOV or M4V), review package or project ZIP. Pick from the device, iCloud Drive or any enabled Files provider. The app works from a copy and checks the archive contents to distinguish a review from a project.
+
+Choose **Open Folder** to find a review beside its movie, compare takes or load an unpacked OTIO timeline with its media.
+
 ## Open a review package
 
-Tap a `.fesrev` file in Files, or choose **Open Review Package or Project ZIP** in the library. The picker also accepts older `.fesreview.zip` files. If a provider shows a preview, use **Open in fesReview** or save a copy to Files. To give an old package the new extension, rename a copy of `cut.mp4.fesreview.zip` to `cut.mp4.fesrev`. Leave the contents intact.
+Tap a `.fesrev` file in Files, or choose **Open File** in the library. The picker also accepts older `.fesreview.zip` files. If a provider shows a preview, use **Open in fesReview** or save a copy to Files. To give an old package the new extension, rename a copy of `cut.mp4.fesreview.zip` to `cut.mp4.fesrev`. Leave the contents intact.
 
 A package contains the notes, recordings and frames. With a matching offline movie, you can review the video right away. Otherwise, read the notes, play the recordings and view stills, then use **Locate Original Movie** to supply a matching copy for playback. When reviews differ, **Keep Both** preserves edits and **View Package Only** leaves the local review alone. Opening a package creates no new save link.
 
@@ -59,7 +65,7 @@ Open the existing library entry. If the offline movie is missing or changed, **L
 Enable Drive in [Files → Browse → ⋯ → Edit](https://support.apple.com/en-us/102238) after signing in to the Drive app. A provider can allow individual files while remaining unavailable in the folder picker.
 
 - **Existing movie** — Open its library entry. Tap **⋯ → Google Drive or Files** or use the same option in the folder prompt. Keep your existing library entry.
-- **New movie** — Choose **Google Drive or Files** on the library screen or under **+**. Pick the movie in Drive to import an offline copy.
+- **New movie** — Choose **Open File** in the library. In Files, browse to Google Drive and select the movie to import an offline copy.
 - **Upload with Google Drive** — Choose **Prepare Drive Upload**. Wait for the package name and size. Open the [Google Drive app](https://support.google.com/drive/answer/2424368?co=GENIE.Platform%3DiOS&hl=en), open the destination folder and tap **+ → File upload**. Select the package under **On My iPhone** or **On My iPad → fesReview → Exports**. Confirm the location and tap **Upload**. Check Drive for completion before retrying.
 - **Save or share** — **Save ZIP As** sends the ZIP to Files. When iOS grants read access, fesReview compares the destination with the verified ZIP. A matching local copy can still be waiting for cloud sync. **Share ZIP** opens the share sheet. Both keep the original ZIP in **Exports**, including after cancellation. A successful handoff does not confirm a cloud upload.
 - **Existing ZIP** — Choose **Link Package or ZIP** and select the matching `.fesrev` or `.fesreview.zip`. If the provider grants access, the app checks it on reopen and **Save** updates that ZIP. Linking replaces the previous folder or ZIP link for that movie. Use **Check Linked Review** to pull changes. Conflicting edits offer **Keep Both**.
@@ -70,7 +76,7 @@ The app verifies the movie’s content and size against the review before mergin
 ## Open and save beside a video
 
 1. In Files, put the original movie and its optional review folder together, for example `cut.mp4` and `cut.mp4.fesreview`. If you received a ZIP, tap it in Files to expand it first.
-2. Tap **Open Folder** and choose the folder containing the movie. Pick a video if there are several. The app makes an offline copy and opens the matching review. The linked folder appears below the video title. If you used **Import Video** or already have a video in your library, tap **Choose Video Folder** when prompted. **Work Locally** lets you continue without a link.
+2. Tap **Open Folder** and choose the folder containing the movie. Pick a video if there are several. The app makes an offline copy and opens the matching review. The linked folder appears below the video title. If you used **Open File** or already have a video in your library, tap **Choose Video Folder** when prompted. **Work Locally** lets you continue without a link.
 3. Tap **Save** above the video to write the review beside the original. Select the containing folder if prompted. The app checks the movie fingerprint before writing. A confirmation names the saved folder. Edits autosave on the device. **Save** updates the copy alongside the original movie.
 
 The app remembers folder access when the Files provider allows it. It checks for changes when you reopen a linked video, choose **⋯ → Check Video Folder**, or save. Independent edits are combined. If the same note changed on both sides, **Keep Both** preserves both versions as separate notes. If one side deleted the note, the edited version survives. Cancel leaves both reviews unchanged. Deleting a linked note and saving also removes it from the shared review.
@@ -119,7 +125,7 @@ Use the updated Mac reader to preserve editable layers. Click **View markup** on
 
 ## Review an OpenTimelineIO project
 
-For a project ZIP, tap **+ → Open Review Package or Project ZIP** in the library and pick the ZIP directly. On an empty library, the same command is on the start screen. Choose a ZIP with one project folder containing the timeline, media and any per-take reviews. Select a timeline if there are multiple revisions.
+For a project ZIP, tap **Open File** in the library and pick the ZIP directly. On an empty library, the same command is on the start screen. Choose a ZIP with one project folder containing the timeline, media and any per-take reviews. Select a timeline if there are multiple revisions.
 
 The app makes a writable copy in **Files → On My iPhone or iPad → fesReview → Projects**. Open it again under **Projects on this device**. Picking the identical ZIP reopens your working copy. A different ZIP gets a separate folder. The original ZIP stays unchanged. Tap **Share** in the project to see the working folder and timeline filename. To return feedback, use the export below. To transfer the entire editable project, save the timeline, close the project and compress the working folder in Files. Keep a backup outside the app before deleting it.
 

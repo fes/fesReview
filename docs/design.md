@@ -67,6 +67,12 @@ studio adapter -> studio/review.py -> private exchange -> folder_sync.py -> sele
 | Review and editing | `DeskHome` shows assignments, history and service observations. `DeskReview` binds forms, notes, voice candidates and drafts to the selected item. `TimelinePlayer`, `ProjectView` and `CastingView` edit private copies. | Restore the last saved revision. A changed edition needs a fresh applicability check. |
 | Other intake | The share extension hands off local copies through the app group. IdeaInbox and IdeaStore manage separate request and response packages. | Preserve originals and verify package identities. Neither path grants production authority. |
 
+### Requesting a remote copy
+
+The app assumes the reviewer is away from the production computer. It needs no location permission. DeskHome describes the current assignment and DeskReview keeps local paths inside **Mac options**. ProductionStore binds a signed Auto-Send note to the current library, item, revision and assignment token through `remoteReviewV1`. A saved event suppresses duplicate taps and survives offline use. The transport receipt covers the event bytes. It cannot unlock playback.
+
+The receiver checks the waiting editor assignment, active signer, audio role and current inputs before queuing a private request. The published assignment can report `remoteRequested: true` while awaiting clearance. A separate authorized `mobile` offer replaces that state and enables the existing verified player. Changing the inputs invalidates the old token. For a website, preserve these transitions and the exact-revision checks on the server. Return a request ID for idempotent retries, expose scoped status, and authorize each media fetch independently. Keep private filesystem paths and dispatch packages off the web.
+
 ### From a local edit to an application receipt
 
 1. Open a validated item by library, item and revision. Preserve the project, shot, take, note, source hash and exact time anchor. Presentation labels and playback positions can change independently.

@@ -408,7 +408,9 @@ def validate(doc):
         if "assignment" in step:
             job = step["assignment"]
             need(isinstance(job, dict) and "key" in step and step["kind"] in ("listen", "recordings")
-                 and set(job) <= {"state", "token", "cues", "code", "mobile", "generation"}
+                 and set(job) <= {"state", "token", "cues", "code", "mobile", "generation", "remoteRequested"}
+                 and ("remoteRequested" not in job or (job["remoteRequested"] is True and
+                      job.get("state") == "ready" and "mobile" not in job and "generation" not in job))
                  and job.get("state") in ("available", "ready")
                  and isinstance(job.get("token"), str) and re.fullmatch("[0-9a-f]{64}", job["token"])
                  and (job.get("code") == job["token"][:12].upper() if job["state"] == "ready"

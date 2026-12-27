@@ -740,7 +740,8 @@ struct DeskHome: View {
             }
             let lane = work.state == .waiting ? phase(item) : nil
             let pendingUpdate = lane == .sent
-            let description = lane == .stale ? "Sync to check progress." : lane == .access ? "Ask the owner to check this device’s access." : work.label
+            let description = lane == .stale ? "Sync to check progress." : lane == .access ? "Ask the owner to check this device’s access." :
+              desk.doc?.steps?[item.id]?.assignment?.remoteHint ?? work.label
             Text(desk.pendingAudio(item) ?? (pendingUpdate ? "Wait for production before submitting again." :
               prepared && lane == .review ? TakeDraft.nextStep : description)).font(.caption.bold()).foregroundStyle(
               work.state == .action ? Color.accent : Color.white.opacity(0.75))

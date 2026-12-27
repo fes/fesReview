@@ -830,6 +830,33 @@
             guard takes.valid(for: .recordings), !takes.valid(for: .listen) else {
               throw ReviewError("Wrong recording list.")
             }
+            guard (try? requestRemoteReview(reference, token: check)) == nil else {
+              throw ReviewError("Stale remote request.")
+            }
+            try requestRemoteReview(reference, token: priority)
+            guard remoteRequest(reference, job)?.anchor == ["remoteReviewV1": priority],
+              (try? requestRemoteReview(reference, token: priority)) == nil else {
+              throw ReviewError("Repeated remote request.")
+            }
+            var comparison = DeskStep(kind: .recordings, key: check, claims: nil, checked: 1000, ok: true)
+            comparison.assignment = takes
+            updated.steps = [reference.id: comparison]
+            try JSONEncoder().encode(updated).write(to: index)
+            await sync()
+            guard productionPhase(reference, at: Date()) == .review,
+              comparison.handoff(paired: false) == .access else { throw ReviewError("Missing remote option.") }
+            try requestRemoteReview(reference, token: check)
+            guard productionPhase(reference, at: Date()) == .sent,
+              remoteRequest(reference, takes)?.anchor == ["remoteReviewV1": check]
+            else { throw ReviewError("Request lost.") }
+            comparison.assignment?.remoteRequested = true
+            updated.steps = [reference.id: comparison]
+            try JSONEncoder().encode(updated).write(to: index)
+            await sync()
+            guard productionPhase(reference, at: Date()) == .production,
+              (try? requestRemoteReview(reference, token: check)) == nil else {
+              throw ReviewError("Missing production acknowledgment.")
+            }
             let scheme = "https" + "://"
             let record = "archive.example.org/volume.pdf#page=6"
             guard DeskItem.Block(id: "link1", text: scheme + record).publicSource?.fragment == "page=6",
@@ -846,6 +873,9 @@
             var enabled = DeskAssignment(token: priority, state: .ready, cues: [],
               code: String(priority.prefix(12)).uppercased())
             enabled.mobile = listening
+            var ambiguous = enabled
+            ambiguous.remoteRequested = true
+            guard !ambiguous.valid(for: .listen) else { throw ReviewError("Conflicting remote status.") }
             action.assignment = enabled
             updated.steps = [reference.id: action]
             try JSONEncoder().encode(updated).write(to: index)
@@ -1222,7 +1252,8 @@
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
-            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 8),
+            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 10),
+            notes.filter({ $0.anchor["remoteReviewV1"] != nil }).count == (step == "decisions" ? 0 : 2),
             d.assigned(notes, author: Self.author).isEmpty
           else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }
         } else if step == "index" {

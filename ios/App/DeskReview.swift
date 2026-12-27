@@ -208,7 +208,39 @@ struct DeskReview: View {
             .buttonStyle(.borderedProminent)
         }
       } else { pairingHelp }
-    } else if let code = job.code {
+    } else {
+      remoteControls(job, listen: listen)
+      DisclosureGroup("Mac options") {
+        localControls(job, listen: listen)
+      }.font(.subheadline)
+    }
+  }
+
+  @ViewBuilder private func remoteControls(_ job: DeskAssignment, listen: Bool) -> some View {
+    if job.remoteRequested == true {
+      Text("Production received your request. Sync to check for a private copy here.")
+    } else if let event = desk.remoteRequest(item, job) {
+      Label("Remote review · " + desk.transferStatus(event), systemImage: "clock")
+      if !desk.paired { pairingHelp }
+    } else if desk.paired && !desk.restricted(item, "audio") {
+      Button("Request remote review", systemImage: "paperplane") {
+        do { try desk.requestRemoteReview(item, token: job.token) }
+        catch { self.error = error.localizedDescription }
+      }.buttonStyle(.borderedProminent)
+      Text(listen
+        ? "Ask production for a private player here. Choose a listener who hasn’t heard the episode."
+        : "Ask production for a private copy here. This won’t select takes or spend credits.")
+        .font(.subheadline)
+    } else { pairingHelp }
+    if job.remoteRequested == true || desk.remoteRequest(item, job) != nil {
+      Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
+        .buttonStyle(.bordered).disabled(desk.busy)
+      if let issue = desk.sendIssue ?? desk.indexIssue { Text(issue).font(.footnote).foregroundStyle(.orange) }
+    }
+  }
+
+  @ViewBuilder private func localControls(_ job: DeskAssignment, listen: Bool) -> some View {
+    if let code = job.code {
       let path = "~/Library/Application Support/fesReview/Assignments/\(code)/index.html"
       Text("On the production Mac, use Finder → Go → Go to Folder. Open this file.")
       Text(path).font(.footnote.monospaced()).textSelection(.enabled)
@@ -220,6 +252,8 @@ struct DeskReview: View {
         ? "Open only the player for a new listener. After full playback they complete the form and download the review for production to import."
         : "Compare takes in the playback list. Production must confirm the selections before the mix can advance.")
         .font(.subheadline)
+    } else if desk.remoteRequest(item, job) != nil {
+      Text("Sync for assignment status.")
     } else if desk.requestedAssignment(item, job) {
       Label("Requested · Sync for the Mac’s confirmation", systemImage: "clock")
     } else if desk.paired {
@@ -286,7 +320,8 @@ struct DeskReview: View {
     } else if step.canRequestCheck {
       pairingHelp
     } else if step.key == nil && step.ok != true {
-      Text("Production must restore processing on the Mac.").font(.caption)
+      Text("Waiting for production to resume processing.").font(.caption)
+      Button("Sync now") { Task { await desk.sync() } }.disabled(desk.busy)
     }
   }
 
@@ -373,7 +408,7 @@ struct DeskReview: View {
               systemImage: productionPhase.icon)
           .font(.headline)
         if productionPhase != .stale && productionPhase != .sent && productionPhase != .access && step?.assignment?.generation?.rights?.state != "blocked"
-             && step?.assignment?.mobile?.outcome != "held" {
+             && step?.assignment?.mobile?.outcome != "held" && step?.assignment?.remoteHint == nil {
           Text(prepared ? TakeDraft.nextStep : request.label).font(.body)
         }
         if let step {

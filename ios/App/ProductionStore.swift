@@ -539,8 +539,15 @@ struct DeskAssignment: Codable {
   var code: String? = nil
   var mobile: AudioDeskOffer? = nil
   var generation: RecordingEstimate? = nil
+  var remoteRequested: Bool? = nil
+  var remoteHint: String? {
+    guard mobile == nil else { return nil }
+    return remoteRequested == true ? "Waiting for production to clear a private copy." :
+      "Open to request a private copy on this device."
+  }
   func valid(for kind: DeskStep.Kind) -> Bool {
-    guard generation?.valid(self) != false, mobile?.valid(self) != false, token.utf8.count == 64, token.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }),
+    guard remoteRequested == nil || (remoteRequested == true && state == .ready && mobile == nil && generation == nil),
+      generation?.valid(self) != false, mobile?.valid(self) != false, token.utf8.count == 64, token.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }),
       code == (state == .ready ? String(token.prefix(12)).uppercased() : nil),
       kind == .listen || kind == .recordings,
       (kind == .listen) == cues.isEmpty, cues.count <= 5000 else { return false }
@@ -597,8 +604,7 @@ struct DeskStep: Codable {
       }
     }
     let action: DeskActivity.Display = paired ? .review : .access
-    if job.state == .available { return action }
-    guard let offer = job.mobile else { return kind == .listen ? .listener : .production }
+    guard let offer = job.mobile else { return job.remoteRequested == true ? .production : action }
     if let outcome = offer.outcome {
       if outcome == "blocked" { return .stalled }
       if outcome == "held" { return offer.listen ? action : .stalled }
@@ -653,10 +659,8 @@ struct DeskStep: Codable {
         if offer.listen { return "Private first listen" }
         return offer.required.isEmpty ? "Request recordings" : "Audition and choose takes"
       }
-      if kind == .listen {
-        return assignment.state == .ready ? "First listen ready on Mac" : "Assign a listener"
-      }
-      return assignment.state == .ready ? "Playback list ready on Mac" : "Review recording candidates"
+      if assignment.remoteRequested == true { return "Remote review requested" }
+      return kind == .listen ? "Independent first listen" : "Review recording candidates"
     }
     if ok == false { return "Mac check failed" }
     switch kind {
@@ -1669,7 +1673,8 @@ final class ProductionDesk: ObservableObject {
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { throw ReviewError("Enter feedback for this item.") }
     if action == "note" {
-      let audio = anchor["audioV1"] != nil || anchor["listenerV1"] != nil || anchor["assignmentV1"] != nil
+      let audio = anchor["audioV1"] != nil || anchor["listenerV1"] != nil
+        || anchor["assignmentV1"] != nil || anchor["remoteReviewV1"] != nil
       let order = ["recoverV1", "generationV1", "rightsV1", "rightsV2"].contains { anchor[$0] != nil }
       if (audio && restricted(row, "audio")) || (order && restricted(row, "generation")) {
         throw ReviewError("Ask the owner to enable this role in Users & Permissions.")
@@ -2060,7 +2065,10 @@ extension ProductionDesk {
     guard phase == .stalled, let step = doc?.steps?[item.id] else { return phase }
     let job = step.assignment
     var submitted = pendingAudio(item) != nil
-    if let job, job.state == .available { submitted = requestedAssignment(item, job) }
+    if let job, job.mobile == nil {
+      submitted = job.remoteRequested != true && (remoteRequest(item, job) != nil ||
+        (job.state == .available && requestedAssignment(item, job)))
+    }
     if let key = step.key, step.canRequestCheck, requestedCheck(item, key: key) {
       submitted = true
     }
@@ -2124,6 +2132,24 @@ extension ProductionDesk {
     guard data.count < 64_000 else { throw ReviewError("Please shorten the feedback.") }
     try add(row, action: "note", text: offer.listen ? "First listen submitted" : "Recording choices submitted",
       anchor: ["audioV1": offer.token, "response": String(decoding: data, as: UTF8.self)])
+  }
+
+  func remoteRequest(_ row: DeskItem, _ job: DeskAssignment) -> DeskEvent? {
+    notes.first { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
+      $0.author == Self.author && $0.action == "note" && $0.anchor == ["remoteReviewV1": job.token] }
+  }
+
+  func requestRemoteReview(_ row: DeskItem, token: String) throws {
+    guard paired, doc?.requests[row.id]?.state == .waiting,
+      doc?.activity?[row.id]?.state == .stalled,
+      let step = doc?.steps?[row.id], let job = step.assignment, job.token == token,
+      job.valid(for: step.kind), job.mobile == nil, job.remoteRequested != true,
+      remoteRequest(row, job) == nil
+    else { throw ReviewError("Sync to check this remote review request.") }
+    try add(row, action: "note", text: step.kind == .listen
+      ? "Request remote review for an independent first listen in the app."
+      : "Request remote review of the recording candidates in the app.",
+      anchor: ["remoteReviewV1": token])
   }
 
   func requestedAssignment(_ row: DeskItem, _ assignment: DeskAssignment) -> Bool {

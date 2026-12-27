@@ -435,7 +435,11 @@ class WorkListTests(unittest.TestCase):
             ready = dict(job, state="ready", code="B"*12,
                          cues=[dict(number=1, state="timing", overMS=41)])
             r.validate(dict(doc, steps={"words-2": dict(handoff, kind="recordings", assignment=ready)}))
-            for invalid in [dict(job, state="ready"), dict(job, path="secret"), dict(job, token="bad"),
+            remote = dict(job, state="ready", code="B"*12, remoteRequested=True)
+            r.validate(dict(doc, steps={"words-2": dict(handoff, assignment=remote)}))
+            for invalid in [dict(job, remoteRequested=True), dict(remote, remoteRequested=1),
+                            dict(remote, mobile={}), dict(remote, generation={}),
+                            dict(job, state="ready"), dict(job, path="secret"), dict(job, token="bad"),
                             dict(job, code="B"*12), ready]:
                 with self.assertRaises(ValueError):
                     r.validate(dict(doc, steps={"words-2": dict(handoff, assignment=invalid)}))

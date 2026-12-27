@@ -167,7 +167,18 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
         pending[task.taskIdentifier] = Pending(result)
         task.resume()
       }
-    } onCancel: { task.cancel() }
+    } onCancel: {
+      task.cancel()
+      // The daemon can take time to acknowledge cancellation. Release this
+      // waiter once so the retry does not have to wait for that callback.
+      Task { @MainActor in
+        let id = task.taskIdentifier
+        guard self.episodes[id] != nil, let job = self.pending.removeValue(forKey: id) else { return }
+        if let file = job.file { try? FileManager.default.removeItem(at: file) }
+        try? FileManager.default.removeItem(at: self.cache.appendingPathComponent(key + ".request"))
+        job.result.resume(throwing: CancellationError())
+      }
+    }
   }
 
   func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask,

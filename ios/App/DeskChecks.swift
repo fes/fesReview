@@ -1384,7 +1384,25 @@
             guard (try? transfers.quarantine(staged, key: key)) == nil else {
               throw ReviewError("Retained a download after opting out.")
             }
-            try FileManager.default.removeItem(at: staged)
+            let episodeKey = key + ".episode"
+            let marker = URL.cachesDirectory.appendingPathComponent("DriveTransfers")
+              .appendingPathComponent(episodeKey + ".request")
+            try Data("42".utf8).write(to: marker)
+            guard (try? transfers.quarantine(staged, key: episodeKey, taskID: 41)) == nil else {
+              throw ReviewError("An old task used a newer download request.")
+            }
+            transfers.cancel(library: d.id)
+            guard (try? transfers.quarantine(staged, key: episodeKey, taskID: 42)) == nil else {
+              throw ReviewError("A disconnected request kept its download.")
+            }
+            try Data("43".utf8).write(to: marker)
+            try transfers.quarantine(staged, key: episodeKey, taskID: 43)
+            try FileManager.default.removeItem(at: clip)
+            try await binding.audio(listening, root: root)
+            guard !FileManager.default.fileExists(atPath: marker.path),
+              try Data(contentsOf: clip) == audioFixture else {
+              throw ReviewError("A matching background completion was lost.")
+            }
             try FileManager.default.removeItem(at: clip)
             var allowed = true
             do {

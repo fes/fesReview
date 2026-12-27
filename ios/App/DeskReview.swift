@@ -2744,8 +2744,8 @@ private struct DeskAudioRoom: View {
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
       checkpointListen()
     }
-    .onChange(of: desk.doc?.steps?[item.id]?.assignment?.mobile?.token) { _, token in
-      if token != offer.token && !blind {
+    .onChange(of: assignmentCurrent) { _, valid in
+      if !valid && !blind {
         opening.cancel()
         player.stop()
         if unsavedChoices && !submitted && !saveChoices() { return }
@@ -2753,6 +2753,12 @@ private struct DeskAudioRoom: View {
       }
     }
     .onDisappear { opening.cancel(); player.stop(); privateStage.close() }
+  }
+
+  private var assignmentCurrent: Bool {
+    guard desk.doc?.id == directory.lastPathComponent,
+      let live = desk.doc?.steps?[item.id]?.assignment?.mobile else { return false }
+    return live.token == offer.token && live.sha256 == offer.sha256
   }
 
   @ViewBuilder private var openingControls: some View {
@@ -2763,12 +2769,13 @@ private struct DeskAudioRoom: View {
           if opening.total > 0 {
             let done = Double(opening.received) / 1_000_000
             let size = Double(opening.total) / 1_000_000
-            ProgressView(value: done, total: size) {
+            VStack(alignment: .leading, spacing: 8) {
               Text(opening.label)
-            } currentValueLabel: {
+              ProgressView(value: done, total: size).progressViewStyle(.linear)
               Text(String(format: "%.1f of %.1f MB · %d%%", done, size, Int(100 * done / size)))
-                .monospacedDigit()
+                .font(.subheadline).monospacedDigit()
             }
+            .accessibilityElement(children: .combine)
             Text("You can lock the screen or switch apps. Closing this player cancels the download.").font(.footnote)
           } else { ProgressView(opening.label) }
           Button("Cancel download", role: .cancel) { opening.cancel() }

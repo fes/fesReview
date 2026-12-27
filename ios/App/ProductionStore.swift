@@ -261,6 +261,26 @@ struct ListenDraft: Codable, Equatable {
   // Optional for drafts saved before timed observations were supported.
   var moments: [Moment]?
   var note: String?
+  // The nil slot is the protected draft written by older clients.
+  var slot: UUID?
+  var hasWriting: Bool { !answers.isEmpty || !(moments ?? []).isEmpty || !(note ?? "").isEmpty }
+  struct Saved: Identifiable {
+    let slot: UUID?
+    let modified: Date
+    var id: String { slot?.uuidString ?? "original" }
+  }
+  static func saved(_ root: URL, _ key: String) throws -> [Saved] {
+    let prefix = "listen-" + key + "-"
+    return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])
+      .compactMap { url -> Saved? in
+        let name = url.lastPathComponent
+        guard name.hasSuffix(".json") else { return nil }
+        let slot = UUID(uuidString: String(name.dropFirst(prefix.count).dropLast(5)))
+        guard name == file(root, key, slot: slot).lastPathComponent else { return nil }
+        let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        return Saved(slot: slot, modified: date ?? .distantPast)
+      }.sorted { $0.modified > $1.modified }
+  }
 
   static func key(_ item: DeskItem, _ offer: AudioDeskOffer) -> String {
     let parts = [item.id, String(item.revision), offer.token + (offer.outcome == "held" ? "-fresh" : ""), offer.sha256,
@@ -268,20 +288,20 @@ struct ListenDraft: Codable, Equatable {
       offer.questions.keys.sorted().flatMap { [$0, offer.questions[$0] ?? ""] }
     return DeskStore.hash(Data(parts.map { "\($0.utf8.count):\($0)" }.joined().utf8))
   }
-  static func file(_ root: URL, _ key: String) -> URL {
-    root.appendingPathComponent("listen-" + key + ".json")
+  static func file(_ root: URL, _ key: String, slot: UUID? = nil) -> URL {
+    root.appendingPathComponent("listen-" + key + (slot.map { "-" + $0.uuidString } ?? "") + ".json")
   }
-  static func load(_ root: URL, _ key: String) throws -> Self {
-    let url = file(root, key)
+  static func load(_ root: URL, _ key: String, slot: UUID? = nil) throws -> Self {
+    let url = file(root, key, slot: slot)
     guard FileManager.default.fileExists(atPath: url.path) else { return Self(binding: key) }
     let candidate = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
-    guard candidate.binding == key, candidate.position >= 0, candidate.page >= 0 else {
+    guard candidate.binding == key, candidate.slot == slot, candidate.position >= 0, candidate.page >= 0 else {
       throw ReviewError("The saved listen belongs to a different assignment.")
     }
     return candidate
   }
   func persist(_ root: URL) throws {
-    try JSONEncoder().encode(self).write(to: Self.file(root, binding), options: [.atomic, .completeFileProtection])
+    try JSONEncoder().encode(self).write(to: Self.file(root, binding, slot: slot), options: [.atomic, .completeFileProtection])
   }
   func payload(_ item: DeskItem, _ offer: AudioDeskOffer, forConfirmation: Bool = false) throws -> [String:String] {
     let required = ["retelling", "heard", "score"] + Array(offer.questions.keys)
@@ -2184,7 +2204,7 @@ extension ProductionDesk {
       current.listen, offer.listen, offer.outcome == nil, !audioSubmitted(row, token: offer.token),
       ListenDraft.key(row, current) == ListenDraft.key(row, offer), !note.isEmpty || firstTime
     else { throw ReviewError("Add a note or check the current listening assignment.") }
-    let anchor = ["listenNoteV1": offer.token, "mix": offer.sha256, "firstTime": firstTime ? "yes" : "no"]
+    let anchor = ["listenNoteV1": offer.token, "mix": offer.sha256, "firstTime": firstTime ? "independent-first-listen" : "no"]
     let label = firstTime ? "Independent first listen reported" : "Listening note"
     let body = note.isEmpty ? label : label + "\n" + note
     guard !notes.contains(where: {
@@ -2195,7 +2215,18 @@ extension ProductionDesk {
   }
 
   func confirmListen(_ row: DeskItem, offer: AudioDeskOffer, original: String,
-                     answers: [String:String], fields: [String:String]) throws {
+                     answers: [String:String], fields: [String:String], slot: UUID? = nil) throws {
+    let repair = !["3", "?"].contains(answers["score"] ?? "")
+    var expected: Set<String> = ["confirmed", "reviewer", "evidence", "frame"]
+    if repair { expected.formUnion(["setup", "action", "correction"]) }
+    guard Set(fields.keys) == expected, fields.values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+      let frame = Int(fields["frame"] ?? ""), (0..<offer.frames).contains(frame) else {
+      throw ReviewError("Give your listener ID and a timed example.")
+    }
+    if repair {
+      guard let setup = Int(fields["setup"] ?? ""), (0...frame).contains(setup),
+        ["voice", "edit"].contains(fields["action"] ?? "") else { throw ReviewError("Check the suggested repair.") }
+    }
     guard paired, doc?.requests[row.id]?.state == .waiting, let step = doc?.steps?[row.id],
       step.kind == .listen, let current = step.assignment?.mobile, current.outcome == offer.outcome,
       (current.outcome == "held" || (current.outcome == nil && original == "fresh" && !audioSubmitted(row, token: offer.token))),
@@ -2204,7 +2235,7 @@ extension ProductionDesk {
       audioEvent(row, token: offer.token, confirmation: true) == nil
     else { throw ReviewError("This listen changed or was confirmed. Sync to check its status.") }
     if original == "fresh" {
-      let draft = try ListenDraft.load(root, ListenDraft.key(row, current))
+      let draft = try ListenDraft.load(root, ListenDraft.key(row, current), slot: slot)
       guard try draft.payload(row, current, forConfirmation: true) == answers else {
         throw ReviewError("Save this listener’s answers before confirming.")
       }

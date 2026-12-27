@@ -227,7 +227,7 @@
       try saveListeningNote(item, offer: offer, text: "At the bell", firstTime: false)
       guard notes.first?.anchor["firstTime"] == "no" else { throw ReviewError("Ordinary note certified.") }
       try saveListeningNote(item, offer: offer, text: "", firstTime: true)
-      guard notes.first?.anchor["mix"] == offer.sha256, notes.first?.anchor["firstTime"] == "yes",
+      guard notes.first?.anchor["mix"] == offer.sha256, notes.first?.anchor["firstTime"] == "independent-first-listen",
         !audioSubmitted(item, token: offer.token),
         (try? saveListeningNote(item, offer: offer, text: "", firstTime: true)) == nil else {
         throw ReviewError("First-time report consumed a verdict or duplicated a note.")
@@ -250,6 +250,13 @@
       draft.moments = [.init(frame: 0, text: "Start"), .init(frame: offer.frames - 1, text: "Quiet ending")]
       try draft.persist(root)
       let restored = try ListenDraft.load(root, binding)
+      var other = ListenDraft(binding: binding, slot: UUID())
+      other.note = "Another writer"
+      try other.persist(root)
+      guard try ListenDraft.saved(root, binding).count == 2, try ListenDraft.load(root, binding) == restored,
+            try ListenDraft.load(root, binding, slot: other.slot) == other else {
+        throw ReviewError("Another listener replaced a private draft.")
+      }
       let fields = try restored.payload(item, offer)
       guard restored == draft, fields["$moments"]?.contains("Quiet ending") == true,
         fields["$playback"] == offer.sha256, fields["clue"] == "The sound",
@@ -259,7 +266,9 @@
       else { throw ReviewError("First listen changed identity or cut.") }
       let details = ["reviewer":"Listener", "confirmed":"complete-first-listen", "frame":"0",
                      "evidence":"A bell", "setup":"0", "action":"edit", "correction":"Pause"]
-      guard (try? confirmListen(item, offer: offer, original: "fresh", answers: fields, fields: [:])) == nil
+      guard (try? confirmListen(item, offer: offer, original: "fresh", answers: fields, fields: [:])) == nil,
+        (try? confirmListen(item, offer: offer, original: "fresh", answers: fields,
+             fields: ["confirmed":"complete-first-listen"])) == nil
       else { throw ReviewError("Submitted without attestation.") }
       try confirmListen(item, offer: offer, original: "fresh", answers: fields, fields: details)
       guard let combined = audioEvent(item, token: offer.token), let raw = combined.anchor["response"],

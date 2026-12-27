@@ -930,9 +930,22 @@
             try prioritize(reference, key: priority)
             guard (try? prioritize(reference, key: priority)) == nil,
               hasFollowUp(reference, key: priority),
-              productionRequest(reference, key: priority)?.anchor == ["priorityV1": priority],
+              let help = productionRequest(reference, key: priority),
+              help.anchor == ["priorityV1": priority],
+              !help.matchesPriority(priority, library: "other", row: reference, author: Self.author),
+              !help.matchesPriority(priority, library: doc?.id, row: reference, author: "other"),
               productionRequest(reference, key: String(repeating: "f", count: 64)) == nil
             else { throw ReviewError("Follow-up duplicated.") }
+            func alteredHelp(_ revision: Int, _ anchor: [String:String]) -> DeskEvent {
+              DeskEvent(version: help.version, library: help.library, id: help.id, author: help.author,
+                item: help.item, action: help.action, text: help.text, revision: revision, parent: nil,
+                created: help.created, anchor: anchor, attachments: [])
+            }
+            for invalid in [alteredHelp(help.revision + 1, help.anchor),
+                            alteredHelp(help.revision, ["priorityV1": priority, "other": priority])] {
+              guard !invalid.matchesPriority(priority, library: doc?.id, row: reference, author: Self.author)
+                else { throw ReviewError("Mismatched priority request.") }
+            }
             // Let the immediate save finish, then retry the same paired, unacknowledged event.
             for _ in 0..<100 {
               try await Task.sleep(for: .milliseconds(50))
@@ -1135,6 +1148,17 @@
             unchecked.remoteStatus = .clearance
             guard unchecked.remoteHint?.contains("archive") == true, comparison.heading == "With production"
               else { throw ReviewError("Missing production handoff.") }
+            var missing = DeskAssignment(token: check, state: .ready, cues: [.init(number: 2, state: .source)])
+            missing.remoteRequested = true
+            missing.remoteStatus = .clearance
+            var mixed = DeskAssignment(token: check, state: .ready, cues: unchecked.cues + [.init(number: 3, state: .source)])
+            mixed.remoteRequested = true
+            mixed.remoteStatus = .clearance
+            var transfer = comparison
+            transfer.assignment?.remoteStatus = .transfer
+            guard missing.remoteHint?.contains("no order") == true, mixed.remoteHint?.contains("missing recordings") == true,
+              transfer.heading == "Sending review audio", transfer.assignment?.remoteHint == DeskAssignment.RemoteStatus.transfer.message
+              else { throw ReviewError("Incorrect remote request guidance.") }
             unchecked.remoteStatus = .repair
             guard unchecked.remoteHint == DeskAssignment.RemoteStatus.repair.message else {
               throw ReviewError("Repair instructions obscured by archive status.")

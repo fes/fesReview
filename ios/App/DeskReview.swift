@@ -369,22 +369,23 @@ struct DeskReview: View {
   }
 
   @ViewBuilder private var productionHelp: some View {
-    let job = desk.doc?.steps?[item.id]?.assignment
-    let key = desk.doc?.followUps?[item.id]
-    if let key, desk.paired {
+    if let key = desk.doc?.followUps?[item.id] {
       if let event = desk.productionRequest(item, key: key) {
         Label("Help requested · " + desk.transferStatus(event), systemImage: "clock")
           .font(.footnote)
         addProductionDetails
-      } else {
+      } else if desk.paired {
         Button(productionPhase == .queued ? "Move up queue" : "Request production help", systemImage: "flag") {
           do { try desk.prioritize(item, key: key) }
           catch { self.error = error.localizedDescription }
         }.buttonStyle(.bordered)
         Text("Flags this step for production. It won’t approve work or spend credits.")
           .font(.caption).foregroundStyle(.secondary)
+      } else {
+        Text("Pair Auto-Send to request priority.").font(.caption)
+        addProductionDetails
       }
-    } else if job?.deliveryKey == nil || !desk.mayDeliver(item) {
+    } else {
       addProductionDetails
     }
   }
@@ -480,16 +481,14 @@ struct DeskReview: View {
              && step?.assignment?.mobile?.outcome != "held" && step?.assignment?.remoteHint == nil {
           Text(prepared ? TakeDraft.nextStep : request.label).font(.body)
         }
-        if request.label.hasPrefix("Prioritized"), step?.assignment?.remoteHint != nil {
-          Label("Production has your help request", systemImage: "flag")
-        }
         if let step {
           nextStep(step)
           if step.ok == false && step.assignment == nil { checkControl(step) }
         }
-        if productionPhase != .running && productionPhase != .checking &&
-          (step?.assignment?.mobile == nil || step?.assignment?.mobile?.outcome != nil ||
-           step?.assignment?.generation?.state == "held" || productionPhase == .access) {
+        if step?.assignment?.mobile != nil && step?.assignment?.mobile?.outcome == nil &&
+          step?.assignment?.generation?.state != "held" && productionPhase != .access {
+          DisclosureGroup("Need help?") { productionHelp }
+        } else {
           productionHelp
         }
         productionDetails(step)

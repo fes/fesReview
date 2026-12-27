@@ -117,6 +117,11 @@ struct DeskEvent: Codable, Identifiable {
   let created: Double
   let anchor: [String: String]
   let attachments: [String]
+
+  func matchesPriority(_ key: String, library current: String?, row: DeskItem, author reviewer: String) -> Bool {
+    library == current && item == row.id && revision == row.revision && author == reviewer &&
+      action == "note" && parent == nil && attachments.isEmpty && anchor == ["priorityV1": key]
+  }
 }
 struct DeskRequest: Codable, Identifiable {
   enum State: String, Codable { case action, waiting, library, history }
@@ -662,6 +667,9 @@ struct DeskAssignment: Codable {
       }
       if cues.allSatisfy({ $0.state == .source }) {
         return "Your request arrived. Production needs recordings for these lines. This request placed no order."
+      }
+      if cues.allSatisfy({ $0.state == .source || $0.state == .unchecked }) {
+        return "Production needs to check the archive and find missing recordings. No recordings are ready here yet."
       }
       return "Your request arrived. Production needs to verify the available takes and clear a private copy."
     }
@@ -2500,8 +2508,7 @@ extension ProductionDesk {
       anchor: ["recheckV1": key])
   }
   func productionRequest(_ row: DeskItem, key: String) -> DeskEvent? {
-    notes.first { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
-      $0.author == Self.author && $0.action == "note" && $0.anchor == ["priorityV1": key] }
+    notes.first { $0.matchesPriority(key, library: doc?.id, row: row, author: Self.author) }
   }
   func hasFollowUp(_ row: DeskItem, key: String) -> Bool {
     productionRequest(row, key: key) != nil

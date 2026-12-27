@@ -929,7 +929,9 @@
             status = "Waiting for save"
             try prioritize(reference, key: priority)
             guard (try? prioritize(reference, key: priority)) == nil,
-              hasFollowUp(reference, key: priority)
+              hasFollowUp(reference, key: priority),
+              productionRequest(reference, key: priority)?.anchor == ["priorityV1": priority],
+              productionRequest(reference, key: String(repeating: "f", count: 64)) == nil
             else { throw ReviewError("Follow-up duplicated.") }
             // Let the immediate save finish, then retry the same paired, unacknowledged event.
             for _ in 0..<100 {
@@ -1128,6 +1130,15 @@
               throw ReviewError("Unrequested delivery status.")
             }
             comparison.assignment?.remoteRequested = true
+            var unchecked = DeskAssignment(token: check, state: .ready, cues: [.init(number: 2, state: .unchecked)])
+            unchecked.remoteRequested = true
+            unchecked.remoteStatus = .clearance
+            guard unchecked.remoteHint?.contains("archive") == true, comparison.heading == "With production"
+              else { throw ReviewError("Missing production handoff.") }
+            unchecked.remoteStatus = .repair
+            guard unchecked.remoteHint == DeskAssignment.RemoteStatus.repair.message else {
+              throw ReviewError("Repair instructions obscured by archive status.")
+            }
             updated.steps = [reference.id: comparison]
             try JSONEncoder().encode(updated).write(to: index)
             await sync()

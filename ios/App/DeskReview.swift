@@ -246,7 +246,7 @@ struct DeskReview: View {
             }
         }
       } else {
-        Text(job.remoteStatus?.message ?? "Production received your request. Sync to check for a private copy here.")
+        Text(job.remoteHint ?? "Production received your request.")
       }
     } else if let event = desk.remoteRequest(item, job) {
       Label("Remote review · " + desk.transferStatus(event), systemImage: "clock")
@@ -365,19 +365,38 @@ struct DeskReview: View {
         .font(.caption).foregroundStyle(.secondary)
     }
     if let step, step.ok != false { checkControl(step) }
-    if let key = desk.doc?.followUps?[item.id] {
-      if desk.hasFollowUp(item, key: key) {
-        Label("Priority requested", systemImage: "clock")
-      } else if desk.paired {
-        Button(productionPhase == .queued ? "Move up queue" : "Flag for production", systemImage: "flag") {
+    handoff
+  }
+
+  @ViewBuilder private var productionHelp: some View {
+    let job = desk.doc?.steps?[item.id]?.assignment
+    let key = desk.doc?.followUps?[item.id]
+    if let key, desk.paired {
+      if let event = desk.productionRequest(item, key: key) {
+        Label("Help requested · " + desk.transferStatus(event), systemImage: "clock")
+          .font(.footnote)
+        addProductionDetails
+      } else {
+        Button(productionPhase == .queued ? "Move up queue" : "Request production help", systemImage: "flag") {
           do { try desk.prioritize(item, key: key) }
           catch { self.error = error.localizedDescription }
         }.buttonStyle(.bordered)
-      } else {
-        Text("Pair Auto-Send to request priority.").font(.caption)
+        Text("Flags this step for production. It won’t approve work or spend credits.")
+          .font(.caption).foregroundStyle(.secondary)
       }
+    } else if job?.deliveryKey == nil || !desk.mayDeliver(item) {
+      addProductionDetails
     }
-    handoff
+  }
+
+  private var addProductionDetails: some View {
+    Button("Send details to production", systemImage: "square.and.pencil") {
+      let step = desk.doc?.steps?[item.id]
+      let request = step?.assignment?.remoteRequested == true
+        ? "Please check what is missing for private playback of this episode."
+        : "Please check this episode and tell me what is needed next."
+      start("note", request)
+    }.buttonStyle(.bordered)
   }
 
   private var handoff: some View {
@@ -422,7 +441,7 @@ struct DeskReview: View {
     let checks = episodeChecks
     if let first = checks.first {
       VStack(alignment: .leading, spacing: 10) {
-        Text("\(checks.count) checks need your decision").font(.headline)
+        Text(checks.count == 1 ? "One check needs your decision" : "\(checks.count) checks need your decision").font(.headline)
         Text("Open each check, compare the cited evidence with the originals and submit your decision. If you can’t verify it, choose hold or request changes.")
         Button("Open next check") { Task { await desk.open(first) } }.buttonStyle(.borderedProminent)
         DisclosureGroup("All outstanding checks") {
@@ -461,9 +480,17 @@ struct DeskReview: View {
              && step?.assignment?.mobile?.outcome != "held" && step?.assignment?.remoteHint == nil {
           Text(prepared ? TakeDraft.nextStep : request.label).font(.body)
         }
+        if request.label.hasPrefix("Prioritized"), step?.assignment?.remoteHint != nil {
+          Label("Production has your help request", systemImage: "flag")
+        }
         if let step {
           nextStep(step)
           if step.ok == false && step.assignment == nil { checkControl(step) }
+        }
+        if productionPhase != .running && productionPhase != .checking &&
+          (step?.assignment?.mobile == nil || step?.assignment?.mobile?.outcome != nil ||
+           step?.assignment?.generation?.state == "held" || productionPhase == .access) {
+          productionHelp
         }
         productionDetails(step)
       }.frame(maxWidth: .infinity, alignment: .leading).padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 12))

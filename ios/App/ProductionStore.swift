@@ -628,7 +628,7 @@ struct DeskAssignment: Codable {
       case .fits: "Fits the slot · Verify performance"
       case .timing: "\(overMS ?? 0) ms over"
       case .source: "Find a recording"
-      case .unchecked: "Check archive"
+      case .unchecked: "Archive check pending"
       }
     }
   }
@@ -656,6 +656,15 @@ struct DeskAssignment: Codable {
   var episodeReview: String? = nil
   var remoteHint: String? {
     guard mobile == nil else { return nil }
+    if remoteRequested == true, remoteStatus == .clearance, !cues.isEmpty {
+      if cues.allSatisfy({ $0.state == .unchecked }) {
+        return "Your request arrived. Production needs to check the archive for these lines. No recordings are ready here yet."
+      }
+      if cues.allSatisfy({ $0.state == .source }) {
+        return "Your request arrived. Production needs recordings for these lines. This request placed no order."
+      }
+      return "Your request arrived. Production needs to verify the available takes and clear a private copy."
+    }
     if let remoteStatus { return remoteStatus.message }
     return remoteRequested == true ? "Waiting for production to clear a private copy." :
       "Open to request a private copy on this device."
@@ -783,7 +792,13 @@ struct DeskStep: Codable {
         if offer.listen { return "Episode audio" }
         return offer.required.isEmpty ? "Request recordings" : "Audition and choose takes"
       }
-      if assignment.remoteRequested == true { return "Remote review requested" }
+      if assignment.remoteRequested == true {
+        switch assignment.remoteStatus {
+        case .repair: return "Audio delivery needs attention"
+        case .transfer: return "Sending review audio"
+        default: return assignment.deliveryKey == nil ? "With production" : "Private copy requested"
+        }
+      }
       return kind == .listen ? "Independent first listen" : "Review recording candidates"
     }
     if ok == false { return "Mac check failed" }
@@ -2484,14 +2499,21 @@ extension ProductionDesk {
     try add(row, action: "note", text: "Recheck this edition and prepare the next handoff",
       anchor: ["recheckV1": key])
   }
+  func productionRequest(_ row: DeskItem, key: String) -> DeskEvent? {
+    notes.first { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
+      $0.author == Self.author && $0.action == "note" && $0.anchor == ["priorityV1": key] }
+  }
   func hasFollowUp(_ row: DeskItem, key: String) -> Bool {
-    notes.contains { $0.item == row.id && $0.revision == row.revision &&
-      $0.author == Self.author && $0.action == "note" && $0.anchor["priorityV1"] == key }
+    productionRequest(row, key: key) != nil
   }
   func prioritize(_ row: DeskItem, key: String) throws {
     guard paired, doc?.requests[row.id]?.state == .waiting, doc?.followUps?[row.id] == key,
       !hasFollowUp(row, key: key) else { throw ReviewError("Sync to check this request.") }
-    try add(row, action: "note", text: "Prioritize this production blocker", anchor: ["priorityV1": key])
+    let job = doc?.steps?[row.id]?.assignment
+    let text = job?.remoteRequested == true
+      ? "Please prioritize this review request and check what is missing for private playback. No spending or sharing approval."
+      : "Please prioritize this production blocker and identify the next action."
+    try add(row, action: "note", text: text, anchor: ["priorityV1": key])
   }
   func sendFeedback(to selected: URL? = nil, enrollDrive: Bool = false) async throws {
     guard indexOnly, let d = doc else { return }

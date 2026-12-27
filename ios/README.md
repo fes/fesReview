@@ -87,7 +87,9 @@ If the folder moved or permission expired, use **⋯ → Choose Video Folder**. 
 
 Each ZIP contains the review, referenced recordings, stills and editable markings. The movie is separate. fesReview checks every entry against its source before placing the ZIP in **Exports**. Exporting the same review again reuses an intact local ZIP. Changed reviews get a new filename. Files in **Exports** are snapshots and can contain older or deleted notes. Delete unneeded ZIPs in Files once you have confirmed your backup. Deleting the app removes its local exports.
 
-fesReview requests limited background time to finish active file transfers and verification. If interrupted, reopen the review and retry. The selected file provider manages the network upload. For an independent backup, keep a copy outside the app.
+For a connected review library, tap the status beside **Sync** and enable **Background Sync** on each device you want to use. This allows iOS to refresh the current library and use its existing feedback permissions while you’re away. With a direct Google Drive connection, iOS can carry media downloads and signed feedback uploads across app suspension. Reopen and sync after a force quit. Only the matching receipt confirms delivery.
+
+For local exports and Files transfers, fesReview requests limited background time to finish copying and verification. If interrupted, reopen the review and retry. The selected file provider manages the network upload. For an independent backup, keep a copy outside the app.
 
 ## Review offline
 

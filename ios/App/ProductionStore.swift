@@ -1107,6 +1107,7 @@ final class ProductionDesk: ObservableObject {
   @Published var busy = false
   @Published var sendIssue: String?
   @Published var indexIssue: String?
+  @Published var refreshIssue: String?
   #if REVIEW_SMOKE && targetEnvironment(simulator)
   var afterFeedbackExport: (() -> Void)?
   var simulateReadInterruptions = 0
@@ -1165,7 +1166,12 @@ final class ProductionDesk: ObservableObject {
   func pollWhileActive() async {
     unchangedChecks = 0
     while !Task.isCancelled {
-      await sync(quiet: true)
+      if backgroundEnabled {
+        // Changing scene phase cancels this polling loop, not an in-flight transfer.
+        await Task { await sync(quiet: true) }.value
+      } else {
+        await sync(quiet: true)
+      }
       // Wake sooner when a save, reconnect or manual refresh resets the interval.
       let start = ContinuousClock.now
       while !Task.isCancelled {
@@ -1317,6 +1323,7 @@ final class ProductionDesk: ObservableObject {
   }
   func disconnect() {
     guard !busy, let doc else { return }
+    setBackground(false)
     stopSending()
     DriveLibrary.forget(doc.id)
     DeskCredential.clear(doc.id)
@@ -1335,6 +1342,7 @@ final class ProductionDesk: ObservableObject {
         DeskStore.bytes(folder.appendingPathComponent("production.json")))
       let feedback = try DeskStore.events(folder, d)
       verifiedIndex = nil
+      refreshIssue = nil
       unchangedChecks = 0
       path = []
       doc = d
@@ -1350,6 +1358,8 @@ final class ProductionDesk: ObservableObject {
     row.media.allSatisfy { FileManager.default.fileExists(atPath: file($0.file).path) }
   }
   func open(_ item: DeskItem, navigate: Bool = true) async {
+    let transfer = !available(item) && backgroundEnabled ? BackgroundTransfer.hold("Download review") : nil
+    defer { transfer?.finish() }
     if !available(item), usesDrive, let id = doc?.id {
       guard !busy, doc?.items.contains(item) == true else { return }
       busy = true
@@ -1468,7 +1478,8 @@ final class ProductionDesk: ObservableObject {
     guard let manifest = files["production.json"] else { throw ReviewError("No accessible production.json in this Drive folder.") }
     let mirror = DeskStore.base.appendingPathComponent(".drive-" + DeskStore.hash(Data(binding.drive.folder.utf8)), isDirectory: true)
     try LocalReviews.ensureDirectory(mirror)
-    try await api.fetch(manifest, to: mirror)
+    try await api.fetch(manifest, to: mirror, library: connecting ? nil : doc?.id)
+    try Task.checkCancellation()
     let path = mirror.appendingPathComponent(manifest.name)
     if connecting {
       let incoming = try DeskStore.manifest(DeskStore.bytes(path))
@@ -1509,7 +1520,8 @@ final class ProductionDesk: ObservableObject {
     }
     guard !busy, folder != nil || index != nil || libraryFolder != nil || doc != nil || drive != nil else { return }
     busy = true
-    defer { busy = false }
+    let transfer = backgroundEnabled ? BackgroundTransfer.hold("Sync reviews") : nil
+    defer { transfer?.finish(); busy = false }
     do {
       let existing = doc?.id
       if !quiet || index != nil || folder != nil || drive != nil { unchangedChecks = 0 }
@@ -1871,6 +1883,7 @@ extension ProductionDesk {
     sendingGeneration = UUID()
     unchangedChecks = 0
     guard let id = doc?.id else { return }
+    DriveTransfers.shared.cancel(library: id, uploadsOnly: true)
     if let link = autoLink, let request = link.pairing, pairingPending,
       let data = try? JSONEncoder().encode(request) {
       UserDefaults.standard.set(data, forKey: "stoppedPair." + id + "." + link.identifier)
@@ -2157,6 +2170,7 @@ extension ProductionDesk {
     let generation = sendingGeneration
     let dir = root, author = Self.author
     var saved = try await retryProvider {
+      try Task.checkCancellation()
       guard generation == sendingGeneration, doc?.id == d.id, indexOnly else {
         throw CancellationError()
       }

@@ -15,9 +15,10 @@ func timecode(_ seconds: Double) -> String {
 
 @main
 struct FesReviewApp: App {
+    @UIApplicationDelegateAdaptor(DeskAppDelegate.self) private var appDelegate
     var body: some Scene {
         WindowGroup {
-            LibraryView()
+            LibraryView(desk: appDelegate.desk)
                 .preferredColorScheme(.dark)
                 .tint(.accent)
         }
@@ -31,7 +32,7 @@ struct LibraryView: View {
         let projects: [String]
         var id: URL { directory }
     }
-    @StateObject private var desk = ProductionDesk()
+    @ObservedObject var desk: ProductionDesk
     #if REVIEW_SMOKE
     @State private var showDesk = false
     #else
@@ -113,6 +114,7 @@ struct LibraryView: View {
         .onOpenURL { url in receive(url) }
         .onChange(of: phase) { _, value in
             if value == .active { projects = ProjectLibrary() }
+            if value == .background { DeskRefresh.schedule(desk) }
         }
         .alert("Delete local copy?", isPresented: Binding(
             get: { deleteProject != nil }, set: { if !$0 { deleteProject = nil } }

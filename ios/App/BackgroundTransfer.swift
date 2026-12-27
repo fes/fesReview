@@ -7,7 +7,7 @@ final class BackgroundTransfer {
     private var identifier: UIBackgroundTaskIdentifier = .invalid
     private var cancel: (() -> Void)?
 
-    private func finish() {
+    func finish() {
         cancel = nil
         guard identifier != .invalid else { return }
         let task = identifier
@@ -15,9 +15,7 @@ final class BackgroundTransfer {
         UIApplication.shared.endBackgroundTask(task)
     }
 
-    static func run<Value: Sendable>(
-        _ name: String, operation: @escaping @Sendable () throws -> Value
-    ) async throws -> Value {
+    static func hold(_ name: String) -> BackgroundTransfer {
         let transfer = BackgroundTransfer()
         transfer.identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak transfer] in
             MainActor.assumeIsolated {
@@ -25,6 +23,13 @@ final class BackgroundTransfer {
                 transfer?.finish()
             }
         }
+        return transfer
+    }
+
+    static func run<Value: Sendable>(
+        _ name: String, operation: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+        let transfer = hold(name)
         defer { transfer.finish() }
         let worker = Task.detached(priority: .userInitiated) { try operation() }
         transfer.cancel = { worker.cancel() }

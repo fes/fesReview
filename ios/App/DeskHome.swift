@@ -74,36 +74,32 @@ struct DeskHome: View {
     return DeskActivity.Display.allCases
   }
   @ViewBuilder private var productionSummary: some View {
-    if desk.doc?.activity?.isEmpty == false {
-      let counts = Dictionary(grouping: waiting, by: phase)
-      DeskSection(libraryID, "work.activity", "Production activity") {
-        Text("Production tasks by status").font(.caption).foregroundStyle(.secondary)
-        ForEach(phases, id: \.self) { state in
-          if let rows = counts[state] {
-            Button { browse("", state.rawValue) } label: {
-              HStack {
-                Label(state.rawValue, systemImage: state.icon)
-                Spacer()
-                Text(String(rows.count)).monospacedDigit()
-                Image(systemName: "chevron.right").font(.caption)
-              }
-            }.foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
-              .accessibilityLabel("\(state.rawValue), \(rows.count)")
+    let counts = Dictionary(grouping: waiting, by: phase)
+    Text("Production tasks by status").font(.caption).foregroundStyle(.secondary)
+    ForEach(phases, id: \.self) { state in
+      if let rows = counts[state] {
+        Button { browse("", state.rawValue) } label: {
+          HStack {
+            Label(state.rawValue, systemImage: state.icon)
+            Spacer()
+            Text(String(rows.count)).monospacedDigit()
+            Image(systemName: "chevron.right").font(.caption)
           }
-        }
-        if let reported = desk.doc?.reported {
-          VStack(alignment: .leading, spacing: 4) {
-            Text("Service report · " + Date(timeIntervalSince1970: Double(reported))
-              .formatted(date: .abbreviated, time: .shortened))
-            if let seen = desk.doc?.workerSeen {
-              Text("Last automated job · " + Date(timeIntervalSince1970: Double(seen))
-                .formatted(date: .abbreviated, time: .shortened))
-            } else {
-              Text("No automated job reported")
-            }
-          }.font(.caption).foregroundStyle(.secondary)
-        }
+        }.foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
+          .accessibilityLabel("\(state.rawValue), \(rows.count)")
       }
+    }
+    if let reported = desk.doc?.reported {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("Service report · " + Date(timeIntervalSince1970: Double(reported))
+          .formatted(date: .abbreviated, time: .shortened))
+        if let seen = desk.doc?.workerSeen {
+          Text("Last automated job · " + Date(timeIntervalSince1970: Double(seen))
+            .formatted(date: .abbreviated, time: .shortened))
+        } else {
+          Text("No automated job reported")
+        }
+      }.font(.caption).foregroundStyle(.secondary)
     }
   }
   private var shows: [String] { Set(items.map(\.show).filter { !$0.isEmpty }).sorted() }
@@ -129,6 +125,7 @@ struct DeskHome: View {
   @State private var disconnect = false
   @State private var confirmStop = false
   @State private var tab = 0
+  @State private var arranging = false
   @State private var filter = ""
   @State private var managing = false
   @State private var nativeDrive = false
@@ -142,12 +139,13 @@ struct DeskHome: View {
     desk.doc?.assigned(desk.notes, author: ProductionDesk.author) ?? []
   }
   private var pending: [DeskItem] { due.filter { !desk.decisionRestricted($0) } }
-  private var groups: [String: [DeskItem]] {
+  private func groups(filtered: Bool) -> [String: [DeskItem]] {
     let current = Set(latest.map(\.id))
     let active = Set(pending.map(\.id))
     let lookup = requests
     let list = items.filter { item in
       if item.kind == "classification" && !current.contains(item.id) { return false }
+      if !filtered { return true }
       if !show.isEmpty && item.show != show { return false }
       let state = lookup[item.id]?.state ?? .history
       if category == "Assigned to me" && !active.contains(item.id) { return false }
@@ -172,38 +170,33 @@ struct DeskHome: View {
     return Dictionary(grouping: list, by: { $0.path.isEmpty ? "Shared assets" : $0.path })
   }
   @ViewBuilder private var seriesRows: some View {
-    if !shows.isEmpty {
-      DeskSection(libraryID, "browse.productions", "Productions · \(shows.count)") {
-        ForEach(shows, id: \.self) { name in
-          Button {
-            browse(name, indexed ? "Current" : "All")
-          } label: {
-            HStack {
-              Image(systemName: "rectangle.stack.fill")
-              VStack(alignment: .leading, spacing: 4) {
-                Text(name).font(.headline).foregroundStyle(.white)
-                let members = items.filter { $0.show == name }
-                let count = Set(members.filter { !$0.episode.isEmpty }.map(\.path)).count
-                let programs = count == 1 ? "1 program" : "\(count) programs"
-                let assigned = pending.filter { $0.show == name }.count
-                let held = waiting.filter { $0.show == name }
-                let breakdown = phases.compactMap { state -> String? in
-                  let n = held.filter { phase($0) == state }.count
-                  return n == 0 ? nil : " · \(n) " + (state == .unknown ? "waiting" : state.rawValue.lowercased())
-                }.joined()
-                Text(programs + (assigned > 0 ? " · \(assigned) to review" : "") + breakdown)
-                  .font(.caption).foregroundStyle(.white.opacity(0.72))
-              }
-              Spacer()
-              Image(systemName: "chevron.right")
-            }.padding(.vertical, 5)
+    ForEach(shows, id: \.self) { name in
+      Button {
+        browse(name, indexed ? "Current" : "All")
+      } label: {
+        HStack {
+          Image(systemName: "rectangle.stack.fill")
+          VStack(alignment: .leading, spacing: 4) {
+            Text(name).font(.headline).foregroundStyle(.white)
+            let members = items.filter { $0.show == name }
+            let count = Set(members.filter { !$0.episode.isEmpty }.map(\.path)).count
+            let programs = count == 1 ? "1 program" : "\(count) programs"
+            let assigned = pending.filter { $0.show == name }.count
+            let held = waiting.filter { $0.show == name }
+            let breakdown = phases.compactMap { state -> String? in
+              let n = held.filter { phase($0) == state }.count
+              return n == 0 ? nil : " · \(n) " + (state == .unknown ? "waiting" : state.rawValue.lowercased())
+            }.joined()
+            Text(programs + (assigned > 0 ? " · \(assigned) to review" : "") + breakdown)
+              .font(.caption).foregroundStyle(.white.opacity(0.72))
           }
-        }
+          Spacer()
+          Image(systemName: "chevron.right")
+        }.padding(.vertical, 5)
       }
     }
   }
-  @ViewBuilder private var catalog: some View {
-    let sections = groups
+  @ViewBuilder private var catalogControls: some View {
     HStack {
       Menu {
         Button("All productions") { show = "" }
@@ -223,20 +216,24 @@ struct DeskHome: View {
       }
     }.buttonStyle(.borderless).listRowBackground(Color.panel)
     TextField("Find a title, episode or format", text: $filter).listRowBackground(Color.panel)
-    if show.isEmpty && category == "All" && filter.isEmpty { seriesRows }
-    if sections.isEmpty { Text("No matching items").foregroundStyle(.secondary) }
-    ForEach(sections.keys.sorted(), id: \.self) { name in
-      let rows = sections[name] ?? []
-      DeskSection(libraryID, "browse.path." + name, "\(name) · \(rows.count)") {
-        ForEach(rows) { row($0) }
-      }
-    }
   }
-  @ViewBuilder private var feedbackRows: some View {
+  private func browseCategories(filtered: Bool) -> [DeskCategory] {
+    var rows = [DeskCategory]()
+    if !shows.isEmpty && (!filtered || (show.isEmpty && category == "All" && filter.isEmpty)) {
+      rows.append(.init("browse.productions", "Productions · \(shows.count)", .productions))
+    }
+    let sections = groups(filtered: filtered)
+    for name in sections.keys.sorted() {
+      let matches = sections[name] ?? []
+      rows.append(.init("browse.path." + name, "\(name) · \(matches.count)", .items(matches)))
+    }
+    return rows
+  }
+  private func feedbackCategories(filtered: Bool) -> [DeskCategory] {
     let lookup = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
     let matches = desk.notes.filter { event in
       guard let item = lookup[event.item] else { return false }
-      return filter.isEmpty || [item.path, item.title, event.text].contains {
+      return !filtered || filter.isEmpty || [item.path, item.title, event.text].contains {
         $0.localizedCaseInsensitiveContains(filter)
       }
     }
@@ -250,33 +247,97 @@ struct DeskHome: View {
       let b = sections[$1]?.first?.created ?? 0
       return a == b ? $0 < $1 : a > b
     }
-    TextField("Search feedback, titles or episodes", text: $filter).listRowBackground(Color.panel)
-    if matches.isEmpty {
-      Text(filter.isEmpty ? "No feedback yet." : "No matching feedback").listRowBackground(Color.panel)
-    }
-    ForEach(names, id: \.self) { name in
+    return names.map { name in
       let rows = sections[name] ?? []
-      DeskSection(libraryID, "notes.path." + name, "\(name) · \(rows.count)") {
-        ForEach(rows) { entry($0) }
-      }
+      return DeskCategory("notes.path." + name, "\(name) · \(rows.count)", .events(rows))
     }
   }
-  private var decisionRows: some View {
-    Group {
-      DeskSection(libraryID, "work.due", "Needs your review · \(pending.count)") {
-        ForEach(pending.filter { $0.decisionMode != .stage }) { row($0) }
-        let stages = Dictionary(grouping:pending.filter { $0.decisionMode == .stage }, by: \.path)
-        ForEach(stages.keys.sorted(), id: \.self) { name in
-          if let rows = stages[name] {
-            DeskSection(libraryID, "work.stage." + name, "\(name) · \(rows.count) checks", nested: true) {
-              ForEach(rows) { row($0) }
-            }
-          }
+  @ViewBuilder private var decisionRows: some View {
+    ForEach(pending.filter { $0.decisionMode != .stage }) { row($0) }
+    let stages = Dictionary(grouping:pending.filter { $0.decisionMode == .stage }, by: \.path)
+    ForEach(stages.keys.sorted(), id: \.self) { name in
+      if let rows = stages[name] {
+        DeskSection(libraryID, "work.stage." + name, "\(name) · \(rows.count) checks", nested: true) {
+          ForEach(rows) { row($0) }
         }
-        if pending.isEmpty { Text(waiting.isEmpty ? "No new requests" : "No decisions assigned.").foregroundStyle(.secondary) }
+      }
+    }
+    if pending.isEmpty { Text(waiting.isEmpty ? "No new requests" : "No decisions assigned.").foregroundStyle(.secondary) }
+  }
+  private func workCategories(_ doc: DeskManifest) -> [DeskCategory] {
+    var rows = [DeskCategory("work.due", "Needs your review · \(pending.count)", .due)]
+    if let id = UserDefaults.standard.string(forKey: "last." + doc.id),
+      let item = doc.resumable(id), item.decisionMode == nil || desk.decisionStatus(item) == nil {
+      rows.append(.init("work.continue", "Continue reviewing", .items([item])))
+    }
+    if ideaReplies > 0 || !ideas.inbox.isEmpty {
+      rows.append(.init("work.ideas", "Ideas", .ideas))
+    }
+    let tasks = Dictionary(grouping: waiting, by: phase)
+    for state in phases {
+      if let matches = tasks[state] {
+        rows.append(.init("work.phase." + state.rawValue, "\(state.rawValue) · \(matches.count)", .items(matches)))
+      }
+    }
+    let denied = due.filter { desk.decisionRestricted($0) }
+    if !denied.isEmpty {
+      rows.append(.init("work.access", "Access needed · Decisions · \(denied.count)", .access(denied)))
+    }
+    if latest.contains(where: { $0.kind == "classification" }) {
+      rows.append(.init("work.permissions", "Browse AI review permissions", .permissions))
+    }
+    let saved = submitted
+    if !saved.isEmpty {
+      rows.append(.init("work.saved", "Saved decisions · \(saved.count)", .saved(saved)))
+    }
+    let verified = Set(desk.notes.filter { $0.action == "verified" }.compactMap(\.parent))
+    let follow = desk.notes.filter { $0.action == "ready" && !verified.contains($0.id) }
+    if !follow.isEmpty {
+      rows.append(.init("work.verify", "Ready to verify · \(follow.count)", .events(follow)))
+    }
+    if doc.activity?.isEmpty == false {
+      rows.append(.init("work.activity", "Production activity", .activity))
+    }
+    if indexed { rows.append(.init("work.history", "Previous reviews", .history)) }
+    return rows
+  }
+
+  @ViewBuilder private func categoryRows(_ category: DeskCategory) -> some View {
+    switch category.rows {
+    case .ideas:
+      Button { showingIdeas = true } label: {
+        Label("Ideas · \(ideas.inbox.count) in Inbox · \(ideaReplies) to answer", systemImage: "lightbulb")
+      }.listRowBackground(Color.panel)
+    case .permissions:
+      Button("Browse AI review permissions") { browse("") }.listRowBackground(Color.panel)
+    case .history:
+      Button("Previous reviews", systemImage: "clock.arrow.circlepath") { browse("", "History") }
+        .listRowBackground(Color.panel)
+    default:
+      DeskSection(libraryID, category.key, category.title) {
+        switch category.rows {
+        case .due: decisionRows
+        case .activity: productionSummary
+        case .productions: seriesRows
+        case .items(let rows): ForEach(rows) { row($0) }
+        case .events(let rows): ForEach(rows) { entry($0) }
+        case .access(let rows):
+          Text("Ask the owner to check your role in Users & Permissions.")
+          ForEach(rows) { row($0) }
+        case .saved(let rows):
+          ForEach(rows) { row($0) }
+          if desk.indexOnly && desk.autoLink == nil && desk.pending > 0 {
+            Text("Sync only checks for updates. Return the file to production or enable Auto-Send for pending and future feedback.")
+              .font(.subheadline)
+            Button("Export pending feedback") { exporting = true }
+            Button("Set up Auto-Send") { connection = true }
+          }
+        default: EmptyView()
+        }
       }
     }
   }
+
   var body: some View {
     NavigationStack(path: $desk.path) {
       VStack(spacing: 6) {
@@ -307,75 +368,21 @@ struct DeskHome: View {
             Text("Browse").tag(1)
             Text("Notes").tag(2)
           }.pickerStyle(.segmented).padding(.horizontal)
-          List {
-            if tab == 0 {
-              decisionRows
-              if let id = UserDefaults.standard.string(forKey: "last." + doc.id),
-                let item = doc.resumable(id),
-                item.decisionMode == nil || desk.decisionStatus(item) == nil
-              {
-                DeskSection(doc.id, "work.continue", "Continue reviewing") { row(item) }
+          let categories = tab == 0 ? workCategories(doc) : tab == 1 ? browseCategories(filtered: true) : feedbackCategories(filtered: true)
+          DeskCategoryList(library: doc.id, tab: tab, categories: categories, arranging: $arranging, all: {
+            tab == 0 ? categories : tab == 1 ? browseCategories(filtered: false) : feedbackCategories(filtered: false)
+          }) {
+            if tab == 1 {
+              catalogControls
+              if categories.isEmpty { Text("No matching items").foregroundStyle(.secondary) }
+            } else if tab == 2 {
+              TextField("Search feedback, titles or episodes", text: $filter).listRowBackground(Color.panel)
+              if categories.isEmpty {
+                Text(filter.isEmpty ? "No feedback yet." : "No matching feedback").listRowBackground(Color.panel)
               }
-              if ideaReplies > 0 || !ideas.inbox.isEmpty {
-                Button { showingIdeas = true } label: {
-                  Label("Ideas · \(ideas.inbox.count) in Inbox · \(ideaReplies) to answer", systemImage: "lightbulb")
-                }.listRowBackground(Color.panel)
-              }
-              let tasks = Dictionary(grouping: waiting, by: phase)
-              if !tasks.isEmpty {
-                ForEach(phases, id: \.self) { state in
-                  if let rows = tasks[state] {
-                    DeskSection(doc.id, "work.phase." + state.rawValue, "\(state.rawValue) · \(rows.count)") {
-                      ForEach(rows) { row($0) }
-                    }
-                  }
-                }
-              }
-              let denied = due.filter { desk.decisionRestricted($0) }
-              if !denied.isEmpty {
-                DeskSection(doc.id, "work.access", "Access needed · Decisions · \(denied.count)") {
-                  Text("Ask the owner to check your role in Users & Permissions.")
-                  ForEach(denied) { row($0) }
-                }
-              }
-              if latest.contains(where: { $0.kind == "classification" }) {
-                Button("Browse AI review permissions") { browse("") }.listRowBackground(Color.panel)
-              }
-              if !submitted.isEmpty {
-                DeskSection(doc.id, "work.saved", "Saved decisions · \(submitted.count)") {
-                  ForEach(submitted) { row($0) }
-                  if desk.indexOnly && desk.autoLink == nil && desk.pending > 0 {
-                    Text("Sync only checks for updates. Return the file to production or enable Auto-Send for pending and future feedback.")
-                      .font(.subheadline)
-                    Button("Export pending feedback") { exporting = true }
-                    Button("Set up Auto-Send") { connection = true }
-                  }
-                }
-              }
-              let follow = desk.notes.filter { event in
-                event.action == "ready"
-                  && !desk.notes.contains(where: { reply in
-                    reply.parent == event.id && reply.action == "verified"
-                  })
-              }
-              if !follow.isEmpty {
-                DeskSection(doc.id, "work.verify", "Ready to verify · \(follow.count)") {
-                  ForEach(follow) { entry($0) }
-                }
-              }
-              productionSummary
-              if indexed {
-                Button("Previous reviews", systemImage: "clock.arrow.circlepath") {
-                  browse("", "History")
-                }
-                .listRowBackground(Color.panel)
-              }
-            } else if tab == 1 {
-              catalog
-            } else {
-              feedbackRows
             }
-          }.listSectionSpacing(.compact).scrollContentBackground(.hidden).id(doc.id)
+          } row: { categoryRows($0) }
+          .id("\(doc.id).\(tab)")
         } else {
           Spacer()
           Image(systemName: "rectangle.stack").font(.system(size: 54)).foregroundStyle(Color.accent)
@@ -402,6 +409,9 @@ struct DeskHome: View {
           }
           ToolbarItem(placement: .primaryAction) {
             Menu {
+              if desk.doc != nil {
+                Button("Reorder Categories", systemImage: "arrow.up.arrow.down") { arranging = true }
+              }
               Button("Open library", systemImage: "doc") { openingIndex = true }
               Button("Connection", systemImage: "gearshape") { connection = true }
               if let me = desk.autoLink?.identifier, desk.doc?.administration?.admins.contains(me) == true, desk.paired {
@@ -430,7 +440,9 @@ struct DeskHome: View {
           ideas.refresh()
           #if REVIEW_SMOKE && targetEnvironment(simulator)
           if let selected = ProcessInfo.processInfo.environment["REVIEW_DESK_TAB"].flatMap(Int.init) {
-            tab = selected
+            tab = (0...2).contains(selected) ? selected : 0
+            connection = ProcessInfo.processInfo.environment["REVIEW_CONNECTION"] != nil
+            arranging = ProcessInfo.processInfo.environment["REVIEW_REORDER"] != nil
           }
           if ProcessInfo.processInfo.environment["REVIEW_IDEAS"] != nil { showingIdeas = true }
           #endif
@@ -452,6 +464,7 @@ struct DeskHome: View {
     .activityClock(desk.doc, time: $activityTime)
     .onChange(of: desk.doc?.id) { _, _ in
       connection = false
+      arranging = false
       pairingCode = ""
       show = ""
       category = "All"
@@ -462,7 +475,7 @@ struct DeskHome: View {
       Button("Choose feedback file") { choosingFeedback = true }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("Choose this device’s -feedback.json file beside production.json. This sends your pending and future feedback, including attachments, while the app is open. Use a different file on each device. Confirm the pairing ID with the operator to enable automatic processing.")
+      Text("Choose this device’s -feedback.json file beside production.json. This sends your pending and future feedback, including attachments, when you sync. Background Sync can also send them while you’re away. Use a different file on each device. Confirm the pairing ID with the operator to enable automatic processing.")
     }
     .fileImporter(isPresented: $choosingFeedback, allowedContentTypes: [.json]) { result in
       if case .success(let url) = result { Task { await desk.connectFeedback(url) } }
@@ -586,6 +599,22 @@ struct DeskHome: View {
                 if desk.pairingPending { confirmStop = true } else { desk.stopSending() }
               }
             }
+          }
+        }
+        if desk.connected {
+          Section {
+            Toggle("Background Sync", isOn: Binding(
+              get: { desk.backgroundEnabled }, set: { desk.setBackground($0) }
+            ))
+            if let issue = desk.refreshIssue {
+              Text(issue).foregroundStyle(.orange)
+            } else if desk.backgroundEnabled && UIApplication.shared.backgroundRefreshStatus != .available {
+              Text("Allow Background App Refresh in Settings for periodic updates.").foregroundStyle(.orange)
+            }
+          } footer: {
+            Text(desk.indexOnly && desk.autoLink == nil
+              ? "Refresh this library and continue downloads while you’re away. Feedback still requires manual export. Timing depends on iOS and your file provider."
+              : "Refresh this library, continue downloads and send pending feedback while you’re away. Timing depends on iOS and your file provider.")
           }
         }
         if let link = desk.autoLink {

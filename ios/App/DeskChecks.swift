@@ -64,11 +64,41 @@
       return (try metadata(from), reply(url))
     }
     func upload(for request: URLRequest, fromFile: URL) async throws -> (Data, URLResponse) {
-      throw ReviewError("Unexpected legacy upload.")
+      try await upload(for: request, from: Data(contentsOf: fromFile))
     }
   }
 
   extension ProductionDesk {
+    private func checkOrder(_ library: String, firstRun: Bool) throws {
+      let defaults = UserDefaults.standard
+      let key = DeskOrder.key(library, tab: 0)
+      let standard = [DeskCategory("work.due", "Due", .due), DeskCategory("work.saved", "Saved", .saved([])),
+                      DeskCategory("work.history", "Previous", .history)]
+      var draft = standard
+      draft.move(fromOffsets: IndexSet(integer: 2), toOffset: 0)
+      let current = DeskOrder(defaults.string(forKey: key) ?? "")
+      guard current.sorted(standard).map(\.id) == (firstRun ? standard : draft).map(\.id),
+        defaults.object(forKey: DeskOrder.key("other", tab: 0)) == nil,
+        defaults.object(forKey: DeskOrder.key(library, tab: 1)) == nil
+      else { throw ReviewError("Category order lost or shared between views.") }
+      if firstRun {
+        let partial = DeskOrder(current.replacingVisible([standard[2], standard[0]], in: standard))
+        guard partial.sorted(standard).map(\.id) == standard.reversed().map(\.id) else {
+          throw ReviewError("First move changed hidden categories.")
+        }
+        defaults.set(current.replacingVisible(draft, in: standard), forKey: key)
+      } else {
+        let filtered = DeskOrder(current.replacingVisible([draft[2], draft[0]], in: standard))
+        let extra = DeskCategory("work.ideas", "Ideas", .ideas)
+        let expected = [draft[2], draft[1], draft[0], extra]
+        guard filtered.sorted([extra] + standard).map(\.id) == expected.map(\.id)
+        else { throw ReviewError("Filtered move changed hidden categories.") }
+        defaults.set("", forKey: key)
+        guard DeskOrder(defaults.string(forKey: key)!).sorted(standard).map(\.id) == standard.map(\.id)
+        else { throw ReviewError("Default order was not restored.") }
+      }
+    }
+
     private func checkListenSave(_ item: DeskItem, _ offer: AudioDeskOffer, _ changed: AudioDeskOffer) throws {
       let binding = ListenDraft.key(item, offer)
       var draft = ListenDraft(binding: binding)
@@ -437,11 +467,21 @@
           let due = DeskSection(d.id, "work.due", "Needs your review") { EmptyView() }
           let other = DeskSection("other", "work.saved", "Saved decisions") { EmptyView() }
           let firstRun = step == "decisions"
+          try checkOrder(d.id, firstRun: firstRun)
           guard saved.expanded == firstRun, group.expanded == firstRun,
             stage.expanded != firstRun, feedback.expanded == firstRun,
             due.expanded, other.expanded
           else { throw ReviewError("Section preferences were lost or leaked across groups.") }
           for section in [saved, group, stage, feedback] { section.expanded.toggle() }
+
+          if firstRun {
+            guard !backgroundEnabled, await refreshInBackground() == false else {
+              throw ReviewError("Background access without consent.")
+            }
+            setBackground(true)
+            guard backgroundEnabled, !DeskRefresh.enabled("other"), autoLink == nil,
+              await refreshInBackground(), autoLink == nil else { throw ReviewError("Background access changed sending.") }
+          }
 
           let approval = try DeskItem.DecisionMode.draft.submission(
             "pass", reviewed: true, comment: "", anchor: [:])
@@ -530,8 +570,10 @@
             guard try Data(contentsOf: output) == prior else { throw ReviewError("Duplicate upload.") }
           } else {
             guard let link = autoLink, sendIssue == nil else { throw ReviewError("Lost the feedback link.") }
-            await sync(quiet: true)
-            guard pollSeconds == 45, status == "Feedback file checked", pending == 0
+            guard backgroundEnabled, await refreshInBackground() else { throw ReviewError("Background refresh lost on relaunch.") }
+            setBackground(false)
+            guard !backgroundEnabled, await refreshInBackground() == false, autoLink?.identifier == link.identifier,
+              pollSeconds == 45, status == "Feedback file checked", pending == 0
             else { throw ReviewError("Pairing retry skipped.") }
             var paired = d
             paired.processingDevices = [link.identifier]
@@ -544,7 +586,9 @@
             doc?.administration = DeskAdministration(token: "fixture", admins: [], scopes: [],
               members: [.init(id: link.identifier, user: "Tester", label: "Device", enabled: false,
                               owner: false, rules: [:], research: [])], limits: [:], history: [])
-            guard deviceDisabled, !self.paired, !canPair else { throw ReviewError("Disabled device retained access.") }
+            setBackground(true)
+            guard deviceDisabled, !self.paired, !canPair, await refreshInBackground() == false else { throw ReviewError("Disabled device retained access.") }
+            setBackground(false)
             doc = beforeDisable
             func changeState(_ state: DeskRequest.State) async throws -> DeskManifest {
               let updated = DeskManifest(work: paired.work?.map {
@@ -1091,6 +1135,8 @@
             guard sentEstimate(reference, quote), (try? respondToEstimate(reference, quote, limit: nil)) == nil
             else { throw ReviewError("Duplicate generation approval.") }
             for _ in 0..<80 where busy { try await Task.sleep(for: .milliseconds(90)) }
+            setBackground(true)
+            guard backgroundEnabled else { throw ReviewError("Missing background access.") }
             let fixture = DeskDrive.network
             let binding = DriveLibrary(drive: DeskDrive(client: "test", folder: "selected", refresh: "test"),
               writable: true, replyID: "slot")
@@ -1106,6 +1152,18 @@
             let found = try await binding.discover()
             guard found.map({ $0.id }) == ["selected"] else { throw ReviewError("Drive library discovery failed.") }
             try FileManager.default.removeItem(at: clip)
+            // A system download can finish after the process exits. The new listing
+            // still has to match, and even a matching cache key cannot bypass SHA.
+            let transfers = DriveTransfers.shared
+            let remoteID = DeskStore.hash(Data(listening.filename.utf8))
+            let url = URL(string: DeskDrive.api + "/" + remoteID + "?alt=media&supportsAllDrives=true")!
+            let key = transfers.downloadKey(url, library: d.id, checksum: listening.sha256)
+            let staged = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try second.write(to: staged)
+            try transfers.quarantine(staged, key: key)
+            guard (try? await binding.audio(listening, root: root)) == nil,
+              !FileManager.default.fileExists(atPath: clip.path)
+            else { throw ReviewError("Unverified background download installed.") }
             try await binding.audio(listening, root: root)
             try ReviewAudioFiles.cached(listening, root: root)
             let blank = try JSONSerialization.data(withJSONObject: ["format":"feedback-v1", "library":d.id, "slot":original.slot])
@@ -1125,6 +1183,18 @@
               await fixture.updates == 1 else { throw ReviewError("Drive wrote to another slot.") }
             await fixture.set([listening.filename:second])
             guard (try? await binding.audio(listening, root: root)) == nil else { throw ReviewError("Wrong Drive audio accepted.") }
+            await fixture.set(sampleFiles)
+            try audioFixture.write(to: staged)
+            try transfers.quarantine(staged, key: key)
+            try FileManager.default.removeItem(at: clip)
+            try await binding.audio(listening, root: root)
+            try ReviewAudioFiles.cached(listening, root: root)
+            setBackground(false)
+            try audioFixture.write(to: staged)
+            guard (try? transfers.quarantine(staged, key: key)) == nil else {
+              throw ReviewError("Retained a download after opting out.")
+            }
+            try FileManager.default.removeItem(at: staged)
             let blob = DeskStore.hash(second) + ".wav"
             let sound = DeskItem(id: "sound", subject: "sound", title: "Sample", kind: "audio",
               show: "", season: "", episode: "", details: "", revision: 1, refs: [], blocks: [],

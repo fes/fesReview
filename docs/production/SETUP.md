@@ -179,6 +179,8 @@ Open Productions at launch. Files returns to standalone projects. Use the librar
 
 Tap a section heading to collapse or expand its rows. This device remembers each section separately in each library. Counts stay visible when a section is collapsed. Use separate libraries for distinct audiences.
 
+To move whole sections, select **My Work**, **Browse** or **Notes**, then **… → Reorder Categories**. Drag the handles and tap **Done**, or **Cancel** to discard the draft. Each tab keeps its own order for this library on this device. Searches leave hidden categories in their saved positions. New categories appear at the end of a custom order. **Restore Default Order → Done** resets the current tab and keeps collapsed sections closed.
+
 When a form moves to History it disappears from Continue reviewing. Open the current request in My Work, even if the title and revision are unchanged. Previous forms retain their notes and queued feedback. They no longer accept new decisions.
 
 To control assignments, supply the complete optional top-level `work` list with every publish. Each entry contains an existing `item` ID, a short `label` and a `state` of `action`, `waiting`, `library` or `history`. Only current editions can be active. An empty list clears assignments. Omitted items remain in history. Libraries that never supplied a list retain legacy pending behavior. A local decision removes that item from this device's work list. The producer controls the next assignment and all formal decisions.
@@ -211,6 +213,12 @@ except plain approval, `note` must match the event text. A plain approval omits
 `block` and `quote` together when selected. The producer checks the current
 assignment, reviewer identity and scope before recording any decision.
 
+### Background Sync
+
+Tap the status beside **Sync** and turn on **Background Sync** for this library on this device. The setting starts off. Only the selected library gets periodic checks. iOS chooses when to run them. The app uses the same access and sending settings as a manual sync. An index with manual export stays manual. A writable exchange can send pending events. Disconnecting turns background sync off for that library.
+
+With a direct Google Drive connection, iOS can continue media downloads and signed Auto-Send uploads after you switch apps. Setup and sign-in need the app open. Files controls transfers through its providers and may need you to reopen the app. If you force quit, lose access or miss an update, reopen fesReview and tap **Sync**. Confirm delivery with the matching receipt before removing any pending copies.
+
 ### Auto-Send with an individual file
 
 When Files can edit a document but does not grant a writable folder, keep the existing index connection. The operator can provision a separate return file for each device in the same private folder after publishing the index. Use a new device label for a replacement device. The receiver requires the system OpenSSL tool and the existing private inbox.
@@ -220,7 +228,7 @@ python3 -B studio/folder_sync.py provision "$exchange" "$shared" "$inbox" --devi
 python3 -B studio/folder_sync.py watch "$exchange" "$shared" "$inbox"
 ```
 
-In My Work, tap the status beside Sync, choose **Enable Auto-Send** and select **tablet-feedback.json** in that library. This authorizes sending existing pending feedback and new feedback from this device. Use a separate file on a phone. The device stores its signing key in the Keychain. It writes the signed batch on connection, after saving and on foreground sync. Let Files finish uploading. A local write does not confirm delivery. Large batches over 32 MB or 512 events require manual export. If the provider cannot edit in place or refresh a bookmark, reconnect, use Export feedback, or preserve pending feedback and disconnect before using Connect writable folder. Stop Auto-Send in Connection to stop future writes. Retain the original library and pending files.
+In My Work, tap the status beside Sync, choose **Enable Auto-Send** and select **tablet-feedback.json** in that library. This authorizes sending existing pending feedback and new feedback from this device. Use a separate file on a phone. The device stores its signing key in the Keychain. It writes the signed batch on connection, after saving and during sync, including background checks if enabled. Let Files finish uploading. A local write does not confirm delivery. Large batches over 32 MB or 512 events require manual export. If the provider cannot edit in place or refresh a bookmark, reconnect, use Export feedback, or preserve pending feedback and disconnect before using Connect writable folder. Stop Auto-Send in Connection to stop future writes. Retain the original library and pending files.
 
 The receiver checks the device signature, library, slot, attachment hashes, event bytes and assignment before issuing receipts. The studio publisher should refresh index acknowledgments for file-only clients. Signed evidence and public device fingerprints stay in the private inbox. For workflows that require verified identity, independently compare the displayed pairing ID with the operator. A file or a device label alone does not authorize production. Use the studio workflow to revoke a pairing.
 

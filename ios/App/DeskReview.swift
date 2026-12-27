@@ -2519,6 +2519,8 @@ private struct DeskAudioRoom: View {
   private func verify(_ input: URL?, mode: ReviewFilePicker.Mode = .folder) async {
     loading = true
     let current = offer, dir = directory, library = directory.lastPathComponent
+    let transfer = DeskRefresh.enabled(library) ? BackgroundTransfer.hold("Download recording") : nil
+    defer { transfer?.finish() }
     reconnect = ReviewLibraryFolder.saved(library) != nil || UserDefaults.standard.data(forKey: "audio." + library) != nil
     do {
       try await Task.detached {

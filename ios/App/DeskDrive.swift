@@ -205,7 +205,7 @@ struct DeskDrive: Codable {
       } while cursor != nil
       return items
     }
-    func fetch(_ f: File, to root: URL) async throws {
+    func fetch(_ f: File, to root: URL, library: String? = nil) async throws {
       guard DriveLibrary.validID(f.id), let sha = f.sha256Checksum, DeskStore.blob(sha + ".wav"),
         !DeskStore.blob(f.name) || f.name.hasPrefix(sha + ".")
       else { throw ReviewError("Drive hasn’t verified the current file. Retry Sync.") }
@@ -225,7 +225,12 @@ struct DeskDrive: Codable {
         throw ReviewError("Unexpected Drive file size.")
       }
       let url = URL(string: DeskDrive.api + "/" + f.id + "?alt=media&supportsAllDrives=true")!
-      let (tmp, res) = try await network.download(for: request(url))
+      let (tmp, res): (URL, URLResponse)
+      if let library, DeskRefresh.enabled(library) {
+        (tmp, res) = try await DriveTransfers.shared.download(request(url), library: library, checksum: sha)
+      } else {
+        (tmp, res) = try await network.download(for: request(url))
+      }
       defer { try? FileManager.default.removeItem(at: tmp) }
       guard (res as? HTTPURLResponse)?.statusCode == 200,
         let info = try? Source.identify(tmp, name: f.name), info.sha256 == sha, info.size_bytes == size
@@ -284,7 +289,7 @@ struct DeskDrive: Codable {
     }
     let mirror = DeskStore.base.appendingPathComponent(".remote-" + folder, isDirectory: true)
     try LocalReviews.ensureDirectory(mirror)
-    try await session.fetch(manifest, to: mirror)
+    try await session.fetch(manifest, to: mirror, library: expected)
     let doc = try DeskStore.manifest(DeskStore.bytes(mirror.appendingPathComponent(manifest.name)))
     guard expected == nil || doc.id == expected else { throw ReviewError("Unexpected production.") }
     if expected == nil, UserDefaults.standard.data(forKey: "folder." + doc.id) != nil {
@@ -298,7 +303,7 @@ struct DeskDrive: Codable {
     let root = DeskStore.base.appendingPathComponent(doc.id, isDirectory: true)
     var blobs = Set(doc.items.first(where: { $0.id == request })?.media.map(\.file) ?? [])
     for (name, f) in remote where name.hasPrefix("event-") || name.hasPrefix("receipt-") {
-      try await session.fetch(f, to: mirror)
+      try await session.fetch(f, to: mirror, library: expected)
       if name.hasPrefix("event-") {
         let e = try DeskStore.event(DeskStore.bytes(mirror.appendingPathComponent(name)), doc)
         blobs.formUnion(e.attachments)
@@ -306,13 +311,14 @@ struct DeskDrive: Codable {
     }
     for name in blobs {
       guard let f = remote[name] else { throw ReviewError("Waiting for a Drive attachment.") }
-      try await session.fetch(f, to: mirror)
+      try await session.fetch(f, to: mirror, library: expected)
     }
     _ = try DeskStore.refresh(mirror, local: root, expected: doc.id, request: request)
     var sent = Set<String>()
     for e in try DeskStore.events(root, doc) where e.author == ProductionDesk.author {
       if DeskStore.received(e.id, in: root) { continue }
       for name in e.attachments + ["event-\(e.id).json"] where sent.insert(name).inserted {
+        try Task.checkCancellation()
         try await session.send(root.appendingPathComponent(name), known: remote)
       }
     }
@@ -402,7 +408,7 @@ struct DriveLibrary: Codable {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try LocalReviews.ensureDirectory(dir)
     defer { try? FileManager.default.removeItem(at: dir) }
-    try await api.fetch(file, to: dir)
+    try await api.fetch(file, to: dir, library: root.lastPathComponent)
     try ReviewAudioFiles.load(offer, from: dir.appendingPathComponent(file.name), root: root)
   }
   func media(_ item: DeskItem, root: URL) async throws {
@@ -412,7 +418,7 @@ struct DriveLibrary: Codable {
       guard let remote = listing[blob.file], DeskStore.blob(blob.file) else {
         throw ReviewError("This item is missing from the connected Drive folder. Refresh the library.")
       }
-      try await api.fetch(remote, to: root)
+      try await api.fetch(remote, to: root, library: root.lastPathComponent)
     }
   }
 }
@@ -481,7 +487,13 @@ extension DriveLibrary {
       req.httpMethod = "PUT"
       req.setValue(tag, forHTTPHeaderField: "If-Match")
       req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      let (data, reply) = try await DeskDrive.network.upload(for: req, from: payload)
+      try Task.checkCancellation()
+      let (data, reply): (Data, URLResponse)
+      if !selecting && DeskRefresh.enabled(doc.id) {
+        (data, reply) = try await DriveTransfers.shared.upload(req, file: path, library: doc.id)
+      } else {
+        (data, reply) = try await DeskDrive.network.upload(for: req, fromFile: path)
+      }
       guard (reply as? HTTPURLResponse)?.statusCode == 200,
         let written = try? JSONDecoder().decode(Metadata.self, from: data),
         written.matches(file, folder: drive.folder, checksum: DeskStore.hash(payload))
@@ -495,6 +507,7 @@ extension ProductionDesk {
   var usesDrive: Bool { doc.map { DriveLibrary.active($0.id) } ?? false }
   func useFiles() {
     guard !busy, let id = doc?.id else { return }
+    setBackground(false)
     DriveLibrary.forget(id)
     indexIssue = nil
     sendIssue = nil

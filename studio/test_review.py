@@ -148,6 +148,10 @@ class ReviewTest(unittest.TestCase):
                     media=[dict(file=c*64+".wav", label="Bell") for c in "abc"])
         form.pop("decisionMode", None)
         self.doc["items"].append(form)
+        self.doc["work"] = [dict(item=form["id"], state="action", label="Review")]
+        with self.assertRaises(ValueError):
+            r.validate(self.doc)
+        self.doc["work"].append(dict(item=parent["id"], state="waiting", label="Editor"))
         r.validate(self.doc)
         for field, value in (("revision", parent["revision"]+1), ("refs", []), ("blocks", []),
                              ("media", form["media"][:1]*3), ("media", form["media"][:2])):

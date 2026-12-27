@@ -383,6 +383,14 @@ def validate(doc):
             indexed.add(entry["item"])
     activity = doc.get("activity", {})
     waiting = {w["item"] for w in doc.get("work", []) if w["state"] == "waiting"}
+    assigned = {w["item"] for w in doc.get("work", []) if w["state"] == "action"}
+    parents = set()
+    for row in doc["items"]:
+        if (row["id"] in assigned and row["kind"] == "audio" and row["blocks"]
+                and row["blocks"][0]["id"] == "soundNotesV1"):
+            parent, = row["refs"]
+            need(parent in waiting and parent not in parents, "Expected one current sound review")
+            parents.add(parent)
     need(isinstance(activity, dict), "Invalid production activity")
     for item, update in activity.items():
         need(

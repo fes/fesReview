@@ -437,7 +437,7 @@ struct DeskReview: View {
         Label("First listen complete", systemImage: "checkmark.circle").font(.headline)
         if let saved = desk.soundEvent(form) {
           Text(desk.transferStatus(saved))
-        } else if !desk.paired || desk.restricted(item, "audio") {
+        } else if !desk.canReviewSound(form) {
           pairingHelp
         } else {
           Text("Review the short clips and choose which sounds to keep or change.")
@@ -3661,6 +3661,10 @@ struct SoundNotesReview: View {
   @State private var message: String?
   @State private var saveFailed = false
   @Environment(\.dismiss) private var dismiss
+  private var activeDraft: URL? {
+    guard desk.currentSoundReview(item), desk.canReviewSound(item), desk.soundEvent(item) == nil else { return nil }
+    return desk.soundDraft(item)
+  }
 
   var body: some View {
     ScrollView {
@@ -3670,11 +3674,10 @@ struct SoundNotesReview: View {
           Label("Sound choices saved", systemImage: "checkmark.circle.fill").font(.headline)
           Text(desk.currentSoundReview(item) ? desk.transferStatus(saved) :
             desk.doc?.requests[item.id]?.label ?? "Check My Work for the latest status.")
-          Text(saved.text)
           Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
         } else if !desk.currentSoundReview(item) {
           Text(desk.doc?.requests[item.id]?.label ?? "This review has closed. Sync for the current episode.")
-        } else if !desk.paired || desk.restricted(item, "audio") {
+        } else if !desk.canReviewSound(item) {
           Text("Connect a paired device with audio review access to submit choices.")
         } else if loaded == desk.soundDraft(item) {
           Text("Play each clip and choose what to do. This won’t change the first listen or order recordings.")
@@ -3698,13 +3701,14 @@ struct SoundNotesReview: View {
       }.frame(maxWidth: 720, alignment: .leading).padding()
     }
     .navigationTitle("Sound notes").navigationBarTitleDisplayMode(.inline)
-    .task(id: desk.soundDraft(item)) {
+    .task(id: activeDraft) {
       player.stop()
       player.completed = []
       loaded = nil
-      guard desk.currentSoundReview(item), desk.soundEvent(item) == nil, desk.paired, !desk.restricted(item, "audio") else { return }
+      message = nil
+      saveFailed = false
+      guard let url = activeDraft else { return }
       do {
-        let url = desk.soundDraft(item)
         draft = try SoundChoices.load(url)
         loaded = url
       } catch { message = "Unlock this device and reopen the review. Your draft was kept." }
@@ -3714,8 +3718,7 @@ struct SoundNotesReview: View {
     .onDisappear { player.stop() }
   }
   private func persist() {
-    guard let loaded, loaded == desk.soundDraft(item), desk.soundEvent(item) == nil,
-      desk.currentSoundReview(item) else { return }
+    guard let loaded, loaded == activeDraft else { return }
     do { try draft.save(loaded); saveFailed = false; message = nil }
     catch { saveFailed = true; message = "Couldn’t save. Keep this screen open and retry." }
   }

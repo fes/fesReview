@@ -880,7 +880,9 @@ struct DeskManifest: Codable {
     (item.questions?.isEmpty == false || item.decisionMode != nil) && isArchived(item)
   }
   func assigned(_ notes: [DeskEvent], author: String) -> [DeskItem] {
-    let decided = Set(notes.filter { $0.action == "decision" && $0.author == author }.map(\.item))
+    let decided = Set(notes.filter {
+      $0.author == author && ($0.action == "decision" || ($0.action == "note" && $0.anchor["soundNotesV1"] == $0.item))
+    }.map(\.item))
     let active = requests
     return latest.filter {
       $0.kind != "classification" && !decided.contains($0.id)
@@ -1804,7 +1806,7 @@ final class ProductionDesk: ObservableObject {
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { throw ReviewError("Enter feedback for this item.") }
     if action == "note" {
-      let audio = anchor["listenNoteV1"] != nil || anchor["releaseListenV1"] != nil || anchor["performanceV1"] != nil || anchor["audioV1"] != nil || anchor["listenerV1"] != nil
+      let audio = anchor["soundNotesV1"] != nil || anchor["listenNoteV1"] != nil || anchor["releaseListenV1"] != nil || anchor["performanceV1"] != nil || anchor["audioV1"] != nil || anchor["listenerV1"] != nil
         || anchor["assignmentV1"] != nil || anchor["remoteReviewV1"] != nil
       let order = ["recoverV1", "generationV1", "rightsV1", "rightsV2"].contains { anchor[$0] != nil }
       if (order || (anchor["audioV1"] != nil && doc.steps?[row.id]?.kind == .recordings)) && scriptHeld(row) {
@@ -2596,9 +2598,15 @@ struct SoundChoices: Codable, Equatable {
 }
 
 extension ProductionDesk {
+  func canReviewSound(_ form: DeskItem) -> Bool {
+    guard paired, let parent = doc?.items.first(where: { $0.id == form.refs.first }) else { return false }
+    return !restricted(form, "audio") && !restricted(parent, "audio")
+  }
   func soundEvent(_ form: DeskItem) -> DeskEvent? {
-    notes.first { $0.library == doc?.id && $0.item == form.id && $0.revision == form.revision &&
-      $0.action == "note" && $0.anchor["soundNotesV1"] == form.id }
+    guard canReviewSound(form) else { return nil }
+    return notes.first { $0.library == doc?.id && $0.item == form.id && $0.revision == form.revision &&
+      $0.action == "note" && $0.anchor["soundNotesV1"] == form.id &&
+      $0.author == Self.author && $0.anchor["device"] == autoLink?.identifier }
   }
   func soundDraft(_ form: DeskItem) -> URL {
     file("sound-" + DeskStore.hash(Data((form.id + "/" + (autoLink?.identifier ?? "")).utf8)) + ".json")
@@ -2608,14 +2616,14 @@ extension ProductionDesk {
     return doc.soundReview(for: parent) == form
   }
   func submitSound(_ form: DeskItem, _ draft: SoundChoices) throws {
-    guard paired, currentSoundReview(form), !restricted(form, "audio"), soundEvent(form) == nil,
+    guard canReviewSound(form), let device = autoLink?.identifier, currentSoundReview(form), soundEvent(form) == nil,
       draft.ready(form), try SoundChoices.load(soundDraft(form)) == draft
     else { throw ReviewError("Check your answers and sync for the current sound review.") }
     let summary = form.media.map { ($0.label + " · ") + (draft.picks[$0.file] == .keep ? "Keep as is" : "Request changes") }
     let text = (summary + [draft.note]).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     let packet = try JSONEncoder().encode(draft)
     try add(form, action: "note", text: text,
-      anchor: ["soundNotesV1": form.id, "response": String(decoding: packet, as: UTF8.self)])
+      anchor: ["soundNotesV1": form.id, "device": device, "response": String(decoding: packet, as: UTF8.self)])
     // The immutable event takes precedence over any draft left by an interrupted cleanup.
     try? FileManager.default.removeItem(at: soundDraft(form))
   }

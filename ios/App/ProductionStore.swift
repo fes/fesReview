@@ -887,6 +887,26 @@ struct PictureDispatch: Codable {
   }
 }
 
+extension PictureDispatch {
+  private struct Field: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { return nil }
+  }
+
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: Field.self)
+    guard Set(fields.allKeys.map(\.stringValue)) == ["key", "shots", "state"] else {
+      throw ReviewError("Invalid storyboard dispatch fields.")
+    }
+    let data = try decoder.container(keyedBy: CodingKeys.self)
+    key = try data.decode(String.self, forKey: .key)
+    state = try data.decode(State.self, forKey: .state)
+    shots = try data.decode(Int.self, forKey: .shots)
+  }
+}
+
 struct DeskManifest: Codable {
   var pictureDispatch: [String: PictureDispatch]? = nil
   var applications: [String: ApplicationResult]? = nil

@@ -1621,6 +1621,11 @@
             try await checkBackgroundAudio()
             let beforeDispatch = doc
             let pictureKey = String(repeating: "d", count: 64)
+            let badDispatch = try JSONSerialization.data(withJSONObject: [
+              "key":pictureKey, "state":"ready", "shots":7, "path":"private"
+            ])
+            guard (try? JSONDecoder().decode(PictureDispatch.self, from: badDispatch)) == nil
+              else { throw ReviewError("Unexpected dispatch fields.") }
             var picture = expanded
             picture.pictureDispatch = [reference.id: .init(key: pictureKey, state: .ready, shots: 7)]
             doc = try DeskStore.manifest(JSONEncoder().encode(picture))
@@ -1632,6 +1637,10 @@
             try dispatchPicture(reference, key: pictureKey)
             guard pictureEvent(reference, key: pictureKey)?.anchor == ["pictureDispatchV1":pictureKey],
               (try? dispatchPicture(reference, key: pictureKey)) == nil else { throw ReviewError("Duplicate dispatch.") }
+            doc?.pictureDispatch = [reference.id: .init(key: priority, state: .failed, shots: 7)]
+            guard pictureEvent(reference, key: priority) == nil,
+              doc?.pictureDispatch?[reference.id]?.actionable == true,
+              (try? dispatchPicture(reference, key: pictureKey)) == nil else { throw ReviewError("Stale dispatch retry.") }
             doc?.pictureDispatch = [reference.id: .init(key: priority, state: .complete, shots: 7)]
             guard (try? dispatchPicture(reference, key: priority)) == nil else { throw ReviewError("Repeated completed dispatch.") }
             doc = beforeDispatch

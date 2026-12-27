@@ -274,6 +274,10 @@ struct DeskReview: View {
   @ViewBuilder private func nextStep(_ step: DeskStep) -> some View {
     if productionPhase == .access {
       pairingHelp
+      if !desk.paired, !desk.deviceDisabled, !desk.restricted(item, "audio"),
+        let job = step.assignment, job.mobile == nil, job.code != nil {
+        DisclosureGroup("Mac options") { localControls(job, listen: step.kind == .listen) }
+      }
     } else if let job = step.assignment {
       assignmentControls(job, listen: step.kind == .listen)
     }

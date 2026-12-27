@@ -851,6 +851,16 @@
             guard remoteRequest(reference, job) != nil else { throw ReviewError("Unverified rejection.") }
             try JSONEncoder().encode(DeskStore.Receipt(event: remote.id, sha256: eventHash)).write(to: remoteReceipt)
             guard remoteRequest(reference, job) == nil else { throw ReviewError("Rejected request blocked retry.") }
+            rejected.applications = [remote.id: ApplicationResult(state: .superseded, sha256: eventHash)]
+            doc = rejected
+            guard remoteRequest(reference, job) == nil else { throw ReviewError("Superseded request blocked retry.") }
+            let mismatched = String(repeating: "0", count: 64)
+            var forged = DeskManifest(work: updated.work, acknowledgments: [remote.id:mismatched],
+              version: 1, id: d.id, title: d.title, items: d.items)
+            forged.applications = [remote.id: ApplicationResult(state: .rejected, sha256: mismatched)]
+            doc = forged
+            try JSONEncoder().encode(DeskStore.Receipt(event: remote.id, sha256: mismatched)).write(to: remoteReceipt)
+            guard remoteRequest(reference, job) != nil else { throw ReviewError("Accepted a substituted remote receipt.") }
             if let oldReceipt { try oldReceipt.write(to: remoteReceipt) }
             else { try FileManager.default.removeItem(at: remoteReceipt) }
             doc = currentDoc

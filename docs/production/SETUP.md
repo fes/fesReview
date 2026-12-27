@@ -319,3 +319,9 @@ If a listening copy is missing, choose **Request remote review** and sync. A com
 Open **Review performance** to listen as the editor, scrub, and tap **Flag this moment**. For individual recordings, tap **Flag** during playback or **Flag cue** on a line. Pick **Keep performance**, **Request new reading**, **Return to script** or **Request editing change**. Add text or tap **Record voice**, then **Stop recording** and **Send feedback**. Playback pauses to record the note. Saved notes appear with delivery status. The independent first-listen player and questionnaire stay separate. Keep that task for an unbriefed listener who has never heard this mix.
 
 A script request disables new recording orders on this device. Sync and check for production confirmation before assuming the receiver has stopped new work. An existing order may finish. Other notes are direction for the editor. The recording ballot, creative approval and spending permissions remain separate.
+
+### Listen with the screen locked
+
+Start playing an episode or a take in fesReview, then lock the device or switch apps. Use **Play** or **Pause** under **Private review** on the Lock Screen or in Control Center. You can also use headset controls. **Play consecutive takes** keeps the current run going across available takes. A call or disconnecting headphones pauses playback. Check the output and press Play to resume.
+
+Return to the app to flag a moment or answer questions. Locking never submits feedback. The first-listen questions unlock when the mix ends. Leave the app open until you unlock to save the latest progress. Closing the player ends the controls. The Background Sync switch only affects synchronization.

@@ -1,6 +1,76 @@
 import AVFoundation
 import Combine
 import SwiftUI
+import MediaPlayer
+
+/// Only an explicitly started audio review owns system playback controls.
+/// Never send item titles, roles, artwork or file names to the Lock Screen.
+@MainActor
+final class ReviewTransport {
+  private var targets = [(MPRemoteCommand, Any)]()
+  private var interruptions = Set<AnyCancellable>()
+  private var generation = UUID()
+  private var update: ((Bool) -> Void)?
+  private(set) var playing = false
+
+  func begin(position: Double, duration: Double, control: @escaping (Bool) -> Void) {
+    update = control
+    playing = true
+    let center = MPRemoteCommandCenter.shared()
+    if targets.isEmpty {
+      let id = generation
+      func register(_ command: MPRemoteCommand, _ play: Bool?) {
+        let target = command.addTarget { [weak self] _ in
+          Task { @MainActor in
+            guard let self, self.generation == id else { return }
+            self.request(play ?? !self.playing)
+          }
+          return .success
+        }
+        targets.append((command, target))
+      }
+      register(center.playCommand, true)
+      register(center.pauseCommand, false)
+      register(center.togglePlayPauseCommand, nil)
+      let notices = NotificationCenter.default
+      notices.publisher(for: AVAudioSession.interruptionNotification)
+        .filter { ($0.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue }
+        .merge(with: notices.publisher(for: AVAudioSession.routeChangeNotification)
+          .filter { ($0.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue })
+        .receive(on: RunLoop.main).sink { [weak self] _ in self?.request(false) }
+        .store(in: &interruptions)
+    }
+    MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+      MPMediaItemPropertyTitle: "Private review",
+      MPMediaItemPropertyPlaybackDuration: duration,
+      MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
+      MPNowPlayingInfoPropertyPlaybackRate: 1.0
+    ]
+  }
+  func request(_ play: Bool) {
+    if playing != play { update?(play) }
+  }
+  func pause(at position: Double) {
+    guard !targets.isEmpty else { return }
+    playing = false
+    let center = MPNowPlayingInfoCenter.default()
+    var info = center.nowPlayingInfo ?? [:]
+    info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
+    info[MPNowPlayingInfoPropertyPlaybackRate] = 0.0
+    center.nowPlayingInfo = info
+  }
+  func end() {
+    guard !targets.isEmpty else { return }
+    generation = UUID()
+    for (command, target) in targets { command.removeTarget(target) }
+    targets.removeAll()
+    interruptions.removeAll()
+    update = nil
+    playing = false
+    MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+  }
+}
 
 @MainActor
 final class DeskStage: ObservableObject {
@@ -21,6 +91,8 @@ final class DeskStage: ObservableObject {
   init() {
     for player in [a, b] { player.automaticallyWaitsToMinimizeStalling = false }
   }
+  let transport = ReviewTransport()
+  private(set) var audioOnly = false
   var continuousListen = false
   var projection = false
   var files = [URL]()
@@ -36,6 +108,8 @@ final class DeskStage: ObservableObject {
   func install(_ files: [URL], kind: String) async {
     guard let first = files.first else { return }
     self.files = files
+    audioOnly = kind == "audio" && files.count == 1
+    a.audiovisualBackgroundPlaybackPolicy = audioOnly ? .continuesIfPossible : .automatic
     projection = kind == "projection"
     mode = projection ? 2 : 0
     do {
@@ -95,25 +169,54 @@ final class DeskStage: ObservableObject {
     a.isMuted = mode == 1
     b.isMuted = mode != 1
   }
+  func leaveForeground() {
+    if audioOnly { tick() } else { pause() }
+  }
+  func close() {
+    pause()
+    transport.end()
+  }
   func pause() {
+    if playing && audioOnly { tickPosition() }
     a.pause()
     b.pause()
     playing = false
+    transport.pause(at: time)
   }
   func play() {
     guard duration > 0, a.currentItem?.status == .readyToPlay,
       !paired || b.currentItem?.status == .readyToPlay
     else { return }
+    if audioOnly {
+      do {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback)
+        try session.setActive(true)
+      } catch { issue = "Couldn’t start review audio. Try again."; return }
+    }
     scheduled = ProcessInfo.processInfo.systemUptime
     if time >= duration - 0.01 { time = 0 }
     let start =
       CMClockGetTime(CMClockGetHostTimeClock()) + CMTime(seconds: 0.15, preferredTimescale: 60000)
     for p in paired ? [a, b] : [a] { p.setRate(1, time: clockTime(time), atHostTime: start) }
     playing = true
+    if audioOnly {
+      transport.begin(position: time, duration: duration) { [weak self] play in
+        guard let self else { return }
+        if play { self.play() } else { self.pause() }
+      }
+    }
+  }
+  private func tickPosition() {
+    let position = a.currentTime().seconds
+    if position.isFinite && ProcessInfo.processInfo.systemUptime - scheduled > 0.16 {
+      time = min(duration, max(0, position))
+    }
   }
   func seek(_ t: Double) {
     pause()
     time = min(duration, max(0, t))
+    transport.pause(at: time)
     for p in paired ? [a, b] : [a] {
       p.seek(to: clockTime(time), toleranceBefore: .zero, toleranceAfter: .zero)
     }
@@ -289,9 +392,9 @@ struct DeskStageView: View {
         guard firstPass != nil, let current = stage.a.currentItem,
               event.object as? AVPlayerItem === current, current.status == .readyToPlay,
               stage.duration > 0, stage.a.currentTime().seconds >= stage.duration - 0.05 else { return }
-        stage.pause()
+        stage.close()
         onEnd?()
       }
-      .onDisappear { stage.pause() }
+      .onDisappear { stage.close() }
   }
 }

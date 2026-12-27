@@ -69,6 +69,63 @@
   }
 
   extension ProductionDesk {
+    private func checkBackgroundAudio() async throws {
+      guard let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String],
+            modes.contains("fetch"), modes.contains("audio") else {
+        throw ReviewError("Missing background capabilities.")
+      }
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+      defer { try? FileManager.default.removeItem(at: url) }
+      do {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+        let audio = try AVAudioFile(forWriting: url, settings: format.settings)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100 * 8)!
+        buffer.frameLength = buffer.frameCapacity
+        buffer.floatChannelData![0].update(repeating: 0, count: Int(buffer.frameLength))
+        try audio.write(from: buffer)
+      }
+      let first = DeskStage()
+      first.continuousListen = true
+      await first.install([url], kind: "audio")
+      first.play()
+      try await Task.sleep(for: .milliseconds(550))
+      first.leaveForeground()
+      let checkpoint = first.time
+      try await Task.sleep(for: .milliseconds(450))
+      first.tick()
+      guard first.audioOnly, first.playing, first.time > checkpoint, first.time < first.duration,
+            first.transport.playing, AVAudioSession.sharedInstance().category == .playback else {
+        throw ReviewError("Lock interrupted first listen.")
+      }
+      first.transport.request(false)
+      guard !first.playing && first.time > 0 else { throw ReviewError("Remote pause lost position.") }
+      first.transport.request(true)
+      guard first.playing else { throw ReviewError("Remote resume failed.") }
+      NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: nil,
+        userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+      try await Task.sleep(for: .milliseconds(150))
+      guard !first.playing else { throw ReviewError("Headphone removal kept playing.") }
+      first.close()
+      first.transport.request(true)
+      guard !first.playing else { throw ReviewError("Closed player restarted.") }
+      let take = DeskAudition()
+      take.toggle("1", url: url)
+      try await Task.sleep(for: .milliseconds(400))
+      take.transport.request(false)
+      guard !take.playing, take.position > 0, take.completed.isEmpty else {
+        throw ReviewError(take.issue ?? "Paused take incorrectly completed.")
+      }
+      take.transport.request(true)
+      guard take.playing else { throw ReviewError("Take did not resume.") }
+      NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil,
+        userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+      try await Task.sleep(for: .milliseconds(150))
+      guard !take.playing, take.completed.isEmpty else { throw ReviewError("Interrupted take counted.") }
+      take.stop()
+      take.transport.request(true)
+      guard !take.playing else { throw ReviewError("A closed take resumed.") }
+    }
+
     private func checkOrder(_ library: String, firstRun: Bool) throws {
       let defaults = UserDefaults.standard
       let key = DeskOrder.key(library, tab: 0)
@@ -1287,6 +1344,7 @@
             guard available(sound), path.last == sound.id, missing == nil else {
               throw ReviewError("Review media required a second picker.")
             }
+            try await checkBackgroundAudio()
             let editToken = String(repeating: "e", count: 64)
             let editorOffer = AudioDeskOffer(token: editToken, sha256: listening.sha256, lines: [],
               questions: [:], frames: 240, fps: 24)

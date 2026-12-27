@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>UIBackgroundModes</key>
-    <array><string>fetch</string></array>
+    <array><string>fetch</string><string>audio</string></array>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
     <array><string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string></array>
     <key>ReviewDriveClient</key>

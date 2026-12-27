@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import ZIPFoundation
 import CryptoKit
 import UniformTypeIdentifiers
@@ -662,12 +663,13 @@ struct DeskReview: View {
       }
       .activityClock(desk.doc, time: $activityTime)
       .onDisappear {
-        stage.pause()
+        stage.close()
         playback?.stop()
       }
       .onChange(of: phase) { _, p in
         if p != .active {
-          stage.pause()
+          stage.leaveForeground()
+          playback?.stop()
           if voice != nil || p == .background { cancelRetake() }
         }
       }
@@ -720,7 +722,7 @@ struct DeskReview: View {
     return VStack(alignment: .leading, spacing: 12) {
       if !hidden && (item.kind == "story" || item.kind == "direction") {
         Button("Reading copy", systemImage: "text.book.closed") {
-          stage.pause()
+          stage.close()
           playback?.stop()
           reading = true
         }.font(.subheadline.bold())
@@ -940,7 +942,7 @@ struct DeskReview: View {
   }
 
   func prepare(_ kind: String, _ initial: String, _ reply: String?) {
-    stage.pause()
+    stage.close()
     playback?.stop()
     decision = kind == "decision" ? initial.lowercased() : ""
     answers = [:]
@@ -1253,7 +1255,7 @@ struct DeskReview: View {
   }
   func openProject(_ media: DeskItem.Media) {
     guard let library = desk.doc?.id, desk.doc?.items.contains(item) == true, !opening else { return }
-    stage.pause()
+    stage.close()
     opening = true
     let url = desk.file(media.file)
     let local = desk.root
@@ -2338,13 +2340,13 @@ enum TakeSequence {
 }
 
 @MainActor
-private final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
+final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
   @Published var playing = false
   @Published var position = 0.0
   @Published var duration = 0.0
   @Published var completed = Set<String>()
-  @Published var finished: Int = 0
-  private(set) var finishedKey: String?
+  let finished = PassthroughSubject<String, Never>()
+  let transport = ReviewTransport()
   @Published var issue: String?
   var player: AVAudioPlayer?
   var active: String?
@@ -2354,6 +2356,7 @@ private final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDeleg
   func stop() {
     watch?.cancel()
     player?.stop()
+    transport.end()
     player = nil
     active = nil
     playing = false
@@ -2363,13 +2366,13 @@ private final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDeleg
 
   func toggle(_ key: String, url: URL, start: Double = 0, resuming: Bool = false) {
     if active == key && playing { pause(); return }
+    if active != key { stop() }
     do {
       let session = AVAudioSession.sharedInstance()
       try session.setCategory(.playback)
       try session.setActive(true)
       guard session.outputVolume > 0 else { throw ReviewError("Turn the volume up before listening.") }
-      if active != key || player == nil {
-        stop()
+      if player == nil {
         let audio = try AVAudioPlayer(contentsOf: url)
         guard audio.duration > 0 else { throw ReviewError("Empty recording.") }
         audio.delegate = self
@@ -2381,6 +2384,10 @@ private final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDeleg
       }
       guard let audio = player, audio.play() else { throw ReviewError("Unable to play this recording.") }
       playing = true
+      transport.begin(position: audio.currentTime, duration: duration) { [weak self] play in
+        guard let self, self.active == key else { return }
+        if play { self.toggle(key, url: url) } else { self.pause() }
+      }
       watch?.cancel()
       watch = Task { [weak self] in
         while !Task.isCancelled {
@@ -2400,17 +2407,18 @@ private final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDeleg
   func pause() {
     watch?.cancel()
     player?.pause()
+    position = player?.currentTime ?? position
     playing = false
+    transport.pause(at: position)
   }
   nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
     Task { @MainActor [weak self] in
       guard let self, self.player === player, let key = self.active else { return }
       if flag && self.uninterrupted && AVAudioSession.sharedInstance().outputVolume > 0 {
         self.completed.insert(key)
-        self.finishedKey = key
-        self.finished += 1
-      }
-      self.stop()
+        self.stop()
+        self.finished.send(key)
+      } else { self.stop() }
     }
   }
 }
@@ -2540,8 +2548,8 @@ private struct DeskAudioRoom: View {
       .onChange(of: following) { _, number in
         if let number { proxy.scrollTo(number, anchor: .center) }
       }
-      .onChange(of: player.finished) { _, _ in
-        if !offer.listen { finishTake() }
+      .onReceive(player.finished) { key in
+        if !offer.listen { finishTake(key) }
       }
       .safeAreaInset(edge: .bottom) {
         if ready && draftProblem == nil && !offer.listen && !playable.isEmpty {
@@ -2617,11 +2625,11 @@ private struct DeskAudioRoom: View {
       Text("\(selected) selected · \(choices.count - selected) new readings requested. \(selected > 0 ? "I listened to the selected takes. " : "")Send to production for validation. No credits spent.\(nonempty(reason) ? "\nNote included · " + reason : "")")
     }
     .onChange(of: phase) { _, phase in
-      if phase != .active {
-        player.pause()
-        pauseFirstListen()
-        if blind && !submitted { saveListen() }
-      }
+      if phase != .active { privateStage.leaveForeground() }
+      checkpointListen()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+      checkpointListen()
     }
     .onChange(of: desk.doc?.steps?[item.id]?.assignment?.mobile?.token) { _, token in
       if token != offer.token && !blind {
@@ -2630,7 +2638,7 @@ private struct DeskAudioRoom: View {
         dismiss()
       }
     }
-    .onDisappear { player.stop() }
+    .onDisappear { player.stop(); privateStage.close() }
   }
 
   private func verify(_ input: URL?, mode: ReviewFilePicker.Mode = .folder) async {
@@ -2684,6 +2692,7 @@ private struct DeskAudioRoom: View {
     let active = player.active == (cue == 0 ? "mix" : String(cue))
     let now = active ? (player.player?.currentTime ?? player.position) : 0
     player.pause()
+    player.transport.end()
     let limit = cue == 0 ? (offer.frames * 1000 - 1) / max(1, offer.fps) : 86_400_000
     flag(PerformanceMark(offer: offer.token, cue: cue, ms: min(limit, max(0, Int(now * 1000)))))
   }
@@ -2703,6 +2712,7 @@ private struct DeskAudioRoom: View {
           if let audio = player.player {
             audio.currentTime = start
             player.position = start
+            player.transport.pause(at: start)
           } else { player.toggle("mix", url: file(offer.sha256), start: start) }
         }
       }).accessibilityLabel("Playback position")
@@ -2740,10 +2750,18 @@ private struct DeskAudioRoom: View {
     }
   }
 
+  private func checkpointListen() {
+    guard blind, !editor, !submitted, draftProblem == nil else { return }
+    if !listen.complete {
+      privateStage.tick()
+      listen.position = max(listen.position, privateStage.time)
+    }
+    if UIApplication.shared.isProtectedDataAvailable { saveListen() }
+  }
   private func pauseFirstListen() {
     guard offer.listen, !listen.complete, privateStage.duration > 0 else { return }
     privateStage.tick()
-    privateStage.pause()
+    privateStage.close()
     listen.position = max(listen.position, privateStage.time)
   }
   private var momentsFinished: Bool {
@@ -2795,7 +2813,8 @@ private struct DeskAudioRoom: View {
     }.buttonStyle(.borderless)
   }
   @discardableResult private func saveListen() -> Bool {
-    guard offer.listen, draftProblem == nil, !submitted else { return false }
+    guard offer.listen, !editor, draftProblem == nil, !submitted else { return false }
+    guard UIApplication.shared.isProtectedDataAvailable else { saveFailed = true; return false }
     do {
       try listen.persist(directory)
       saveFailed = false
@@ -2939,8 +2958,8 @@ private struct DeskAudioRoom: View {
       following = warning
     } else if nextAfterChoice { advance(after: last) }
   }
-  private func playTake(_ number: Int) {
-    guard phase == .active, let take = offer.lines.first(where: { $0.number == number })?.take else { return }
+  private func playTake(_ number: Int, continuing: Bool = false) {
+    guard continuing || phase == .active, let take = offer.lines.first(where: { $0.number == number })?.take else { return }
     following = number
     player.toggle(String(number), url: file(take))
   }
@@ -2951,13 +2970,12 @@ private struct DeskAudioRoom: View {
     heardInRun.removeAll()
     if let first = sequence.first { playTake(first) }
   }
-  private func finishTake() {
-    guard !offer.listen, let n = sequence.first, player.finishedKey == String(n),
-      player.active == nil, phase == .active else { return }
+  private func finishTake(_ key: String) {
+    guard !offer.listen, let n = sequence.first, key == String(n), player.active == nil else { return }
     heardInRun.insert(n)
     sequence.removeFirst()
     while let next = sequence.first, choices[String(next)] != nil { sequence.removeFirst() }
-    if continuous, let next = sequence.first { playTake(next) }
+    if continuous, let next = sequence.first { playTake(next, continuing: true) }
     else { sequence.removeAll() }
   }
   private func advance(after number: Int) {

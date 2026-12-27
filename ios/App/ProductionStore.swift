@@ -671,6 +671,13 @@ struct DeskAssignment: Codable {
       if cues.allSatisfy({ $0.state == .source || $0.state == .unchecked }) {
         return "Production needs to check the archive and find missing recordings. No recordings are ready here yet."
       }
+      if cues.contains(where: { $0.state == .unchecked || $0.state == .source }) {
+        let archive = cues.contains { $0.state == .unchecked }
+        let source = cues.contains { $0.state == .source }
+        let task = archive && source ? "check the archive and find missing recordings" :
+          (archive ? "check the archive" : "find missing recordings")
+        return "Production needs to " + task + " and clear the available takes for playback."
+      }
       return "Your request arrived. Production needs to verify the available takes and clear a private copy."
     }
     if let remoteStatus { return remoteStatus.message }

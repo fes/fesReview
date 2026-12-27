@@ -1148,15 +1148,20 @@
             unchecked.remoteStatus = .clearance
             guard unchecked.remoteHint?.contains("archive") == true, comparison.heading == "With production"
               else { throw ReviewError("Missing production handoff.") }
-            var missing = DeskAssignment(token: check, state: .ready, cues: [.init(number: 2, state: .source)])
-            missing.remoteRequested = true
-            missing.remoteStatus = .clearance
-            var mixed = DeskAssignment(token: check, state: .ready, cues: unchecked.cues + [.init(number: 3, state: .source)])
-            mixed.remoteRequested = true
-            mixed.remoteStatus = .clearance
+            var noTakes = DeskAssignment(token: check, state: .ready, cues: [.init(number: 2, state: .source)])
+            noTakes.remoteRequested = true
+            noTakes.remoteStatus = .clearance
+            var partialArchive = DeskAssignment(token: check, state: .ready, cues: unchecked.cues + [.init(number: 3, state: .source)])
+            partialArchive.remoteRequested = true
+            partialArchive.remoteStatus = .clearance
+            var partialTakes = DeskAssignment(token: check, state: .ready, cues: noTakes.cues + [.init(number: 3, state: .fits)])
+            partialTakes.remoteRequested = true
+            partialTakes.remoteStatus = .clearance
+            guard partialTakes.remoteHint?.contains("missing recordings") == true
+              else { throw ReviewError("Missing recording hidden by ready take.") }
             var transfer = comparison
             transfer.assignment?.remoteStatus = .transfer
-            guard missing.remoteHint?.contains("no order") == true, mixed.remoteHint?.contains("missing recordings") == true,
+            guard noTakes.remoteHint?.contains("no order") == true, partialArchive.remoteHint?.contains("missing recordings") == true,
               transfer.heading == "Sending review audio", transfer.assignment?.remoteHint == DeskAssignment.RemoteStatus.transfer.message
               else { throw ReviewError("Incorrect remote request guidance.") }
             unchecked.remoteStatus = .repair

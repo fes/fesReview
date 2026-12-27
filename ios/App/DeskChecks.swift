@@ -918,30 +918,6 @@
             guard approval.valid(for: .listen), !approval.valid(for: .recordings),
               (try? approveListeningCopy(reference, key: priority)) == nil
             else { throw ReviewError("Unissued first listen could be released.") }
-            let moment = PerformanceMark(offer: check, cue: 0, ms: 1234)
-            let voiceFile = try save(Data("synthetic voice memo".utf8), ext: "m4a")
-            guard moment.valid(listening), !PerformanceMark(offer: check, cue: 0, ms: 10000).valid(listening),
-              !PerformanceMark(offer: check, cue: 2, ms: 0).valid(listening),
-              !PerformanceMark(offer: priority, cue: 0, ms: 0).valid(listening),
-              (try? sendPerformance(reference, mark: moment, change: .script, note: "", attachments: [])) == nil
-            else { throw ReviewError("Invalid performance target.") }
-            try sendPerformance(reference, mark: moment, change: .script, note: "", attachments: [voiceFile])
-            guard scriptHeld(reference), performanceNotes(reference, check).first?.attachments == [voiceFile],
-              performanceNotes(reference, check).first?.anchor["ms"] == "1234",
-              (try? sendPerformance(reference, mark: moment, change: .script, note: "", attachments: [voiceFile])) == nil,
-              (try? add(reference, action: "note", text: "Order", anchor: ["generationV1":priority])) == nil,
-              !scriptHeld(row) else { throw ReviewError("Performance request failed to pause orders.") }
-            for option in [PerformanceAction.keep, .reading, .edit] {
-              try sendPerformance(reference, mark: moment, change: option, note: "Preserve the pause.", attachments: [])
-            }
-            guard performanceNotes(reference, check).count == 4, scriptHeld(reference) else {
-              throw ReviewError("Lost performance notes.")
-            }
-            // Each immutable event schedules Auto-Send. Drain those sends before replacing the fixture.
-            for _ in 0..<4 {
-              try await Task.sleep(for: .milliseconds(300))
-              for _ in 0..<100 where busy { try await Task.sleep(for: .milliseconds(100)) }
-            }
             let clip = file(listening.sha256 + ".wav")
             let adjacent = index.deletingLastPathComponent().appendingPathComponent(listening.filename)
             try audioFixture.write(to: adjacent)
@@ -1311,6 +1287,37 @@
             guard available(sound), path.last == sound.id, missing == nil else {
               throw ReviewError("Review media required a second picker.")
             }
+            let editToken = String(repeating: "e", count: 64)
+            let editorOffer = AudioDeskOffer(token: editToken, sha256: listening.sha256, lines: [],
+              questions: [:], frames: 240, fps: 24)
+            var review = action
+            review.assignment?.mobile = editorOffer
+            doc?.steps = [reference.id: review]
+            let moment = PerformanceMark(offer: editToken, cue: 0, ms: 1234)
+            let voiceFile = try save(Data("synthetic voice memo".utf8), ext: "m4a")
+            guard moment.valid(editorOffer), !PerformanceMark(offer: editToken, cue: 0, ms: 10000).valid(editorOffer),
+              !PerformanceMark(offer: editToken, cue: 2, ms: 0).valid(editorOffer),
+              !PerformanceMark(offer: priority, cue: 0, ms: 0).valid(editorOffer),
+              (try? sendPerformance(reference, mark: moment, change: .script, note: "", attachments: [])) == nil
+            else { throw ReviewError("Invalid performance target.") }
+            try sendPerformance(reference, mark: moment, change: .script, note: "", attachments: [voiceFile])
+            guard scriptHeld(reference), performanceNotes(reference, editToken).first?.attachments == [voiceFile],
+              performanceNotes(reference, editToken).first?.anchor["ms"] == "1234",
+              (try? sendPerformance(reference, mark: moment, change: .script, note: "", attachments: [voiceFile])) == nil,
+              (try? add(reference, action: "note", text: "Order", anchor: ["generationV1":priority])) == nil,
+              !scriptHeld(sound) else { throw ReviewError("Performance request failed to pause orders.") }
+            for option in [PerformanceAction.keep, .reading, .edit] {
+              try sendPerformance(reference, mark: moment, change: option, note: "Preserve the pause.", attachments: [])
+            }
+            guard performanceNotes(reference, editToken).count == 4, scriptHeld(reference) else {
+              throw ReviewError("Lost performance notes.")
+            }
+            doc?.steps = nil
+            guard scriptHeld(reference) else { throw ReviewError("A refreshed offer lost the revision hold.") }
+            for _ in 0..<300 where busy || scheduledSends > 0 {
+              try await Task.sleep(for: .milliseconds(100))
+            }
+            guard !busy, scheduledSends == 0 else { throw ReviewError("Feedback did not finish sending.") }
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,

@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 import SwiftUI
@@ -1165,6 +1166,9 @@ final class ProductionDesk: ObservableObject {
   @Published var audioImportMessage: String?
   @Published var missing: DeskItem?
   @Published var busy = false
+  #if REVIEW_SMOKE
+    private(set) var scheduledSends = 0
+  #endif
   @Published var sendIssue: String?
   @Published var indexIssue: String?
   @Published var refreshIssue: String?
@@ -1756,7 +1760,13 @@ final class ProductionDesk: ObservableObject {
     try DeskStore.immutable(data, file("event-\(e.id).json"))
     notes.insert(e, at: 0)
     unchangedChecks = 0
+    #if REVIEW_SMOKE
+      scheduledSends += 1
+    #endif
     Task {
+      #if REVIEW_SMOKE
+        defer { scheduledSends -= 1 }
+      #endif
       // A foreground refresh may already be awaiting Files when the editor saves.
       for _ in 0..<60 where busy { try? await Task.sleep(for: .milliseconds(250)) }
       if self.doc?.id == e.library { await sync(quiet: true) }
@@ -2205,11 +2215,18 @@ extension ProductionDesk {
   }
 
   func scriptHeld(_ row: DeskItem) -> Bool {
-    guard let job = doc?.steps?[row.id]?.assignment else { return false }
-    if job.scriptHold == true { return true }
-    guard let token = job.mobile?.token else { return false }
-    return performanceNotes(row, token).contains { event in
-      guard event.anchor["change"] == "script" else { return false }
+    guard let doc else { return false }
+    if doc.steps?[row.id]?.assignment?.scriptHold == true { return true }
+    return notes.contains { event in
+      guard event.library == doc.id, event.revision == row.revision, event.action == "note",
+        event.author == Self.author, event.anchor["performanceV1"] != nil,
+        event.anchor["change"] == "script" else { return false }
+      if event.item != row.id {
+        guard !row.show.isEmpty, !row.episode.isEmpty,
+          let original = doc.items.first(where: { $0.id == event.item }),
+          original.show == row.show, original.season == row.season, original.episode == row.episode
+        else { return false }
+      }
       if let state = confirmedResult(event, delivered: received(event)) {
         return state != .rejected && state != .superseded
       }
@@ -2224,6 +2241,13 @@ extension ProductionDesk {
       let offer = job.mobile, mark.valid(offer), !audioSubmitted(row, token: offer.token),
       attachments.count <= 1, attachments.allSatisfy({ $0.hasSuffix(".m4a") && DeskStore.blob($0) })
     else { throw ReviewError("Sync and open the current recording to send feedback.") }
+    if !offer.listen {
+      guard let sha = offer.lines.first(where: { $0.number == mark.cue })?.take,
+        let audio = try? AVAudioPlayer(contentsOf: file(sha + ".wav")),
+        Double(mark.ms) < audio.duration * 1000 else {
+        throw ReviewError("Open this take and mark a moment within the recording.")
+      }
+    }
     let detail = note.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !detail.isEmpty || !attachments.isEmpty || change == .keep else {
       throw ReviewError("Add a note or voice recording about the change.")
@@ -2245,8 +2269,13 @@ extension ProductionDesk {
   }
 
   func deliveryEvent(_ row: DeskItem, key: String) -> DeskEvent? {
-    notes.first { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
-      $0.author == Self.author && $0.action == "note" && $0.anchor == ["releaseListenV1": key] }
+    notes.first { event in
+      guard event.library == doc?.id, event.item == row.id, event.revision == row.revision,
+        event.author == Self.author, event.action == "note", event.anchor == ["releaseListenV1": key]
+      else { return false }
+      let state = confirmedResult(event, delivered: received(event))
+      return state != .rejected && state != .superseded
+    }
   }
 
   func approveListeningCopy(_ row: DeskItem, key: String) throws {

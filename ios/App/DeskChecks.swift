@@ -235,6 +235,31 @@
       for event in notes.prefix(2) { try FileManager.default.removeItem(at: file("event-" + event.id + ".json")) }
       notes = before
       let binding = ListenDraft.key(item, offer)
+      var short = ListenDraft(binding: binding, slot: UUID())
+      short.ratings = ["clarity":"clear", "enjoyment":"liked", "quality":"great", "suitability":"yes"]
+      short.reviewerID = "Birch"
+      try short.persist(root)
+      guard (try? submitEpisode(item, offer: offer, draft: short, confirmed: true)) == nil else {
+        throw ReviewError("Incomplete review accepted.")
+      }
+      short.ratings?["recommendation"] = "as-is"
+      try short.persist(root)
+      guard try ListenDraft.load(root, binding, slot: short.slot) == short,
+        (try? submitEpisode(item, offer: changed, draft: short, confirmed: true)) == nil,
+        (try? submitEpisode(item, offer: offer, draft: short, confirmed: false)) == nil else {
+        throw ReviewError("Stale or unsigned review accepted.")
+      }
+      try submitEpisode(item, offer: offer, draft: short, confirmed: true)
+      guard let event = audioEvent(item, token: offer.token), let value = event.anchor["response"],
+        let raw = try JSONDecoder().decode([String:String].self, from: Data(value.utf8))["$episodeV1"],
+        let result = try? JSONDecoder().decode(EpisodeResponse.self, from: Data(raw.utf8)),
+        result.mix == offer.sha256, result.review.feedback.isEmpty, result.review.moments.isEmpty,
+        result.review.choices == short.ratings, result.review.independent,
+        (try? submitEpisode(item, offer: offer, draft: short, confirmed: true)) == nil
+      else { throw ReviewError("Short review lost answers or allowed a duplicate.") }
+      try FileManager.default.removeItem(at: file("event-" + event.id + ".json"))
+      try FileManager.default.removeItem(at: ListenDraft.file(root, binding, slot: short.slot))
+      notes = before
       var draft = ListenDraft(binding: binding)
       draft.answers = ["retelling":"A turn", "heard":"At the bell", "score":"2"]
       draft.position = 0.5
@@ -1067,6 +1092,7 @@
             var enabled = DeskAssignment(token: priority, state: .ready, cues: [],
               code: String(priority.prefix(12)).uppercased())
             enabled.mobile = listening
+            enabled.episodeReview = "episode-v1"
             var ambiguous = enabled
             ambiguous.remoteRequested = true
             guard !ambiguous.valid(for: .listen) else { throw ReviewError("Conflicting remote status.") }

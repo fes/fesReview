@@ -2560,6 +2560,9 @@ private struct DeskAudioRoom: View {
   @State private var ready = false
   @State private var questions = false
   @State private var firstTime = false
+  @State private var episodeConfirmed = false
+  @State private var episodeIssue = ""
+  @State private var customID = false
   @State private var savedNote: DeskEvent?
   private let episodeClock = Timer.publish(every: 0.15, on: .main, in: .common).autoconnect()
   @State private var drafts = [ListenDraft.Saved]()
@@ -2897,6 +2900,8 @@ private struct DeskAudioRoom: View {
     }
     if questions {
       storyQuestions
+    } else if shortReview {
+      episodeForm
     } else if offer.outcome == nil {
       Section("Notes") {
         TextField("What did you notice?", text: Binding(get: { listen.note ?? "" }, set: {
@@ -2922,14 +2927,21 @@ private struct DeskAudioRoom: View {
     }
     if !questions {
       Section {
-        Button("Answer story questions", systemImage: "text.bubble") {
+        Button(shortReview ? "Use detailed review" : "Answer story questions", systemImage: "text.bubble") {
           privateStage.pause()
           firstTime = false
+          episodeConfirmed = false
           questions = true
         }.disabled(nonempty(listen.note) || !momentsFinished)
-        if nonempty(listen.note) { Text("Save your notes before starting the story review.").font(.footnote) }
+        if nonempty(listen.note) { Text("Finish or save your notes before switching reviews.").font(.footnote) }
         if offer.outcome == nil {
           DisclosureGroup("Production tools") {
+            if shortReview {
+              Button("Send notes only") { saveNote() }
+                .disabled(!momentsFinished || !(nonempty(listen.note) || !(listen.moments ?? []).isEmpty))
+              Text("Sends feedback and leaves the episode review open.").font(.footnote)
+              if let savedNote { Text(desk.transferStatus(savedNote)).font(.footnote) }
+            }
             Text("For the editor. Return the device before opening production feedback.").font(.footnote)
             Button("Flag this moment", systemImage: "flag") { markPerformance(0) }
             DisclosureGroup("Production feedback") { performanceHistory }
@@ -2938,6 +2950,92 @@ private struct DeskAudioRoom: View {
       }
     }
   }
+
+  private var shortReview: Bool {
+    offer.outcome == nil && desk.doc?.steps?[item.id]?.assignment?.episodeReview == "episode-v1"
+  }
+  private var episodeTitles: [String] {
+    let factual = offer.questions["distinction"] != nil
+    let children = offer.questions["child_experience"] != nil || offer.questions["understanding"] != nil
+    return [factual ? "Was the account easy to follow?" : "Was the story easy to follow?",
+      "Did you enjoy the episode?", "How were the voices and sound?",
+      children ? "Was it appropriate for children?" : factual ?
+        "Was it clear what was documented and what was reconstructed?" : "Was it appropriate for the audience?",
+      "Would you move forward?"]
+  }
+  private let episodeLabels = [
+    ["Yes, completely", "Mostly", "Hard to follow"], ["Loved it", "Liked it", "It was okay", "Not for me"],
+    ["Great", "Could improve", "Distracting or unclear"], ["Yes", "I have concerns", "No"],
+    ["Yes, as is", "With minor changes", "Needs another revision"]
+  ]
+  private func episodeAnswer(_ index: Int) -> Binding<String> {
+    let key = EpisodeResponse.keys[index]
+    return Binding(get: { listen.ratings?[key] ?? "" }, set: { value in
+      var answers = listen.ratings ?? [:]
+      answers[key] = value
+      listen.ratings = answers
+      saveListen()
+    })
+  }
+  private var reviewerID: Binding<String> {
+    Binding(get: { listen.reviewerID ?? "" }, set: { listen.reviewerID = $0; saveListen() })
+  }
+  @ViewBuilder private var episodeForm: some View {
+    Section("Episode review") {
+      ForEach(EpisodeResponse.keys.indices, id: \.self) { i in
+        VStack(alignment: .leading, spacing: 6) {
+          Text(episodeTitles[i]).font(.headline)
+          Picker(episodeTitles[i], selection: episodeAnswer(i)) {
+            Text("Choose an answer").tag("")
+            ForEach(EpisodeResponse.options[i].indices, id: \.self) { j in
+              Text(episodeLabels[i][j]).tag(EpisodeResponse.options[i][j])
+            }
+          }.labelsHidden().pickerStyle(.menu).accessibilityLabel(episodeTitles[i])
+        }
+      }
+    }
+    Section("Additional feedback · Optional") {
+      Text("Anything confusing, inappropriate, frightening, boring or hard to hear? What did you love or want to change?")
+      TextField("Type or dictate feedback", text: Binding(get: { listen.note ?? "" }, set: {
+        listen.note = $0
+        saveListen()
+      }), axis: .vertical).lineLimit(2...6)
+      momentEditor
+    }
+    Section {
+      if customID || (nonempty(listen.reviewerID) && !Self.reviewerCodes.contains(reviewerID.wrappedValue)) {
+        TextField("Your reviewer ID", text: reviewerID).autocorrectionDisabled()
+      } else {
+        Picker("Your reviewer ID", selection: reviewerID) {
+          Text("Choose").tag("")
+          ForEach(Self.reviewerCodes, id: \.self) { Text($0).tag($0) }
+        }
+        Button("Enter an existing ID") { customID = true; reviewerID.wrappedValue = "" }
+      }
+      Text("Use the same private ID every time. Choose an unused ID for your first review.").font(.footnote)
+      Toggle("I heard the whole episode for the first time without a briefing and had no production role.", isOn: $episodeConfirmed)
+      if !episodeIssue.isEmpty { Text(episodeIssue).foregroundStyle(.orange) }
+      if !saveFailed && listen.hasWriting {
+        Label("Draft saved on this device · not submitted", systemImage: "bookmark").font(.footnote)
+      }
+      Button("Submit review") {
+        privateStage.pause()
+        guard saveListen() else { return }
+        do {
+          try desk.submitEpisode(item, offer: offer, draft: listen, confirmed: episodeConfirmed)
+          episodeConfirmed = false
+        } catch { episodeIssue = error.localizedDescription }
+      }.buttonStyle(.borderedProminent)
+        .disabled(!episodeConfirmed || !momentsFinished || saveFailed || !nonempty(listen.reviewerID)
+          || !EpisodeResponse.keys.allSatisfy { nonempty(listen.ratings?[$0]) })
+    }
+    .onChange(of: listen.ratings) { _, _ in resetConfirmation() }
+    .onChange(of: listen.note) { _, _ in resetConfirmation() }
+    .onChange(of: listen.moments) { _, _ in resetConfirmation() }
+    .onChange(of: listen.reviewerID) { _, _ in resetConfirmation() }
+  }
+  private func resetConfirmation() { episodeConfirmed = false; episodeIssue = "" }
+  private static let reviewerCodes = ["Ash", "Birch", "Cedar", "Elm", "Fir", "Hazel", "Maple", "Oak", "Pine", "Willow"]
 
   @ViewBuilder private var performanceHistory: some View {
     let saved = desk.performanceNotes(item, offer.token)
@@ -3055,7 +3153,7 @@ private struct DeskAudioRoom: View {
     saveListen()
   }
   @ViewBuilder private var storyQuestions: some View {
-      Button("Back to notes") { questions = false }.disabled(listenerWriteFailed)
+      Button(shortReview ? "Back to short review" : "Back to notes") { questions = false }.disabled(listenerWriteFailed)
       let pages = prompts
       let index = min(listen.page, pages.count)
       Section {

@@ -261,9 +261,11 @@ struct ListenDraft: Codable, Equatable {
   // Optional for drafts saved before timed observations were supported.
   var moments: [Moment]?
   var note: String?
+  var ratings: [String:String]?
+  var reviewerID: String?
   // The nil slot is the protected draft written by older clients.
   var slot: UUID?
-  var hasWriting: Bool { !answers.isEmpty || !(moments ?? []).isEmpty || !(note ?? "").isEmpty }
+  var hasWriting: Bool { ratings != nil || reviewerID != nil || !answers.isEmpty || !(moments ?? []).isEmpty || !(note ?? "").isEmpty }
   struct Saved: Identifiable {
     let slot: UUID?
     let modified: Date
@@ -328,6 +330,43 @@ struct ListenDraft: Codable, Equatable {
     }
     result["$playback"] = offer.sha256
     return result
+  }
+}
+
+struct EpisodeResponse: Codable {
+  struct Review: Codable {
+    let format, reviewer: String
+    let choices: [String:String]
+    let feedback: String
+    let moments: [ListenDraft.Moment]
+    let audio_only, first_viewing, full_playback, independent: Bool
+  }
+  let mix: String
+  let review: Review
+
+  // Keep display labels separate from the versioned answer codes.
+  static let options = [
+    ["clear","mostly","lost"], ["loved","liked","okay","disliked"],
+    ["great","improve","distracting"], ["yes","concerns","no"], ["as-is","minor","revise"]
+  ]
+  static let keys = ["clarity","enjoyment","quality","suitability","recommendation"]
+
+  init(_ draft: ListenDraft, offer: AudioDeskOffer, confirmed: Bool) throws {
+    let id = (draft.reviewerID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let answers = draft.ratings ?? [:]
+    guard confirmed, offer.listen, offer.outcome == nil, (1...100).contains(id.count),
+      answers.count == Self.keys.count, Self.keys.indices.allSatisfy({
+        Self.options[$0].contains(answers[Self.keys[$0]] ?? "")
+      }) else { throw ReviewError("Choose five answers, identify yourself and confirm the full listen.") }
+    let moments = draft.moments ?? []
+    guard (draft.note ?? "").utf8.count <= 8000, moments.count <= 32,
+      moments.allSatisfy({ (0..<offer.frames).contains($0.frame) && $0.text.utf8.count <= 1000
+        && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+    else { throw ReviewError("Shorten the feedback and finish or remove each timed note.") }
+    mix = offer.sha256
+    review = Review(format: "episode-v1", reviewer: id, choices: answers,
+                    feedback: draft.note ?? "", moments: moments, audio_only: true,
+                    first_viewing: confirmed, full_playback: confirmed, independent: confirmed)
   }
 }
 
@@ -610,6 +649,7 @@ struct DeskAssignment: Codable {
   var remoteStatus: RemoteStatus? = nil
   var remoteRequested: Bool? = nil
   var scriptHold: Bool? = nil
+  var episodeReview: String? = nil
   var remoteHint: String? {
     guard mobile == nil else { return nil }
     if let remoteStatus { return remoteStatus.message }
@@ -620,7 +660,9 @@ struct DeskAssignment: Codable {
     if let key = deliveryKey {
       guard remoteStatus == .clearance, kind == .listen, DeskStore.blob(key + ".wav") else { return false }
     }
-    guard remoteStatus == nil || remoteRequested == true,
+    guard episodeReview == nil || (episodeReview == "episode-v1" && kind == .listen &&
+      mobile?.listen == true && mobile?.outcome == nil),
+      remoteStatus == nil || remoteRequested == true,
       scriptHold == nil || (scriptHold == true && generation == nil),
       remoteRequested == nil || (remoteRequested == true && state == .ready && mobile == nil && generation == nil),
       generation?.valid(self) != false, mobile?.valid(self) != false, token.utf8.count == 64, token.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }),
@@ -653,7 +695,7 @@ struct DeskStep: Codable {
       switch self {
       case .research: "A researcher must check the original sources and record the findings."
       case .recordings: "Production must select current takes before the audio check."
-      case .listen: "An independent listener can complete the story review in Listen."
+      case .listen: "Open Listen to complete the independent episode review."
       case .inspect: "The operator must inspect the production report and resolve the first unmet prerequisite."
       }
     }
@@ -2212,6 +2254,22 @@ extension ProductionDesk {
       $0.author == Self.author && $0.anchor == anchor && $0.text == body
     }) else { throw ReviewError("This response is already saved.") }
     try add(row, action: "note", text: body, anchor: anchor)
+  }
+
+  func submitEpisode(_ row: DeskItem, offer: AudioDeskOffer, draft: ListenDraft, confirmed: Bool) throws {
+    guard paired, doc?.requests[row.id]?.state == .waiting, let step = doc?.steps?[row.id],
+      step.kind == .listen, step.assignment?.episodeReview == "episode-v1",
+      let current = step.assignment?.mobile, current.outcome == nil, offer.outcome == nil,
+      draft.binding == ListenDraft.key(row, current), draft.binding == ListenDraft.key(row, offer),
+      !audioSubmitted(row, token: current.token),
+      try ListenDraft.load(root, draft.binding, slot: draft.slot) == draft
+    else { throw ReviewError("Sync to check this assignment and any previous submission.") }
+    let packet = try EpisodeResponse(draft, offer: current, confirmed: confirmed)
+    let body = try JSONEncoder().encode(packet)
+    let response = try JSONEncoder().encode(["$episodeV1":String(decoding: body, as: UTF8.self)])
+    guard response.count < 64000 else { throw ReviewError("Shorten the feedback before submitting.") }
+    try add(row, action: "note", text: "Independent episode review",
+      anchor: ["audioV1":current.token, "response":String(decoding: response, as: UTF8.self)])
   }
 
   func confirmListen(_ row: DeskItem, offer: AudioDeskOffer, original: String,

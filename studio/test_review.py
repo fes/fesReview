@@ -435,6 +435,13 @@ class WorkListTests(unittest.TestCase):
             ready = dict(job, state="ready", code="B"*12,
                          cues=[dict(number=1, state="timing", overMS=41)])
             r.validate(dict(doc, steps={"words-2": dict(handoff, kind="recordings", assignment=ready)}))
+            mix = dict(token="c"*64, lines=[], questions={}, sha256="a"*64, fps=24, frames=48)
+            quick = dict(job, state="ready", code="B"*12, mobile=mix, episodeReview="episode-v1")
+            r.validate(dict(doc, steps={"words-2": dict(handoff, assignment=quick)}))
+            for bad in (dict(quick, episodeReview="unexpected"), dict(job, episodeReview="episode-v1"),
+                        dict(quick, mobile=dict(mix, outcome="held"))):
+                with self.assertRaises(ValueError):
+                    r.validate(dict(doc, steps={"words-2": dict(handoff, assignment=bad)}))
             remote = dict(job, state="ready", code="B"*12, remoteRequested=True)
             r.validate(dict(doc, steps={"words-2": dict(handoff, assignment=remote)}))
             release = dict(remote, remoteStatus="clearance", deliveryKey="d"*64)

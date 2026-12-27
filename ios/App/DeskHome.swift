@@ -136,7 +136,9 @@ struct DeskHome: View {
   private var items: [DeskItem] { desk.doc?.items ?? [] }
   private var latest: [DeskItem] { desk.doc?.latest ?? [] }
   private var due: [DeskItem] {
-    desk.doc?.assigned(desk.notes, author: ProductionDesk.author) ?? []
+    (desk.doc?.assigned(desk.notes, author: ProductionDesk.author) ?? []).filter {
+      !$0.soundNotes || desk.soundEvent($0) == nil
+    }
   }
   private var pending: [DeskItem] { due.filter { !desk.decisionRestricted($0) } }
   private func groups(filtered: Bool) -> [String: [DeskItem]] {

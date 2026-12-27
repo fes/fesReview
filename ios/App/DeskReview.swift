@@ -3697,17 +3697,18 @@ struct SoundNotesReview: View {
           }.buttonStyle(.borderedProminent).disabled(saveFailed || !draft.ready(item))
           if !saveFailed && !draft.picks.isEmpty { Text("Draft saved on this device.").font(.footnote) }
         }
-        if let message { Text(message).foregroundStyle(.orange) }
+        if activeDraft != nil, let message { Text(message).foregroundStyle(.orange) }
       }.frame(maxWidth: 720, alignment: .leading).padding()
     }
     .navigationTitle("Sound notes").navigationBarTitleDisplayMode(.inline)
     .task(id: activeDraft) {
       player.stop()
       player.completed = []
+      guard let url = activeDraft else { return }
+      if loaded == url && saveFailed { return }
       loaded = nil
       message = nil
       saveFailed = false
-      guard let url = activeDraft else { return }
       do {
         draft = try SoundChoices.load(url)
         loaded = url

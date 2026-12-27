@@ -246,6 +246,9 @@
       draft.picks[media[1].file] = .change
       draft.picks[media[2].file] = .keep
       try draft.save(url)
+      doc?.processingDevices = []
+      guard !canReviewSound(row), (try? submitSound(row, draft)) == nil, try SoundChoices.load(url) == draft
+      else { throw ReviewError("Revoked access submitted sound choices or lost a draft.") }
       doc = edition(.history)
       guard (try? submitSound(row, draft)) == nil else { throw ReviewError("Stale review accepted.") }
       doc = edition(.action)

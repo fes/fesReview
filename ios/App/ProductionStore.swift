@@ -880,9 +880,7 @@ struct DeskManifest: Codable {
     (item.questions?.isEmpty == false || item.decisionMode != nil) && isArchived(item)
   }
   func assigned(_ notes: [DeskEvent], author: String) -> [DeskItem] {
-    let decided = Set(notes.filter {
-      $0.author == author && ($0.action == "decision" || ($0.action == "note" && $0.anchor["soundNotesV1"] == $0.item))
-    }.map(\.item))
+    let decided = Set(notes.filter { $0.action == "decision" && $0.author == author }.map(\.item))
     let active = requests
     return latest.filter {
       $0.kind != "classification" && !decided.contains($0.id)
@@ -2609,7 +2607,9 @@ extension ProductionDesk {
       $0.author == Self.author && $0.anchor["device"] == autoLink?.identifier }
   }
   func soundDraft(_ form: DeskItem) -> URL {
-    file("sound-" + DeskStore.hash(Data((form.id + "/" + (autoLink?.identifier ?? "")).utf8)) + ".json")
+    let scope = [doc?.id ?? "", Self.author, autoLink?.identifier ?? "", form.id, String(form.revision)] +
+      form.media.map(\.file)
+    return file("sound-" + DeskStore.hash(Data(scope.joined(separator: "/").utf8)) + ".json")
   }
   func currentSoundReview(_ form: DeskItem) -> Bool {
     guard let doc, let parent = doc.items.first(where: { $0.id == form.refs.first }) else { return false }

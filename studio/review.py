@@ -408,6 +408,9 @@ def validate(doc):
             need(type(doc[field]) is int and 0 < doc[field] < 100_000_000_000, "Invalid report time")
     steps = doc.get("steps", {})
     need(isinstance(steps, dict), "Invalid next steps")
+    if "steps" in doc:
+        need(all(isinstance(steps.get(parent), dict) and steps[parent].get("kind") == "inspect"
+                 for parent in parents), "Sound review requires an editor follow-up")
     items = {i["id"]: i for i in doc["items"]}
     for item, step in steps.items():
         need(

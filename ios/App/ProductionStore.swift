@@ -170,6 +170,41 @@ struct DeskActivity: Codable {
   }
 }
 
+enum PerformanceAction: String, CaseIterable {
+  case keep, reading, script, edit
+  var title: String {
+    switch self {
+    case .keep: "Keep performance"
+    case .reading: "Request new reading"
+    case .script: "Return to script"
+    case .edit: "Request editing change"
+    }
+  }
+  var detail: String {
+    switch self {
+    case .keep: "Tell production what to preserve. Final take selection stays separate."
+    case .reading: "Keep the words. Describe how the delivery should change. No credits are spent."
+    case .script: "Ask for a revised draft. This pauses new recording orders for this episode revision once production receives it. Existing orders may finish."
+    case .edit: "Keep the recording. Describe a change to timing, cuts or the mix."
+    }
+  }
+}
+
+struct PerformanceMark {
+  let offer: String
+  let cue: Int
+  let ms: Int
+  var label: String {
+    let time = String(format: "%d:%02d.%03d", ms / 60000, (ms / 1000) % 60, ms % 1000)
+    return (cue == 0 ? "Mix" : "Cue \(cue)") + " · " + time
+  }
+  func valid(_ current: AudioDeskOffer) -> Bool {
+    guard current.token == offer, current.outcome == nil, (0...86_400_000).contains(ms) else { return false }
+    if current.listen { return cue == 0 && ms * current.fps < current.frames * 1000 }
+    return cue > 0 && current.lines.contains { $0.number == cue && $0.take != nil }
+  }
+}
+
 struct AudioDeskOffer: Codable {
   struct Line: Codable, Identifiable {
     let number: Int
@@ -539,14 +574,33 @@ struct DeskAssignment: Codable {
   var code: String? = nil
   var mobile: AudioDeskOffer? = nil
   var generation: RecordingEstimate? = nil
+  enum RemoteStatus: String, Codable {
+    case clearance, transfer, repair
+    var message: String {
+      switch self {
+      case .clearance: "Production needs to clear this exact copy. Your request is on file."
+      case .transfer: "Production is sending this copy. Sync again shortly."
+      case .repair: "Production needs to repair this copy or its transfer. Your request is on file."
+      }
+    }
+  }
+  var deliveryKey: String? = nil
+  var remoteStatus: RemoteStatus? = nil
   var remoteRequested: Bool? = nil
+  var scriptHold: Bool? = nil
   var remoteHint: String? {
     guard mobile == nil else { return nil }
+    if let remoteStatus { return remoteStatus.message }
     return remoteRequested == true ? "Waiting for production to clear a private copy." :
       "Open to request a private copy on this device."
   }
   func valid(for kind: DeskStep.Kind) -> Bool {
-    guard remoteRequested == nil || (remoteRequested == true && state == .ready && mobile == nil && generation == nil),
+    if let key = deliveryKey {
+      guard remoteStatus == .clearance, kind == .listen, DeskStore.blob(key + ".wav") else { return false }
+    }
+    guard remoteStatus == nil || remoteRequested == true,
+      scriptHold == nil || (scriptHold == true && generation == nil),
+      remoteRequested == nil || (remoteRequested == true && state == .ready && mobile == nil && generation == nil),
       generation?.valid(self) != false, mobile?.valid(self) != false, token.utf8.count == 64, token.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }),
       code == (state == .ready ? String(token.prefix(12)).uppercased() : nil),
       kind == .listen || kind == .recordings,
@@ -593,6 +647,7 @@ struct DeskStep: Codable {
   // The legacy wire state "stalled" also carries normal handoffs. A published
   // assignment describes what can happen next. It never grants permission.
   func handoff(paired: Bool, submitted: Bool = false, generationAllowed: Bool? = nil) -> DeskActivity.Display {
+    if assignment?.scriptHold == true { return .production }
     if submitted { return .sent }
     if assignment == nil && ok == false { return .stalled }
     guard let job = assignment else {
@@ -632,6 +687,7 @@ struct DeskStep: Codable {
   var needsHuman: Bool { kind != .inspect }
   var canRequestCheck: Bool { assignment == nil && key != nil && !(needsHuman && ok == true) }
   var heading: String {
+    if assignment?.scriptHold == true { return "Script revision requested" }
     if let assignment {
       if let offer = assignment.mobile {
         if offer.outcome == "blocked" { return "Production needs to check the return" }
@@ -1673,9 +1729,12 @@ final class ProductionDesk: ObservableObject {
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { throw ReviewError("Enter feedback for this item.") }
     if action == "note" {
-      let audio = anchor["audioV1"] != nil || anchor["listenerV1"] != nil
+      let audio = anchor["releaseListenV1"] != nil || anchor["performanceV1"] != nil || anchor["audioV1"] != nil || anchor["listenerV1"] != nil
         || anchor["assignmentV1"] != nil || anchor["remoteReviewV1"] != nil
       let order = ["recoverV1", "generationV1", "rightsV1", "rightsV2"].contains { anchor[$0] != nil }
+      if (order || (anchor["audioV1"] != nil && doc.steps?[row.id]?.kind == .recordings)) && scriptHeld(row) {
+        throw ReviewError("Script revision requested. Keep your choices until production updates the assignment.")
+      }
       if (audio && restricted(row, "audio")) || (order && restricted(row, "generation")) {
         throw ReviewError("Ask the owner to enable this role in Users & Permissions.")
       }
@@ -2138,6 +2197,65 @@ extension ProductionDesk {
     guard data.count < 64_000 else { throw ReviewError("Please shorten the feedback.") }
     try add(row, action: "note", text: offer.listen ? "First listen submitted" : "Recording choices submitted",
       anchor: ["audioV1": offer.token, "response": String(decoding: data, as: UTF8.self)])
+  }
+
+  func performanceNotes(_ row: DeskItem, _ token: String) -> [DeskEvent] {
+    notes.filter { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
+      $0.author == Self.author && $0.action == "note" && $0.anchor["performanceV1"] == token }
+  }
+
+  func scriptHeld(_ row: DeskItem) -> Bool {
+    guard let job = doc?.steps?[row.id]?.assignment else { return false }
+    if job.scriptHold == true { return true }
+    guard let token = job.mobile?.token else { return false }
+    return performanceNotes(row, token).contains { event in
+      guard event.anchor["change"] == "script" else { return false }
+      if let state = confirmedResult(event, delivered: received(event)) {
+        return state != .rejected && state != .superseded
+      }
+      return true
+    }
+  }
+
+  func sendPerformance(_ row: DeskItem, mark: PerformanceMark, change: PerformanceAction,
+                       note: String, attachments: [String]) throws {
+    guard paired, doc?.items.contains(row) == true, doc?.requests[row.id]?.state == .waiting,
+      let step = doc?.steps?[row.id], let job = step.assignment, job.valid(for: step.kind),
+      let offer = job.mobile, mark.valid(offer), !audioSubmitted(row, token: offer.token),
+      attachments.count <= 1, attachments.allSatisfy({ $0.hasSuffix(".m4a") && DeskStore.blob($0) })
+    else { throw ReviewError("Sync and open the current recording to send feedback.") }
+    let detail = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !detail.isEmpty || !attachments.isEmpty || change == .keep else {
+      throw ReviewError("Add a note or voice recording about the change.")
+    }
+    let text = change.title + " · " + mark.label + (detail.isEmpty ? "" : "\n" + detail)
+    let anchor = ["performanceV1": mark.offer, "change": change.rawValue,
+                  "cue": String(mark.cue), "ms": String(mark.ms)]
+    guard !performanceNotes(row, mark.offer).contains(where: {
+      $0.anchor == anchor && $0.text == text && $0.attachments == attachments
+    }) else { throw ReviewError("This feedback is already saved.") }
+    try add(row, action: "note", text: text, anchor: anchor, attachments: attachments)
+  }
+
+  func mayDeliver(_ row: DeskItem) -> Bool {
+    guard paired, let id = autoLink?.identifier, let panel = doc?.administration,
+      panel.admins.contains(id), let member = panel.members.first(where: { $0.id == id }),
+      member.enabled, member.owner else { return false }
+    return !restricted(row, "producer") && !restricted(row, "audio")
+  }
+
+  func deliveryEvent(_ row: DeskItem, key: String) -> DeskEvent? {
+    notes.first { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
+      $0.author == Self.author && $0.action == "note" && $0.anchor == ["releaseListenV1": key] }
+  }
+
+  func approveListeningCopy(_ row: DeskItem, key: String) throws {
+    guard mayDeliver(row), doc?.requests[row.id]?.state == .waiting,
+      let step = doc?.steps?[row.id], step.kind == .listen, let job = step.assignment,
+      job.valid(for: .listen), job.deliveryKey == key, deliveryEvent(row, key: key) == nil
+    else { throw ReviewError("Sync for the current listening assignment and owner access.") }
+    try add(row, action: "note", text: "Approve this first-listen copy for the existing private review library.",
+            anchor: ["releaseListenV1": key])
   }
 
   func remoteRequest(_ row: DeskItem, _ job: DeskAssignment) -> DeskEvent? {

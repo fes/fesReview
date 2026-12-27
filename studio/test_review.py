@@ -437,7 +437,12 @@ class WorkListTests(unittest.TestCase):
             r.validate(dict(doc, steps={"words-2": dict(handoff, kind="recordings", assignment=ready)}))
             remote = dict(job, state="ready", code="B"*12, remoteRequested=True)
             r.validate(dict(doc, steps={"words-2": dict(handoff, assignment=remote)}))
-            for invalid in [dict(job, remoteRequested=True), dict(remote, remoteRequested=1),
+            release = dict(remote, remoteStatus="clearance", deliveryKey="d"*64)
+            r.validate(dict(doc, steps={"words-2": dict(handoff, assignment=release)}))
+            r.validate(dict(doc, steps={"words-2": dict(handoff, assignment=dict(job, scriptHold=True))}))
+            for invalid in [dict(job, remoteStatus="clearance"), dict(job, scriptHold=1),
+                            dict(release, deliveryKey="invalid"), dict(release, remoteStatus="transfer"),
+                            dict(remote, remoteStatus="invented"), dict(job, remoteRequested=True), dict(remote, remoteRequested=1),
                             dict(remote, mobile={}), dict(remote, generation={}),
                             dict(job, state="ready"), dict(job, path="secret"), dict(job, token="bad"),
                             dict(job, code="B"*12), ready]:

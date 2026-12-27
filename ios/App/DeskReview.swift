@@ -45,7 +45,16 @@ struct DeskReview: View {
   @ObservedObject var desk: ProductionDesk
   let item: DeskItem
   let connectionView: () -> AnyView
-  @State private var audioRoom: AudioDeskOffer?
+  private struct Playback: Identifiable {
+    let offer: AudioDeskOffer
+    var editor = false
+    var id: String { (editor ? "editor-" : "review-") + offer.token }
+  }
+  @State private var audioRoom: Playback?
+  @State private var confirmCopy = false
+  @State private var mark: PerformanceMark?
+  @State private var change: PerformanceAction?
+  @State private var marking = false
   @State private var confirmListener: AudioDeskOffer?
   @State private var activityTime = Date()
   private var activity: DeskActivity? { desk.doc?.activity?[item.id] }
@@ -84,7 +93,8 @@ struct DeskReview: View {
     }
   }
   private var canSave: Bool {
-    if voice != nil || askingMic { return false }
+    if voice != nil || askingMic || stopping { return false }
+    if mark != nil { return change != nil && (change == .keep || clip != nil || !trimmed.isEmpty) }
     if scoped {
       if item.isEvidence && decision == "pass" && !trimmed.isEmpty { return false }
       return item.decisionMode?.choice(decision, reviewed: reviewed, note: trimmed) != nil
@@ -180,10 +190,10 @@ struct DeskReview: View {
             }
             if FileManager.default.fileExists(atPath: ListenDraft.file(desk.root, ListenDraft.key(item, offer)).path) {
               Text("An unfinished listen is saved. Return this device to the listener who started it.")
-              Button("Resume with the same listener") { audioRoom = offer }.buttonStyle(.bordered)
+              Button("Resume with the same listener") { audioRoom = Playback(offer: offer) }.buttonStyle(.bordered)
             } else {
               Text("Otherwise, open the private player here for someone outside production who hasn’t heard the mix. Earlier answers stay hidden.")
-              Button("Start with a new listener") { audioRoom = offer }.buttonStyle(.bordered)
+              Button("Start with a new listener") { audioRoom = Playback(offer: offer) }.buttonStyle(.bordered)
             }
           } else { pairingHelp }
         } else { Text("Processed by production.") }
@@ -197,14 +207,24 @@ struct DeskReview: View {
           if let issue = desk.sendIssue ?? desk.indexIssue { Text(issue).font(.footnote).foregroundStyle(.orange) }
         }
       } else if desk.paired {
-        if let plan = job.generation, !desk.restricted(item, "generation") {
+        if desk.scriptHeld(item) {
+          Label(job.scriptHold == true ? "Production paused new recording orders for this revision." :
+            "Script change saved. Sync to confirm the production hold.", systemImage: "pause.circle")
+          Button("Sync now") { Task { await desk.sync() } }.disabled(desk.busy)
+        } else if let plan = job.generation, !desk.restricted(item, "generation") {
           GenerationPanel(desk: desk, item: item, plan: plan, audio: offer)
         }
         if !desk.restricted(item, "audio") && (!offer.required.isEmpty || job.generation == nil) {
+          if offer.listen {
+            Button("Review performance", systemImage: "waveform") {
+              audioRoom = Playback(offer: offer, editor: true)
+            }.buttonStyle(.borderedProminent)
+            Text("For the editor. Reserve first listen for someone new to this mix.").font(.caption)
+          }
           let saved = offer.listen && FileManager.default.fileExists(atPath:
             ListenDraft.file(desk.root, ListenDraft.key(item, offer)).path)
           Button(offer.listen ? (saved ? "Resume saved first listen" : "Start first listen") : offer.required.isEmpty ? "Request readings" : desk.takesReady(item) ? "Review saved choices" : "Review takes",
-               systemImage: offer.listen ? "headphones" : "waveform") { audioRoom = offer }
+               systemImage: offer.listen ? "headphones" : "waveform") { audioRoom = Playback(offer: offer) }
             .buttonStyle(.borderedProminent)
         }
       } else { pairingHelp }
@@ -218,7 +238,27 @@ struct DeskReview: View {
 
   @ViewBuilder private func remoteControls(_ job: DeskAssignment, listen: Bool) -> some View {
     if job.remoteRequested == true {
-      Text("Production received your request. Sync to check for a private copy here.")
+      if let key = job.deliveryKey, desk.mayDeliver(item) {
+        if let event = desk.deliveryEvent(item, key: key) {
+          Label("Private copy approval · " + desk.transferStatus(event), systemImage: "clock")
+        } else {
+          Text("The first listen is ready for your permission.")
+          Button("Approve private copy", systemImage: "lock") { confirmCopy = true }
+            .buttonStyle(.borderedProminent)
+            .confirmationDialog("Send this mix to the private review library?", isPresented: $confirmCopy,
+                                titleVisibility: .visible) {
+              Button("Approve this mix") {
+                do { try desk.approveListeningCopy(item, key: key) }
+                catch { self.error = error.localizedDescription }
+              }
+              Button("Cancel", role: .cancel) {}
+            } message: {
+              Text("\(item.title) · R\(item.revision). Everyone with access to this private library can hear this copy. This grants no public release or production approval.")
+            }
+        }
+      } else {
+        Text(job.remoteStatus?.message ?? "Production received your request. Sync to check for a private copy here.")
+      }
     } else if let event = desk.remoteRequest(item, job) {
       Label("Remote review · " + desk.transferStatus(event), systemImage: "clock")
       Text("If the request stays here after delivery, ask production to check remote review support and access.")
@@ -547,8 +587,18 @@ struct DeskReview: View {
           }.navigationTitle("Listener confirmation").navigationBarTitleDisplayMode(.inline)
         }
       }
-      .fullScreenCover(item: $audioRoom) { offer in
-        DeskAudioRoom(desk: desk, item: item, offer: offer, directory: desk.root)
+      .fullScreenCover(item: $audioRoom, onDismiss: {
+        if marking { marking = false; cleanVoice() }
+        mark = nil
+      }) { playback in
+        DeskAudioRoom(desk: desk, item: item, offer: playback.offer, directory: desk.root, editor: playback.editor) { point in
+          prepare("note", "", nil)
+          draftAnchor = [:]
+          change = nil
+          mark = point
+          marking = true
+        }
+        .sheet(isPresented: $marking, onDismiss: { cleanVoice(); mark = nil }) { composer }
       }
       .sheet(isPresented: $reading) {
         NavigationStack {
@@ -953,7 +1003,18 @@ struct DeskReview: View {
   var composer: some View {
     NavigationStack {
       Form {
-        if action == "note", desk.doc?.steps?[item.id]?.needsHuman == true,
+        if let mark {
+          Section(mark.label) {
+            ForEach(PerformanceAction.allCases, id: \.rawValue) { option in
+              Button {
+                change = option
+              } label: {
+                Label(option.title, systemImage: change == option ? "checkmark.circle.fill" : "circle")
+              }.buttonStyle(.borderless)
+            }
+            if let change { Text(change.detail).font(.footnote) }
+          }
+        } else if action == "note", desk.doc?.steps?[item.id]?.needsHuman == true,
           draftAnchor["proposedAccess"] == nil {
           Text("This note gives production guidance. It can’t sign off or override a review.")
             .font(.subheadline).foregroundStyle(.secondary)
@@ -1040,11 +1101,11 @@ struct DeskReview: View {
           }
         }
       }
-      .navigationTitle("Feedback").navigationBarTitleDisplayMode(.inline)
+      .navigationTitle(mark == nil ? "Feedback" : "Performance feedback").navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { compose = false } }
+        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { if marking { marking = false } else { compose = false } } }
         ToolbarItem(placement: .confirmationAction) {
-          Button(scoped ? "Submit decision" : "Save") { save() }.disabled(!canSave)
+          Button(marking ? "Send feedback" : scoped ? "Submit decision" : "Save") { save() }.disabled(!canSave)
         }
       }
       .alert("Feedback", isPresented: .constant(error != nil)) {
@@ -1077,8 +1138,8 @@ struct DeskReview: View {
       let allowed = await AVAudioApplication.requestRecordPermission()
       guard request == micRequest else { return }
       askingMic = false
-      guard compose else { return }
-      guard VoiceReplacement.mayStart(request, current: micRequest, composing: compose, phase: phase) else {
+      guard compose || marking else { return }
+      guard VoiceReplacement.mayStart(request, current: micRequest, composing: compose || marking, phase: phase) else {
         error = "Recording did not start. Tap Record when you return."
         return
       }
@@ -1098,7 +1159,7 @@ struct DeskReview: View {
           ])
         let listener = VoiceCompletion { success in
           guard micRequest == request, voice?.url == url else { return }
-          let finished = success && stopping && compose && phase == .active
+          let finished = success && stopping && (compose || marking) && phase == .active
           voice = nil
           completion = nil
           stopping = false
@@ -1137,7 +1198,14 @@ struct DeskReview: View {
   func save() {
     do {
       var submission = draftAnchor
-      guard compose, canSave, !decisionSaved else { return }
+      guard (compose || marking), canSave, !decisionSaved else { return }
+      if marking {
+        guard let mark, let change, desk.doc?.items.contains(item) == true else { throw ReviewError("The assignment changed.") }
+        let attachments = try clip.map { [try desk.save(Data(contentsOf: $0), ext: "m4a")] } ?? []
+        try desk.sendPerformance(item, mark: mark, change: change, note: comment, attachments: attachments)
+        marking = false
+        return
+      }
       var text = comment.isEmpty ? "Voice feedback" : comment
       if scoped, let mode = item.decisionMode {
         (text, submission) = try mode.submission(
@@ -2383,7 +2451,15 @@ private struct DeskAudioRoom: View {
   @State private var undoGroup = [Int]()
   @State private var reviewGroup: TakeSequence.Group?
 
-  init(desk: ProductionDesk, item: DeskItem, offer: AudioDeskOffer, directory: URL) {
+  let editor: Bool
+  let flag: (PerformanceMark) -> Void
+  @State private var scrub = 0.0
+  @State private var dragging = false
+
+  init(desk: ProductionDesk, item: DeskItem, offer: AudioDeskOffer, directory: URL,
+       editor: Bool, flag: @escaping (PerformanceMark) -> Void) {
+    self.editor = editor
+    self.flag = flag
     self.desk = desk
     self.item = item
     self.offer = offer
@@ -2392,7 +2468,7 @@ private struct DeskAudioRoom: View {
   }
 
   private var local: TakeDraft { TakeDraft(directory: directory, itemID: item.id, revision: item.revision, offer: offer) }
-  private var canSubmit: Bool { local.complete(choices, generating: hasPlan) && desk.pendingAudio(item) == nil }
+  private var canSubmit: Bool { !desk.scriptHeld(item) && local.complete(choices, generating: hasPlan) && desk.pendingAudio(item) == nil }
   private func file(_ sha: String) -> URL { directory.appendingPathComponent(sha + ".wav") }
   private func nonempty(_ text: String?) -> Bool { !(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   private func clock(_ secs: Double) -> String { String(format: "%d:%02d", Int(secs)/60, Int(secs)%60) }
@@ -2427,6 +2503,8 @@ private struct DeskAudioRoom: View {
             Text(offer.filename).font(.body.monospaced()).textSelection(.enabled)
             Button("Choose review audio") { picker = .individual }
           }
+        } else if editor && offer.listen {
+          editorMix
         } else if let draftProblem {
           Text(draftProblem)
           Button("Retry saved draft") { Task { await verify(nil) } }
@@ -2477,7 +2555,7 @@ private struct DeskAudioRoom: View {
         }
       }
       }
-      .navigationTitle(blind ? "First listen" : offer.listen ? "Private listening" : "Recordings")
+      .navigationTitle(editor ? "Review performance" : blind ? "First listen" : offer.listen ? "Private listening" : "Recordings")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -2570,7 +2648,7 @@ private struct DeskAudioRoom: View {
         }
         try ReviewAudioFiles.open(current, library: library, root: dir, selected: input, mode: mode)
       }.value
-      if current.listen {
+      if current.listen && !editor {
         do {
           listen = try ListenDraft.load(dir, ListenDraft.key(item, current))
           returning = FileManager.default.fileExists(atPath: ListenDraft.file(dir, listen.binding).path)
@@ -2600,6 +2678,66 @@ private struct DeskAudioRoom: View {
       }
     }
     loading = false
+  }
+
+  private func markPerformance(_ cue: Int) {
+    let active = player.active == (cue == 0 ? "mix" : String(cue))
+    let now = active ? (player.player?.currentTime ?? player.position) : 0
+    player.pause()
+    let limit = cue == 0 ? (offer.frames * 1000 - 1) / max(1, offer.fps) : 86_400_000
+    flag(PerformanceMark(offer: offer.token, cue: cue, ms: min(limit, max(0, Int(now * 1000)))))
+  }
+
+  @ViewBuilder private var editorMix: some View {
+    Section("Editor playback") {
+      Text("Your notes go to production. This player does not count as an independent first listen.")
+        .font(.footnote).foregroundStyle(.secondary)
+      let duration = Double(offer.frames) / Double(offer.fps)
+      let position = dragging ? scrub : player.position
+      Slider(value: Binding(get: { min(duration, position) }, set: { scrub = $0 }),
+             in: 0...duration, onEditingChanged: { moving in
+        if moving { player.pause(); scrub = player.position }
+        dragging = moving
+        if !moving {
+          let start = min(scrub, max(0, duration - 0.05))
+          if let audio = player.player {
+            audio.currentTime = start
+            player.position = start
+          } else { player.toggle("mix", url: file(offer.sha256), start: start) }
+        }
+      }).accessibilityLabel("Playback position")
+      HStack {
+        Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill") {
+          player.toggle("mix", url: file(offer.sha256))
+        }.buttonStyle(.bordered)
+        Spacer()
+        Text(clock(position) + " / " + clock(duration)).monospacedDigit()
+      }
+      Button("Flag this moment", systemImage: "flag") { markPerformance(0) }
+        .buttonStyle(.borderedProminent)
+    }
+    performanceHistory
+  }
+
+  @ViewBuilder private var performanceHistory: some View {
+    let saved = desk.performanceNotes(item, offer.token)
+    if desk.scriptHeld(item) {
+      Label(desk.doc?.steps?[item.id]?.assignment?.scriptHold == true ?
+            "Script revision requested · Recording orders paused" : "Script revision saved · Sync to confirm hold",
+            systemImage: "pause.circle").foregroundStyle(.orange)
+    }
+    if !saved.isEmpty {
+      Section("Feedback on this device") {
+        ForEach(saved) { event in
+          VStack(alignment: .leading) {
+            Text(event.text)
+            if !event.attachments.isEmpty { Label("Voice attached", systemImage: "mic").font(.caption) }
+            Text(desk.transferStatus(event)).font(.caption).foregroundStyle(.secondary)
+          }
+        }
+        Button("Sync now") { Task { await desk.sync() } }.disabled(desk.busy)
+      }
+    }
   }
 
   private func pauseFirstListen() {
@@ -2849,6 +2987,7 @@ private struct DeskAudioRoom: View {
         if let key = player.active, let number = Int(key) {
           HStack {
             Button(player.playing ? "Pause" : "Resume", systemImage: player.playing ? "pause.fill" : "play.fill") { playTake(number) }
+            Button("Flag", systemImage: "flag") { markPerformance(number) }
             Text("Cue " + key).monospacedDigit()
             Spacer()
             Button("Stop") { player.stop(); sequence.removeAll() }
@@ -2920,6 +3059,7 @@ private struct DeskAudioRoom: View {
   private var hasPlan: Bool { desk.doc?.steps?[item.id]?.assignment?.generation != nil }
   private var playable: [AudioDeskOffer.Line] { offer.lines.filter { $0.take != nil } }
   @ViewBuilder private var recordingList: some View {
+    performanceHistory
     if playable.isEmpty {
       Section("No recordings to review") {
         Text("Production needs to prepare \(offer.lines.count) readings. You can request them all at once. No credits will be spent.")
@@ -3018,6 +3158,7 @@ private struct DeskAudioRoom: View {
         Button(player.active == key ? (player.playing ? "Pause" : "Resume") : "Play", systemImage: "play.fill") {
           begin(line.number)
         }
+        Button("Flag cue", systemImage: "flag") { markPerformance(line.number) }
         Button(chosen == "use" ? "Selected ✓" : "Use take") { choose(line.number, "use") }
           .disabled(!player.completed.contains(key) && chosen != "use")
       }.buttonStyle(.bordered)

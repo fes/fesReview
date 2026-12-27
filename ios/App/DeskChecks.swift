@@ -875,6 +875,10 @@
             guard productionPhase(reference, at: Date()) == .sent,
               remoteRequest(reference, takes)?.anchor == ["remoteReviewV1": check]
             else { throw ReviewError("Request lost.") }
+            comparison.assignment?.remoteStatus = .clearance
+            guard comparison.assignment?.valid(for: .recordings) == false else {
+              throw ReviewError("Unrequested delivery status.")
+            }
             comparison.assignment?.remoteRequested = true
             updated.steps = [reference.id: comparison]
             try JSONEncoder().encode(updated).write(to: index)
@@ -906,6 +910,38 @@
             updated.steps = [reference.id: action]
             try JSONEncoder().encode(updated).write(to: index)
             await sync()
+            var approval = DeskAssignment(token: check, state: .ready, cues: [],
+              code: String(check.prefix(12)).uppercased())
+            approval.remoteRequested = true
+            approval.deliveryKey = priority
+            approval.remoteStatus = .clearance
+            guard approval.valid(for: .listen), !approval.valid(for: .recordings),
+              (try? approveListeningCopy(reference, key: priority)) == nil
+            else { throw ReviewError("Unissued first listen could be released.") }
+            let moment = PerformanceMark(offer: check, cue: 0, ms: 1234)
+            let voiceFile = try save(Data("synthetic voice memo".utf8), ext: "m4a")
+            guard moment.valid(listening), !PerformanceMark(offer: check, cue: 0, ms: 10000).valid(listening),
+              !PerformanceMark(offer: check, cue: 2, ms: 0).valid(listening),
+              !PerformanceMark(offer: priority, cue: 0, ms: 0).valid(listening),
+              (try? sendPerformance(reference, mark: moment, change: .script, note: "", attachments: [])) == nil
+            else { throw ReviewError("Invalid performance target.") }
+            try sendPerformance(reference, mark: moment, change: .script, note: "", attachments: [voiceFile])
+            guard scriptHeld(reference), performanceNotes(reference, check).first?.attachments == [voiceFile],
+              performanceNotes(reference, check).first?.anchor["ms"] == "1234",
+              (try? sendPerformance(reference, mark: moment, change: .script, note: "", attachments: [voiceFile])) == nil,
+              (try? add(reference, action: "note", text: "Order", anchor: ["generationV1":priority])) == nil,
+              !scriptHeld(row) else { throw ReviewError("Performance request failed to pause orders.") }
+            for option in [PerformanceAction.keep, .reading, .edit] {
+              try sendPerformance(reference, mark: moment, change: option, note: "Preserve the pause.", attachments: [])
+            }
+            guard performanceNotes(reference, check).count == 4, scriptHeld(reference) else {
+              throw ReviewError("Lost performance notes.")
+            }
+            // Each immutable event schedules Auto-Send. Drain those sends before replacing the fixture.
+            for _ in 0..<4 {
+              try await Task.sleep(for: .milliseconds(300))
+              for _ in 0..<100 where busy { try await Task.sleep(for: .milliseconds(100)) }
+            }
             let clip = file(listening.sha256 + ".wav")
             let adjacent = index.deletingLastPathComponent().appendingPathComponent(listening.filename)
             try audioFixture.write(to: adjacent)
@@ -1278,7 +1314,7 @@
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
-            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 10),
+            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 14),
             notes.filter({ $0.anchor["remoteReviewV1"] != nil }).count == (step == "decisions" ? 0 : 2),
             d.assigned(notes, author: Self.author).isEmpty
           else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }

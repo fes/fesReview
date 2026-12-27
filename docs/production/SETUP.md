@@ -311,3 +311,11 @@ A rate-limited order lists saved and missing readings. Retry sends a request for
 In a source checklist, select one source or choose **Select all**. Approve use only after verifying evidence for every included source under the same terms. Save drafts, review the list and choose **Submit all**. This requests production and private screening coverage only. A credit or shared evidence reference is a separate instruction.
 
 For a completed anonymous listen, give the original device to the independent listener to confirm their answers, add a listener ID and identify a timed example. If independence cannot be confirmed, start with a new listener. Earlier private answers stay separate. Research checks are grouped under each episode. Open next check leads to the outstanding form.
+
+### Editorial playback and remote delivery
+
+If a listening copy is missing, choose **Request remote review** and sync. A compatible library can offer **Approve private copy** to an authorized owner. Check the episode, revision and audience before confirming. The receiver verifies the exact mix and delivers it to the existing private library. Other requests can still need production clearance. If you see a repair notice, ask production to check the delivery. Sync again after the repair. For a new individual WAV absent from an older ZIP, use **Import just this episode**.
+
+Open **Review performance** to listen as the editor, scrub, and tap **Flag this moment**. For individual recordings, tap **Flag** during playback or **Flag cue** on a line. Pick **Keep performance**, **Request new reading**, **Return to script** or **Request editing change**. Add text or tap **Record voice**, then **Stop recording** and **Send feedback**. Playback pauses to record the note. Saved notes appear with delivery status. The independent first-listen player and questionnaire stay separate. Keep that task for an unbriefed listener who has never heard this mix.
+
+A script request disables new recording orders on this device. Sync and check for production confirmation before assuming the receiver has stopped new work. An existing order may finish. Other notes are direction for the editor. The recording ballot, creative approval and spending permissions remain separate.

@@ -838,6 +838,22 @@
               (try? requestRemoteReview(reference, token: priority)) == nil else {
               throw ReviewError("Repeated remote request.")
             }
+            guard let remote = remoteRequest(reference, job) else { throw ReviewError("Lost remote request.") }
+            let eventHash = DeskStore.hash(try Data(contentsOf: file("event-\(remote.id).json")))
+            let currentDoc = doc
+            let remoteReceipt = file("receipt-\(remote.id).json")
+            let oldReceipt = try? Data(contentsOf: remoteReceipt)
+            var rejected = DeskManifest(work: updated.work, acknowledgments: [remote.id:eventHash],
+              version: 1, id: d.id, title: d.title, items: d.items)
+            rejected.applications = [remote.id: ApplicationResult(state: .rejected, sha256: eventHash)]
+            doc = rejected
+            try Data().write(to: remoteReceipt)
+            guard remoteRequest(reference, job) != nil else { throw ReviewError("Unverified rejection.") }
+            try JSONEncoder().encode(DeskStore.Receipt(event: remote.id, sha256: eventHash)).write(to: remoteReceipt)
+            guard remoteRequest(reference, job) == nil else { throw ReviewError("Rejected request blocked retry.") }
+            if let oldReceipt { try oldReceipt.write(to: remoteReceipt) }
+            else { try FileManager.default.removeItem(at: remoteReceipt) }
+            doc = currentDoc
             var comparison = DeskStep(kind: .recordings, key: check, claims: nil, checked: 1000, ok: true)
             comparison.assignment = takes
             updated.steps = [reference.id: comparison]

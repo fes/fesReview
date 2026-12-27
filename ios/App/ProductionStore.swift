@@ -2020,14 +2020,20 @@ extension ProductionDesk {
   private func received(_ event: DeskEvent) -> Bool {
     DeskStore.received(event.id, in: root)
   }
+  private func confirmedResult(_ event: DeskEvent, delivered: Bool) -> ApplicationResult.State? {
+    guard delivered, event.library == doc?.id, let result = doc?.applications?[event.id],
+      let receipt = try? DeskStore.bytes(file("receipt-\(event.id).json")),
+      let proof = try? JSONDecoder().decode(DeskStore.Receipt.self, from: receipt),
+      proof.event == event.id, proof.sha256 == result.sha256,
+      doc?.acknowledgments?[event.id] == result.sha256 else { return nil }
+    return result.state
+  }
+
   func transferStatus(_ event: DeskEvent) -> String {
     guard event.library == doc?.id else { return "Reopen the original library to check delivery" }
     let delivered = received(event)
-    if delivered, let result = doc?.applications?[event.id],
-       let receipt = try? DeskStore.bytes(file("receipt-\(event.id).json")),
-       let proof = try? JSONDecoder().decode(DeskStore.Receipt.self, from: receipt),
-       proof.event == event.id, proof.sha256 == result.sha256, doc?.acknowledgments?[event.id] == result.sha256 {
-      switch result.state {
+    if let state = confirmedResult(event, delivered: delivered) {
+      switch state {
       case .applied: return "Applied to this revision · reported by the library"
       case .held: return "Library reports a hold · check with production"
       case .rejected: return "Library reports rejection · check with production"
@@ -2135,8 +2141,16 @@ extension ProductionDesk {
   }
 
   func remoteRequest(_ row: DeskItem, _ job: DeskAssignment) -> DeskEvent? {
-    notes.first { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
-      $0.author == Self.author && $0.action == "note" && $0.anchor == ["remoteReviewV1": job.token] }
+    notes.first { event in
+      guard event.library == doc?.id, event.item == row.id, event.revision == row.revision,
+        event.author == Self.author, event.action == "note",
+        event.anchor == ["remoteReviewV1": job.token] else { return false }
+      switch doc?.applications?[event.id]?.state {
+      case .rejected, .superseded:
+        return confirmedResult(event, delivered: received(event)) == nil
+      default: return true
+      }
+    }
   }
 
   func requestRemoteReview(_ row: DeskItem, token: String) throws {

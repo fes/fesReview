@@ -221,6 +221,8 @@ struct DeskReview: View {
       Text("Production received your request. Sync to check for a private copy here.")
     } else if let event = desk.remoteRequest(item, job) {
       Label("Remote review · " + desk.transferStatus(event), systemImage: "clock")
+      Text("If the request stays here after delivery, ask production to check remote review support and access.")
+        .font(.caption).foregroundStyle(.secondary)
       if !desk.paired { pairingHelp }
     } else if desk.paired && !desk.restricted(item, "audio") {
       Button("Request remote review", systemImage: "paperplane") {
@@ -252,8 +254,6 @@ struct DeskReview: View {
         ? "Open only the player for a new listener. After full playback they complete the form and download the review for production to import."
         : "Compare takes in the playback list. Production must confirm the selections before the mix can advance.")
         .font(.subheadline)
-    } else if desk.remoteRequest(item, job) != nil {
-      Text("Sync for assignment status.")
     } else if desk.requestedAssignment(item, job) {
       Label("Requested · Sync for the Mac’s confirmation", systemImage: "clock")
     } else if desk.paired {

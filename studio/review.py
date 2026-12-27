@@ -412,6 +412,15 @@ def validate(doc):
         need(all(isinstance(steps.get(parent), dict) and steps[parent].get("kind") == "inspect"
                  for parent in parents), "Sound review requires an editor follow-up")
     items = {i["id"]: i for i in doc["items"]}
+    pictures = doc.get("pictureDispatch", {})
+    need(isinstance(pictures, dict), "Invalid picture dispatch list")
+    for item, job in pictures.items():
+        need(item in waiting and items[item]["kind"] == "direction" and not items[item].get("decisionMode")
+             and item not in activity and item not in steps and item not in doc.get("followUps", {})
+             and isinstance(job, dict) and set(job) == {"key", "state", "shots"}
+             and isinstance(job["key"], str) and re.fullmatch("[0-9a-f]{64}", job["key"])
+             and job["state"] in ("ready", "queued", "failed", "complete")
+             and type(job["shots"]) is int and 1 <= job["shots"] <= 100000, "Invalid picture dispatch")
     for item, step in steps.items():
         need(
             item in activity and activity[item]["state"] == "stalled"
@@ -512,7 +521,7 @@ def publish(root, spec):
         doc["items"].extend(old["items"])
     if "work" in raw:
         doc["work"] = raw["work"]
-        for field in ("activity", "steps", "reported", "workerSeen"):
+        for field in ("activity", "steps", "reported", "workerSeen", "pictureDispatch"):
             if field in raw:
                 doc[field] = raw[field]
     elif old and "work" in old:

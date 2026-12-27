@@ -258,6 +258,12 @@ Open a stalled assignment. **View flagged claims** links to passages in the curr
 
 Publishers can add integer Unix times in `reported` and `workerSeen`. A `steps` entry belongs only to a stalled direction item. Its `kind` is `research`, `listen`, `recordings` or `inspect`. A research entry can map claim IDs such as `C001` to existing block IDs in `claims`. Never publish hidden instructions, full reports or unselected sources. Include an optional 64-character lowercase hex `key` for a signed note with the sole anchor `recheckV1`. Bind it to the current blocker, deduplicate requests, replace the key with each result, and report `checked` and `ok` together. Success means the check ran and prepared the requested handoff. The production authority still decides whether a gate passed.
 
+### Picture dispatch
+
+Open a waiting episode with **Ready for dispatch**. A paired owner with production and audio access can choose **Dispatch**. The Mac prepares a local storyboard cut and shot list. This never authorizes purchases, sharing, animation approval or release. Sync to check acceptance and completion. If preparation fails, check the inputs on the Mac before **Retry dispatch**. For a missing receipt, send details from that device.
+
+The optional `pictureDispatch` map carries only the exact waiting direction item’s key, state and shot count. Sign one note with the sole anchor `pictureDispatchV1` and that key. The operator must verify the current assignment, role and signed receipt before dispatch. Retire the key after a failure or a changed edition.
+
 ### Production tasks
 
 Open **My Work → Production tasks** and choose a first listen or recording comparison. If no mobile copy is available, tap **Request remote review**. Pair Auto-Send first if prompted. Keep the app open to send, then tap **Sync now**. The app distinguishes a local save, transport delivery and production acceptance. **Remote review requested** means production still needs to clear a private copy. Once the offer arrives, open the player or review takes here. If a request stays pending, check the connection and ask the operator about clearance. A changed assignment needs a new request.

@@ -477,6 +477,26 @@ class WorkListTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.validate(doc)
 
+    def test_picture_dispatch_only_for_a_waiting_direction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            r.demo(root)
+            doc = r.load(root / "Exchange")
+            row = next(i for i in doc["items"] if i["id"] == "words-2")
+            row["kind"] = "direction"
+            doc["work"] = [dict(item=row["id"], state="waiting", label="Dispatch")]
+            job = dict(key="f"*64, state="ready", shots=7)
+            doc["pictureDispatch"] = {row["id"]:job}
+            r.validate(doc)
+            for field, value in [("key","bad"), ("shots",True), ("state","approved"), ("path","local")]:
+                doc["pictureDispatch"][row["id"]] = dict(job, **{field:value})
+                with self.assertRaises(ValueError):
+                    r.validate(doc)
+            doc["pictureDispatch"][row["id"]] = job
+            doc["work"][0]["state"] = "history"
+            with self.assertRaises(ValueError):
+                r.validate(doc)
+
     def test_activity_is_optional_and_waiting_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

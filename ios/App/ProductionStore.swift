@@ -871,7 +871,24 @@ struct ApplicationResult: Codable {
   }
 }
 
+struct PictureDispatch: Codable {
+  enum State: String, Codable { case ready, queued, failed, complete }
+  let key: String
+  let state: State
+  let shots: Int
+  var actionable: Bool { state == .ready || state == .failed }
+  var heading: String {
+    switch state {
+    case .ready: "Ready for dispatch"
+    case .queued: "Dispatched to the Mac"
+    case .failed: "Storyboard assembly failed"
+    case .complete: "Storyboard cut ready on Mac"
+    }
+  }
+}
+
 struct DeskManifest: Codable {
+  var pictureDispatch: [String: PictureDispatch]? = nil
   var applications: [String: ApplicationResult]? = nil
   var administration: DeskAdministration? = nil
   let work: [DeskRequest]?
@@ -1059,6 +1076,14 @@ struct DeskStore {
               && ids.count <= lines.count && Set(ids).isSubset(of: lines)
           }) else { throw bad }
       }
+    }
+    for (item, job) in doc.pictureDispatch ?? [:] {
+      guard requests[item]?.state == .waiting,
+        let row = doc.items.first(where: { $0.id == item }), row.kind == "direction", row.decisionMode == nil,
+        doc.steps?[item] == nil, doc.activity?[item] == nil, doc.followUps?[item] == nil,
+        (1...100000).contains(job.shots), job.key.utf8.count == 64,
+        job.key.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+      else { throw bad }
     }
     for (item, key) in doc.followUps ?? [:] {
       guard requests[item]?.state == .waiting, key.count == 64,
@@ -2432,6 +2457,22 @@ extension ProductionDesk {
       return state != .rejected && state != .superseded
     }) else { throw ReviewError("This feedback is already saved.") }
     try add(row, action: "note", text: text, anchor: anchor, attachments: attachments)
+  }
+
+  func pictureEvent(_ row: DeskItem, key: String) -> DeskEvent? {
+    notes.first { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
+      $0.author == Self.author && $0.action == "note" && $0.parent == nil && $0.attachments.isEmpty &&
+      $0.anchor == ["pictureDispatchV1": key] }
+  }
+
+  func dispatchPicture(_ row: DeskItem, key: String) throws {
+    guard mayDeliver(row), !scriptHeld(row), doc?.requests[row.id]?.state == .waiting,
+      let job = doc?.pictureDispatch?[row.id], job.actionable, job.key == key,
+      pictureEvent(row, key: key) == nil else {
+      throw ReviewError("Sync and check the current picture task and your permissions.")
+    }
+    try add(row, action: "note", text: "Prepare the private storyboard cut and shot list on the production Mac.",
+            anchor: ["pictureDispatchV1": key])
   }
 
   func mayDeliver(_ row: DeskItem) -> Bool {

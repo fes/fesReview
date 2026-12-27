@@ -1619,6 +1619,22 @@
               throw ReviewError("Review media required a second picker.")
             }
             try await checkBackgroundAudio()
+            let beforeDispatch = doc
+            let pictureKey = String(repeating: "d", count: 64)
+            var picture = expanded
+            picture.pictureDispatch = [reference.id: .init(key: pictureKey, state: .ready, shots: 7)]
+            doc = try DeskStore.manifest(JSONEncoder().encode(picture))
+            guard (try? dispatchPicture(reference, key: pictureKey)) == nil else { throw ReviewError("Unprivileged dispatch.") }
+            doc?.administration = DeskAdministration(token: check, admins: [link.identifier], scopes: [],
+              members: [.init(id: link.identifier, user: "Tester", label: "Device", enabled: true,
+                              owner: true, rules: [:], research: [])], limits: [:], history: [])
+            guard (try? dispatchPicture(reference, key: priority)) == nil else { throw ReviewError("Stale dispatch.") }
+            try dispatchPicture(reference, key: pictureKey)
+            guard pictureEvent(reference, key: pictureKey)?.anchor == ["pictureDispatchV1":pictureKey],
+              (try? dispatchPicture(reference, key: pictureKey)) == nil else { throw ReviewError("Duplicate dispatch.") }
+            doc?.pictureDispatch = [reference.id: .init(key: priority, state: .complete, shots: 7)]
+            guard (try? dispatchPicture(reference, key: priority)) == nil else { throw ReviewError("Repeated completed dispatch.") }
+            doc = beforeDispatch
             let editToken = String(repeating: "e", count: 64)
             let editorOffer = AudioDeskOffer(token: editToken, sha256: listening.sha256, lines: [],
               questions: [:], frames: 240, fps: 24)
@@ -1667,7 +1683,7 @@
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
-            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 14),
+            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 15),
             notes.filter({ $0.anchor["remoteReviewV1"] != nil }).count == (step == "decisions" ? 0 : 2),
             d.assigned(notes, author: Self.author).isEmpty
           else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }

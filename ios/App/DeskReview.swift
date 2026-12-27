@@ -368,6 +368,40 @@ struct DeskReview: View {
     handoff
   }
 
+  @ViewBuilder private func pictureControls(_ job: PictureDispatch) -> some View {
+    let event = desk.pictureEvent(item, key: job.key)
+    Label(job.actionable && event != nil ? "Dispatch saved" : job.heading, systemImage: "film")
+      .font(.headline)
+    if job.actionable, let event {
+      Text(desk.transferStatus(event))
+      Text("Sync for the Mac’s response. If it’s overdue, send details below.").font(.footnote)
+    } else if job.actionable {
+      if desk.scriptHeld(item) {
+        Text("Script change pending. Sync to check the hold.")
+      } else if !desk.paired {
+        pairingHelp
+      } else if !desk.mayDeliver(item) {
+        Text("Ask the owner to dispatch from a paired device with production and audio access.")
+      } else {
+        if job.state == .failed { Text("Ask production to check the source files, then retry.") }
+        Text("The Mac will combine \(job.shots) storyboard shots with reviewed audio and prepare a shot list.")
+        Button(job.state == .failed ? "Retry dispatch" : "Dispatch", systemImage: "paperplane.fill") {
+          do { try desk.dispatchPicture(item, key: job.key) }
+          catch { self.error = error.localizedDescription }
+        }.buttonStyle(.borderedProminent).disabled(desk.busy)
+        Text("Private preparation only. No paid animation, sharing or approval.").font(.footnote)
+      }
+    } else if job.state == .complete {
+      Text("Production has the timed storyboard and shot list. Animation and scene review are still due.")
+    } else {
+      Text("The Mac accepted the job. Sync for the result.")
+    }
+    Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
+      .disabled(desk.busy)
+    if let issue = desk.sendIssue ?? desk.indexIssue { Text(issue).font(.footnote).foregroundStyle(.orange) }
+    addProductionDetails
+  }
+
   @ViewBuilder private var productionHelp: some View {
     if let key = desk.doc?.followUps?[item.id] {
       if let event = desk.productionRequest(item, key: key) {
@@ -468,6 +502,10 @@ struct DeskReview: View {
         }
         DisclosureGroup("Production details") { productionTools(desk.doc?.steps?[item.id]) }
       }.padding().frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
+    } else if let job = desk.doc?.pictureDispatch?[item.id], checks.isEmpty {
+      VStack(alignment: .leading, spacing: 10) { pictureControls(job) }
+        .frame(maxWidth: .infinity, alignment: .leading).padding()
         .background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
     } else if let request = desk.doc?.requests[item.id], request.state == .waiting && checks.isEmpty {
       VStack(alignment: .leading, spacing: 6) {

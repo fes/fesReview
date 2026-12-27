@@ -118,6 +118,11 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
   ) { completionHandler(nil) }
 }
 
+struct EpisodeDownload: Sendable {
+  let report: EpisodeReport
+  let validate: @MainActor @Sendable () throws -> Void
+}
+
 struct DeskDrive: Codable {
   let client, folder, refresh: String
   #if REVIEW_SMOKE && targetEnvironment(simulator)
@@ -212,7 +217,7 @@ struct DeskDrive: Codable {
       } while cursor != nil
       return items
     }
-    func fetch(_ f: File, to root: URL, library: String? = nil, episode: EpisodeReport? = nil) async throws {
+    func fetch(_ f: File, to root: URL, library: String? = nil, episode: EpisodeDownload? = nil) async throws {
       guard DriveLibrary.validID(f.id), let sha = f.sha256Checksum, DeskStore.blob(sha + ".wav"),
         !DeskStore.blob(f.name) || f.name.hasPrefix(sha + ".")
       else { throw ReviewError("Drive hasn’t verified the current file. Retry Sync.") }
@@ -234,14 +239,14 @@ struct DeskDrive: Codable {
       let url = URL(string: DeskDrive.api + "/" + f.id + "?alt=media&supportsAllDrives=true")!
       let (tmp, res): (URL, URLResponse)
       if let library, episode != nil || DeskRefresh.enabled(library) {
-        if let episode { await episode(.download(Int64(size))) }
+        if let episode { await episode.report(.download(Int64(size))) }
         (tmp, res) = try await DriveTransfers.shared.download(request(url), library: library, checksum: sha, episode: episode)
       } else {
         (tmp, res) = try await network.download(for: request(url))
       }
       defer { try? FileManager.default.removeItem(at: tmp) }
       try Task.checkCancellation()
-      if let episode { await episode(.checking) }
+      if let episode { await episode.report(.checking) }
       guard (res as? HTTPURLResponse)?.statusCode == 200,
         let info = try? Source.identify(tmp, name: f.name), info.sha256 == sha, info.size_bytes == size
       else { throw ReviewError("Drive download failed verification.") }
@@ -409,9 +414,20 @@ struct DriveLibrary: Codable {
   func choosing(_ id: String) -> Self {
     Self(drive: DeskDrive(client: drive.client, folder: id, refresh: drive.refresh), writable: writable)
   }
-  func audio(_ offer: AudioDeskOffer, root: URL, report: @escaping EpisodeReport = { _ in }) async throws {
+  func audio(_ offer: AudioDeskOffer, root: URL,
+             current: @escaping @MainActor @Sendable () -> Bool = { true },
+             report: @escaping EpisodeReport = { _ in }) async throws {
+    let episode = EpisodeDownload(report: report) {
+      guard current() else { throw ReviewError("The assignment changed. Reopen this episode.") }
+      #if !REVIEW_SMOKE || !targetEnvironment(simulator)
+      let saved = try Self.load(root.lastPathComponent)
+      guard saved.drive.folder == drive.folder, saved.drive.refresh == drive.refresh else {
+        throw ReviewError("The Drive connection changed. Reopen this episode.")
+      }
+      #endif
+    }
+    try await episode.validate()
     await report(.finding)
-    let linked = DriveLibrary.active(root.lastPathComponent)
     let api = try await session()
     try Task.checkCancellation()
     let listing = try await api.list(native: true, episodeName: offer.filename)
@@ -422,14 +438,9 @@ struct DriveLibrary: Codable {
     try LocalReviews.ensureDirectory(dir)
     defer { try? FileManager.default.removeItem(at: dir) }
     try Task.checkCancellation()
-    try await api.fetch(file, to: dir, library: root.lastPathComponent, episode: report)
+    try await api.fetch(file, to: dir, library: root.lastPathComponent, episode: episode)
     try Task.checkCancellation()
-    if linked {
-      let current = try Self.load(root.lastPathComponent)
-      guard current.drive.folder == drive.folder, current.drive.refresh == drive.refresh else {
-        throw ReviewError("The Drive connection changed. Reopen this episode.")
-      }
-    }
+    try await episode.validate()
     let verified = dir.appendingPathComponent(file.name)
     if offer.listen {
       // fetch verified the exact offer digest and byte count in our private staging directory.

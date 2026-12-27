@@ -2809,20 +2809,23 @@ private struct DeskAudioRoom: View {
     ready = false
     let current = offer, dir = directory, library = directory.lastPathComponent
     reconnect = ReviewLibraryFolder.saved(library) != nil || UserDefaults.standard.data(forKey: "audio." + library) != nil
+    let active: @MainActor @Sendable () -> Bool = { [weak desk, id = item.id] in
+      guard desk?.doc?.id == library, let live = desk?.doc?.steps?[id]?.assignment?.mobile else { return false }
+      return live.token == current.token && live.sha256 == current.sha256
+    }
     opening.start { report in
       if input == nil {
         if (try? ReviewAudioFiles.cached(current, root: dir)) != nil { return }
         try Task.checkCancellation()
         if DriveLibrary.active(library) {
-          try await DriveLibrary.load(library).audio(current, root: dir, report: report)
+          try await DriveLibrary.load(library).audio(current, root: dir, current: active, report: report)
           return
         }
       }
       await report(.files)
       try ReviewAudioFiles.open(current, library: library, root: dir, selected: input, mode: mode)
     } ready: {
-      guard desk.doc?.id == library, desk.doc?.steps?[item.id]?.assignment?.mobile?.token == current.token
-      else { player.issue = "This assignment changed. Close and sync for the latest audio."; return }
+      guard active() else { player.issue = "This assignment changed. Close and sync for the latest audio."; return }
       if current.listen && !editor {
         do {
           listen = try ListenDraft.load(dir, ListenDraft.key(item, current))

@@ -92,6 +92,8 @@
         try? await Task.sleep(for: .seconds(10))
         await report(.download(123))
       } ready: { successes += 100 }
+      for _ in 0..<50 where !attempt.label.contains("Files") { try await Task.sleep(for: .milliseconds(10)) }
+      guard attempt.label.contains("Files") else { throw ReviewError("Provider did not start.") }
       attempt.cancel()
       attempt.start { report in await report(.checking) } ready: { successes += 1 }
       for _ in 0..<50 where attempt.loading { try await Task.sleep(for: .milliseconds(20)) }
@@ -1384,8 +1386,18 @@
             }
             try FileManager.default.removeItem(at: staged)
             try FileManager.default.removeItem(at: clip)
+            var allowed = true
+            do {
+              try await binding.audio(listening, root: root, current: { allowed }) { step in
+                if step == .finding { allowed = false }
+              }
+              throw ReviewError("Revoked assignment was downloaded.")
+            } catch let failure as ReviewError {
+              guard !allowed, failure.localizedDescription.contains("assignment changed"),
+                !FileManager.default.fileExists(atPath: clip.path) else { throw failure }
+            }
             var stages = [EpisodeProgress]()
-            try await binding.audio(listening, root: root) { stages.append($0) }
+            try await binding.audio(listening, root: root, report: { stages.append($0) })
             guard !backgroundEnabled, stages.contains(.download(Int64(audioFixture.count))),
               stages.contains(.bytes(Int64(audioFixture.count))), stages.last == .checking,
               try Data(contentsOf: clip) == audioFixture else {

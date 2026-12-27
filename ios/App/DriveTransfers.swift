@@ -26,6 +26,7 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
     init(_ result: CheckedContinuation<(URL?, Data, URLResponse), Error>) { self.result = result }
   }
   private var episodes: [Int: EpisodeReport] = [:]
+  private var activeEpisodes = Set<String>()
   private var pending: [Int: Pending] = [:]
 
   // A completed download can outlive its caller. Quarantine those bytes until
@@ -62,18 +63,23 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
 
   // A request marker is scoped to one library, Drive file ID and digest.
   // It never authorizes scheduling a refresh or sending a feedback packet.
-  func quarantine(_ location: URL, key: String) throws {
+  func quarantine(_ location: URL, key: String, taskID: Int? = nil) throws {
     let episode = key.hasSuffix(".episode")
     let base = episode ? String(key.dropLast(".episode".count)) : key
     guard base.range(of: #"^[a-f0-9]{64}\.[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
-      episode ? FileManager.default.fileExists(atPath: cache.appendingPathComponent(key + ".request").path)
-              : UserDefaults.standard.bool(forKey: "desk.background." + key.prefix(64))
+      episode || UserDefaults.standard.bool(forKey: "desk.background." + key.prefix(64))
     else { throw CancellationError() }
+    if episode {
+      let marker = cache.appendingPathComponent(key + ".request")
+      guard let taskID, (try? Data(contentsOf: marker)) == Data(String(taskID).utf8)
+      else { throw CancellationError() }
+      try? FileManager.default.removeItem(at: marker)
+    }
     try LocalReviews.ensureDirectory(cache)
     try FileManager.default.moveItem(at: location, to: cache.appendingPathComponent(key))
   }
 
-  func download(_ request: URLRequest, library: String, checksum: String, episode: EpisodeReport? = nil) async throws -> (URL, URLResponse) {
+  func download(_ request: URLRequest, library: String, checksum: String, episode: EpisodeDownload? = nil) async throws -> (URL, URLResponse) {
     guard let url = request.url, url.absoluteString == DeskDrive.api + "/" + url.lastPathComponent + "?alt=media&supportsAllDrives=true",
       DriveLibrary.validID(url.lastPathComponent), request.httpMethod == "GET"
     else { throw ReviewError("Unexpected Drive download.") }
@@ -91,12 +97,14 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
       throw ReviewError("This download is already in progress.")
     }
     #endif
-    let marker = cache.appendingPathComponent(key + ".request")
-    if episode != nil {
-      try LocalReviews.ensureDirectory(cache)
-      try Data().write(to: marker, options: .atomic)
+    if let episode {
+      // The connection may have been revoked during listing or session enumeration.
+      try episode.validate()
+      guard activeEpisodes.insert(key).inserted else {
+        throw ReviewError("This episode is already downloading. Retry shortly.")
+      }
     }
-    defer { if episode != nil { try? FileManager.default.removeItem(at: marker) } }
+    defer { if episode != nil { activeEpisodes.remove(key) } }
     let prior = cache.appendingPathComponent(base)
     let use = episode != nil && !FileManager.default.fileExists(atPath: cached.path) ? prior : cached
     if FileManager.default.fileExists(atPath: use.path) {
@@ -106,16 +114,23 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
     }
     #if REVIEW_SMOKE && targetEnvironment(simulator)
     let result = try await DeskDrive.network.download(for: request)
-    if let episode { episode(.bytes(Int64(try Data(contentsOf: result.0).count))) }
+    if let episode { episode.report(.bytes(Int64(try Data(contentsOf: result.0).count))) }
     return result
     #else
+    let marker = cache.appendingPathComponent(key + ".request")
+    if episode != nil { try LocalReviews.ensureDirectory(cache) }
     let task = existing ?? session.downloadTask(with: request)
     if let episode {
+      do { try Data(String(task.taskIdentifier).utf8).write(to: marker, options: .atomic) }
+      catch { task.cancel(); throw error }
       task.priority = URLSessionTask.highPriority
-      episodes[task.taskIdentifier] = episode
-      episode(.bytes(task.countOfBytesReceived))
+      episodes[task.taskIdentifier] = episode.report
+      episode.report(.bytes(task.countOfBytesReceived))
     }
-    defer { episodes.removeValue(forKey: task.taskIdentifier) }
+    defer {
+      episodes.removeValue(forKey: task.taskIdentifier)
+      if episode != nil { try? FileManager.default.removeItem(at: marker) }
+    }
     let (file, _, response) = try await run(task, key: key)
     guard let file else { throw ReviewError("Drive download interrupted. Retry Sync.") }
     return (file, response)
@@ -173,7 +188,7 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
         pending.removeValue(forKey: task.taskIdentifier)?.result.resume(throwing: error)
       }
     } else if let key = task.taskDescription {
-      try? quarantine(location, key: key)
+      try? quarantine(location, key: key, taskID: task.taskIdentifier)
     }
   }
 

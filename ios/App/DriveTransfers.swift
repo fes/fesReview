@@ -25,6 +25,7 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
     var bytes = Data()
     init(_ result: CheckedContinuation<(URL?, Data, URLResponse), Error>) { self.result = result }
   }
+  private var episodes: [Int: EpisodeReport] = [:]
   private var pending: [Int: Pending] = [:]
 
   // A completed download can outlive its caller. Quarantine those bytes until
@@ -40,17 +41,18 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
     }
   }
 
-  func cancel(library: String, uploadsOnly: Bool = false) {
+  func cancel(library: String, uploadsOnly: Bool = false, keepEpisodes: Bool = false) {
     let scope = prefix(library)
     #if !REVIEW_SMOKE
     session.getAllTasks { tasks in
       for task in tasks where task.taskDescription?.hasPrefix(scope) == true
+        && (!keepEpisodes || task.taskDescription?.hasSuffix(".episode") != true)
         && (!uploadsOnly || task is URLSessionUploadTask) { task.cancel() }
     }
     #endif
     if !uploadsOnly {
       for url in (try? FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)) ?? []
-        where url.lastPathComponent.hasPrefix(scope) { try? FileManager.default.removeItem(at: url) }
+        where url.lastPathComponent.hasPrefix(scope) && (!keepEpisodes || !url.lastPathComponent.contains(".episode")) { try? FileManager.default.removeItem(at: url) }
     }
   }
 
@@ -58,34 +60,62 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
     prefix(library) + DeskStore.hash(Data((url.absoluteString + checksum).utf8))
   }
 
+  // A request marker is scoped to one library, Drive file ID and digest.
+  // It never authorizes scheduling a refresh or sending a feedback packet.
   func quarantine(_ location: URL, key: String) throws {
-    guard key.range(of: #"^[a-f0-9]{64}\.[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
-      UserDefaults.standard.bool(forKey: "desk.background." + key.prefix(64))
+    let episode = key.hasSuffix(".episode")
+    let base = episode ? String(key.dropLast(".episode".count)) : key
+    guard base.range(of: #"^[a-f0-9]{64}\.[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
+      episode ? FileManager.default.fileExists(atPath: cache.appendingPathComponent(key + ".request").path)
+              : UserDefaults.standard.bool(forKey: "desk.background." + key.prefix(64))
     else { throw CancellationError() }
     try LocalReviews.ensureDirectory(cache)
     try FileManager.default.moveItem(at: location, to: cache.appendingPathComponent(key))
   }
 
-  func download(_ request: URLRequest, library: String, checksum: String) async throws -> (URL, URLResponse) {
+  func download(_ request: URLRequest, library: String, checksum: String, episode: EpisodeReport? = nil) async throws -> (URL, URLResponse) {
     guard let url = request.url, url.absoluteString == DeskDrive.api + "/" + url.lastPathComponent + "?alt=media&supportsAllDrives=true",
       DriveLibrary.validID(url.lastPathComponent), request.httpMethod == "GET"
     else { throw ReviewError("Unexpected Drive download.") }
-    let key = downloadKey(url, library: library, checksum: checksum)
+    let base = downloadKey(url, library: library, checksum: checksum)
+    let key = base + (episode == nil ? "" : ".episode")
     let cached = cache.appendingPathComponent(key)
     #if !REVIEW_SMOKE || !targetEnvironment(simulator)
     let tasks = await session.allTasks
     #endif
     try Task.checkCancellation()
-    guard DeskRefresh.enabled(library) else { throw CancellationError() }
-    if FileManager.default.fileExists(atPath: cached.path) {
+    guard episode != nil || DeskRefresh.enabled(library) else { throw CancellationError() }
+    #if !REVIEW_SMOKE || !targetEnvironment(simulator)
+    let existing = tasks.first { $0.taskDescription == key && $0.state == .running }
+    if let existing, pending[existing.taskIdentifier] != nil {
+      throw ReviewError("This download is already in progress.")
+    }
+    #endif
+    let marker = cache.appendingPathComponent(key + ".request")
+    if episode != nil {
+      try LocalReviews.ensureDirectory(cache)
+      try Data().write(to: marker, options: .atomic)
+    }
+    defer { if episode != nil { try? FileManager.default.removeItem(at: marker) } }
+    let prior = cache.appendingPathComponent(base)
+    let use = episode != nil && !FileManager.default.fileExists(atPath: cached.path) ? prior : cached
+    if FileManager.default.fileExists(atPath: use.path) {
       let temp = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-      try FileManager.default.moveItem(at: cached, to: temp)
+      try FileManager.default.moveItem(at: use, to: temp)
       return (temp, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
     #if REVIEW_SMOKE && targetEnvironment(simulator)
-    return try await DeskDrive.network.download(for: request)
+    let result = try await DeskDrive.network.download(for: request)
+    if let episode { episode(.bytes(Int64(try Data(contentsOf: result.0).count))) }
+    return result
     #else
-    let task = tasks.first { $0.taskDescription == key && $0.state == .running } ?? session.downloadTask(with: request)
+    let task = existing ?? session.downloadTask(with: request)
+    if let episode {
+      task.priority = URLSessionTask.highPriority
+      episodes[task.taskIdentifier] = episode
+      episode(.bytes(task.countOfBytesReceived))
+    }
+    defer { episodes.removeValue(forKey: task.taskIdentifier) }
     let (file, _, response) = try await run(task, key: key)
     guard let file else { throw ReviewError("Drive download interrupted. Retry Sync.") }
     return (file, response)
@@ -123,6 +153,12 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
         task.resume()
       }
     } onCancel: { task.cancel() }
+  }
+
+  func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask,
+                  didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                  totalBytesExpectedToWrite: Int64) {
+    episodes[task.taskIdentifier]?(.bytes(totalBytesWritten))
   }
 
   func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {

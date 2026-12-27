@@ -72,11 +72,15 @@ extension ProductionDesk {
     guard let id = doc?.id, DeskRefresh.enabled(id) else { return false }
     return connected
   }
+  func defaultBackgroundIfConnected() {
+    guard let id = doc?.id, connected, UserDefaults.standard.object(forKey: DeskRefresh.key(id)) == nil else { return }
+    UserDefaults.standard.set(true, forKey: DeskRefresh.key(id))
+  }
   func setBackground(_ enable: Bool) {
     guard let id = doc?.id, !enable || connected else { return }
     UserDefaults.standard.set(enable, forKey: DeskRefresh.key(id))
     refreshIssue = nil
-    if !enable { DriveTransfers.shared.cancel(library: id) }
+    if !enable { DriveTransfers.shared.cancel(library: id, keepEpisodes: true) }
     DeskRefresh.schedule(self)
   }
 

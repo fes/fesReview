@@ -613,8 +613,8 @@ struct DeskHome: View {
             }
           } footer: {
             Text(desk.indexOnly && desk.autoLink == nil
-              ? "Refresh this library and continue downloads while you’re away. Feedback still requires manual export. Timing depends on iOS and your file provider."
-              : "Refresh this library, continue downloads and send pending feedback while you’re away. Timing depends on iOS and your file provider.")
+              ? "On by default. iOS schedules refreshes. Feedback still requires manual export. Episode downloads can continue with this off."
+              : "On by default. iOS schedules refreshes and authorized feedback transfers. Episode downloads can continue with this off.")
           }
         }
         if let link = desk.autoLink {

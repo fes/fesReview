@@ -215,9 +215,9 @@ assignment, reviewer identity and scope before recording any decision.
 
 ### Background Sync
 
-Tap the status beside **Sync** and turn on **Background Sync** for this library on this device. The setting starts off. Only the selected library gets periodic checks. iOS chooses when to run them. The app uses the same access and sending settings as a manual sync. An index with manual export stays manual. A writable exchange can send pending events. Disconnecting turns background sync off for that library.
+Background Sync starts on for connected libraries. Upgrading keeps an existing off setting. Tap the status beside **Sync** to change it for this library on this device. Only the selected library gets periodic checks. iOS chooses when to run them. The app uses the same access and sending settings as a manual sync. An index with manual export stays manual. A writable exchange can send pending events. Disconnecting turns background sync off for that library.
 
-With a direct Google Drive connection, iOS can continue media downloads and signed Auto-Send uploads after you switch apps. Setup and sign-in need the app open. Files controls transfers through its providers and may need you to reopen the app. If you force quit, lose access or miss an update, reopen fesReview and tap **Sync**. Confirm delivery with the matching receipt before removing any pending copies.
+A requested episode download uses the iOS background transfer service even if periodic sync is off. With a direct Google Drive connection and Background Sync on, iOS can also continue other media downloads and signed Auto-Send uploads after you switch apps. Setup and sign-in need the app open. Files controls transfers through its providers and may need you to reopen the app. If you force quit, lose access or miss an update, reopen fesReview and tap **Sync**. Confirm delivery with the matching receipt before removing any pending copies.
 
 ### Auto-Send with an individual file
 
@@ -325,3 +325,10 @@ A script request disables new recording orders on this device. Sync and check fo
 Start playing an episode or a take in fesReview, then lock the device or switch apps. Use **Play** or **Pause** under **Private review** on the Lock Screen or in Control Center. You can also use headset controls. **Play consecutive takes** keeps the current run going across available takes. A call or disconnecting headphones pauses playback. Check the output and press Play to resume.
 
 Return to the app to flag a moment or answer questions. Locking never submits feedback. The first-listen questions unlock when the mix ends. Leave the app open until you unlock to save the latest progress. Closing the player ends the controls. The Background Sync switch only affects synchronization.
+
+
+### If episode audio takes time to open
+
+**Review performance** and **Start first listen** check saved audio first. On a direct Google Drive connection the player finds just the requested episode, shows downloaded megabytes and a percentage, then verifies the file. You can switch apps or lock the screen during the download. Leave the player open. **Close** and **Cancel download** stop the attempt. If there is no progress for 45 seconds of active use, choose **Retry Google Drive** or **Choose review audio**. In Files, select the matching WAV or take package. You can also import **Review Audio.zip**. The file name beside the import button identifies this edition. Files providers control their own delivery and may supply no byte count.
+
+Finishing a download does not count as listening. Return to the player to start. Background Sync never sets up Auto-Send or changes who can review a library.

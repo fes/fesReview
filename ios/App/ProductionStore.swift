@@ -1314,6 +1314,7 @@ final class ProductionDesk: ObservableObject {
       }
     }
     UserDefaults.standard.set(current.id, forKey: "desk.library")
+    defaultBackgroundIfConnected()
     notes = try DeskStore.events(root, current)
     verifiedIndex = bytes
     status = autoLink == nil ? "Manual export" : "Auto-Send"
@@ -1388,6 +1389,7 @@ final class ProductionDesk: ObservableObject {
   func disconnect() {
     guard !busy, let doc else { return }
     setBackground(false)
+    DriveTransfers.shared.cancel(library: doc.id)
     stopSending()
     DriveLibrary.forget(doc.id)
     DeskCredential.clear(doc.id)
@@ -1414,6 +1416,7 @@ final class ProductionDesk: ObservableObject {
       sendIssue = nil
       notes = feedback
       UserDefaults.standard.set(id, forKey: "desk.library")
+      defaultBackgroundIfConnected()
       status = "On this device"
     } catch { self.error = error.localizedDescription }
   }
@@ -1585,6 +1588,7 @@ final class ProductionDesk: ObservableObject {
     guard !busy, folder != nil || index != nil || libraryFolder != nil || doc != nil || drive != nil else { return }
     busy = true
     let transfer = backgroundEnabled ? BackgroundTransfer.hold("Sync reviews") : nil
+    defer { defaultBackgroundIfConnected() }
     defer { transfer?.finish(); busy = false }
     do {
       let existing = doc?.id

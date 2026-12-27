@@ -168,14 +168,21 @@ struct DeskDrive: Codable {
       r.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
       return r
     }
-    func list(native: Bool = false) async throws -> [String: File] {
+    func list(native: Bool = false, episodeName: String? = nil) async throws -> [String: File] {
       guard DriveLibrary.validID(folder) else { throw ReviewError("Invalid Drive folder.") }
+      var query = "'\(folder)' in parents and trashed = false"
+      if let episodeName {
+        guard DriveLibrary.reviewName(episodeName), !DriveLibrary.feedbackName(episodeName) else {
+          throw ReviewError("Invalid episode file.")
+        }
+        query += " and name = '\(episodeName)'"
+      }
       var cursor: String?
       var items = [String: File]()
       repeat {
         var parts = URLComponents(string: DeskDrive.api)!
         parts.queryItems = [
-          "q": "'\(folder)' in parents and trashed = false",
+          "q": query,
           "fields": "nextPageToken,incompleteSearch,files(id,name,size,sha256Checksum,parents,mimeType,trashed)", "pageSize": "1000",
           "supportsAllDrives": "true", "includeItemsFromAllDrives": "true",
         ].map(URLQueryItem.init)
@@ -189,10 +196,10 @@ struct DeskDrive: Codable {
           throw ReviewError("Incomplete Drive listing. Retry Sync.")
         }
         for f in page.files
-        where (native && DriveLibrary.reviewName(f.name)) || f.name == "production.json" || DeskStore.blob(f.name)
+        where (episodeName == nil || f.name == episodeName) && ((native && DriveLibrary.reviewName(f.name)) || f.name == "production.json" || DeskStore.blob(f.name)
           || f.name.range(
             of: #"^(event|receipt)-[A-Za-z0-9_-]{1,96}\.json\z"#, options: .regularExpression)
-            != nil
+            != nil)
         {
           guard DriveLibrary.validID(f.id), items[f.name] == nil,
             !native || (f.parents == [folder] && f.trashed == false && f.mimeType?.hasPrefix("application/vnd.google-apps.") == false)
@@ -205,7 +212,7 @@ struct DeskDrive: Codable {
       } while cursor != nil
       return items
     }
-    func fetch(_ f: File, to root: URL, library: String? = nil) async throws {
+    func fetch(_ f: File, to root: URL, library: String? = nil, episode: EpisodeReport? = nil) async throws {
       guard DriveLibrary.validID(f.id), let sha = f.sha256Checksum, DeskStore.blob(sha + ".wav"),
         !DeskStore.blob(f.name) || f.name.hasPrefix(sha + ".")
       else { throw ReviewError("Drive hasn’t verified the current file. Retry Sync.") }
@@ -226,12 +233,15 @@ struct DeskDrive: Codable {
       }
       let url = URL(string: DeskDrive.api + "/" + f.id + "?alt=media&supportsAllDrives=true")!
       let (tmp, res): (URL, URLResponse)
-      if let library, DeskRefresh.enabled(library) {
-        (tmp, res) = try await DriveTransfers.shared.download(request(url), library: library, checksum: sha)
+      if let library, episode != nil || DeskRefresh.enabled(library) {
+        if let episode { await episode(.download(Int64(size))) }
+        (tmp, res) = try await DriveTransfers.shared.download(request(url), library: library, checksum: sha, episode: episode)
       } else {
         (tmp, res) = try await network.download(for: request(url))
       }
       defer { try? FileManager.default.removeItem(at: tmp) }
+      try Task.checkCancellation()
+      if let episode { await episode(.checking) }
       guard (res as? HTTPURLResponse)?.statusCode == 200,
         let info = try? Source.identify(tmp, name: f.name), info.sha256 == sha, info.size_bytes == size
       else { throw ReviewError("Drive download failed verification.") }
@@ -399,17 +409,34 @@ struct DriveLibrary: Codable {
   func choosing(_ id: String) -> Self {
     Self(drive: DeskDrive(client: drive.client, folder: id, refresh: drive.refresh), writable: writable)
   }
-  func audio(_ offer: AudioDeskOffer, root: URL) async throws {
+  func audio(_ offer: AudioDeskOffer, root: URL, report: @escaping EpisodeReport = { _ in }) async throws {
+    await report(.finding)
+    let linked = DriveLibrary.active(root.lastPathComponent)
     let api = try await session()
-    let listing = try await api.list(native: true)
+    try Task.checkCancellation()
+    let listing = try await api.list(native: true, episodeName: offer.filename)
     guard let file = listing[offer.filename], file.sha256Checksum == offer.sha256 else {
       throw ReviewError("This recording isn’t current in Drive. Tap Sync and reopen the episode.")
     }
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try LocalReviews.ensureDirectory(dir)
     defer { try? FileManager.default.removeItem(at: dir) }
-    try await api.fetch(file, to: dir, library: root.lastPathComponent)
-    try ReviewAudioFiles.load(offer, from: dir.appendingPathComponent(file.name), root: root)
+    try Task.checkCancellation()
+    try await api.fetch(file, to: dir, library: root.lastPathComponent, episode: report)
+    try Task.checkCancellation()
+    if linked {
+      let current = try Self.load(root.lastPathComponent)
+      guard current.drive.folder == drive.folder, current.drive.refresh == drive.refresh else {
+        throw ReviewError("The Drive connection changed. Reopen this episode.")
+      }
+    }
+    let verified = dir.appendingPathComponent(file.name)
+    if offer.listen {
+      // fetch verified the exact offer digest and byte count in our private staging directory.
+      try ReviewAudioFiles.commitMix(verified, sha: offer.sha256, root: root)
+    } else {
+      try ReviewAudioFiles.load(offer, from: verified, root: root)
+    }
   }
   func media(_ item: DeskItem, root: URL) async throws {
     let api = try await session()
@@ -508,6 +535,7 @@ extension ProductionDesk {
   func useFiles() {
     guard !busy, let id = doc?.id else { return }
     setBackground(false)
+    DriveTransfers.shared.cancel(library: id)
     DriveLibrary.forget(id)
     indexIssue = nil
     sendIssue = nil

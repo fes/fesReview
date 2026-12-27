@@ -70,6 +70,36 @@
   }
 
   extension ProductionDesk {
+    private func checkOpeningRecovery() async throws {
+      let attempt = EpisodeOpening()
+      var successes = 0
+      attempt.start(idle: .milliseconds(100)) { report in
+        await report(.download(100))
+        await report(.bytes(40))
+        await report(.bytes(30))
+        try await Task.sleep(for: .seconds(20))
+      } ready: { successes += 1 }
+      for _ in 0..<30 where attempt.received != 40 { try await Task.sleep(for: .milliseconds(10)) }
+      guard attempt.loading, attempt.received == 40, attempt.total == 100 else {
+        throw ReviewError("Episode progress missing or reversed.")
+      }
+      for _ in 0..<50 where attempt.loading { try await Task.sleep(for: .milliseconds(50)) }
+      guard !attempt.loading, attempt.problem != nil, successes == 0 else {
+        throw ReviewError("Stalled download left the player loading.")
+      }
+      attempt.start { report in
+        await report(.files)
+        try? await Task.sleep(for: .seconds(10))
+        await report(.download(123))
+      } ready: { successes += 100 }
+      attempt.cancel()
+      attempt.start { report in await report(.checking) } ready: { successes += 1 }
+      for _ in 0..<50 where attempt.loading { try await Task.sleep(for: .milliseconds(20)) }
+      guard successes == 1, !attempt.loading, attempt.problem == nil, attempt.total == 0 else {
+        throw ReviewError("A cancelled attempt took over the retry.")
+      }
+    }
+
     private func checkBackgroundAudio() async throws {
       guard let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String],
             modes.contains("fetch"), modes.contains("audio") else {
@@ -556,8 +586,12 @@
           for section in [saved, group, stage, feedback] { section.expanded.toggle() }
 
           if firstRun {
+            try await checkOpeningRecovery()
+            guard backgroundEnabled, autoLink == nil else { throw ReviewError("Connected refresh default missing.") }
+            setBackground(false)
+            defaultBackgroundIfConnected()
             guard !backgroundEnabled, await refreshInBackground() == false else {
-              throw ReviewError("Background access without consent.")
+              throw ReviewError("Explicit background opt-out overwritten.")
             }
             setBackground(true)
             guard backgroundEnabled, !DeskRefresh.enabled("other"), autoLink == nil,
@@ -1349,6 +1383,14 @@
               throw ReviewError("Retained a download after opting out.")
             }
             try FileManager.default.removeItem(at: staged)
+            try FileManager.default.removeItem(at: clip)
+            var stages = [EpisodeProgress]()
+            try await binding.audio(listening, root: root) { stages.append($0) }
+            guard !backgroundEnabled, stages.contains(.download(Int64(audioFixture.count))),
+              stages.contains(.bytes(Int64(audioFixture.count))), stages.last == .checking,
+              try Data(contentsOf: clip) == audioFixture else {
+              throw ReviewError("Requested episode depended on periodic refresh or lost progress.")
+            }
             let blob = DeskStore.hash(second) + ".wav"
             let sound = DeskItem(id: "sound", subject: "sound", title: "Sample", kind: "audio",
               show: "", season: "", episode: "", details: "", revision: 1, refs: [], blocks: [],

@@ -252,6 +252,17 @@
         (try? submitEpisode(item, offer: offer, draft: short, confirmed: false)) == nil else {
         throw ReviewError("Stale or unsigned review accepted.")
       }
+      var annotated = short
+      annotated.note = "Music was clear."
+      annotated.moments = [.init(frame: offer.frames - 1, text: "Last bell")]
+      let example = try EpisodeResponse(annotated, offer: offer, confirmed: true)
+      annotated.moments?[0].frame = offer.frames
+      guard example.review.feedback == "Music was clear.", example.review.moments.first?.text == "Last bell",
+        (try? EpisodeResponse(annotated, offer: offer, confirmed: true)) == nil else {
+        throw ReviewError("Optional notes changed or accepted an invalid time.")
+      }
+      short.answers = ["heard":"A private detailed draft"]
+      try short.persist(root)
       try submitEpisode(item, offer: offer, draft: short, confirmed: true)
       guard let event = audioEvent(item, token: offer.token), let value = event.anchor["response"],
         let raw = try JSONDecoder().decode([String:String].self, from: Data(value.utf8))["$episodeV1"],

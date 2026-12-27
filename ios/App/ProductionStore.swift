@@ -2275,8 +2275,13 @@ extension ProductionDesk {
     try add(row, action: "note", text: "Independent episode review",
       anchor: ["audioV1":current.token, "response":String(decoding: response, as: UTF8.self)])
     // The immutable outbox now owns this response. Never remove another writer's slot.
+    let source = ListenDraft.file(root, draft.binding, slot: draft.slot)
     if draft.answers.isEmpty {
-      try? FileManager.default.removeItem(at: ListenDraft.file(root, draft.binding, slot: draft.slot))
+      try? FileManager.default.removeItem(at: source)
+    } else {
+      // Preserve unsent detailed answers privately outside the resume menu.
+      let archive = root.appendingPathComponent("archived-" + UUID().uuidString + ".json")
+      try? FileManager.default.moveItem(at: source, to: archive)
     }
   }
 

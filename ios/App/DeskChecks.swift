@@ -236,6 +236,9 @@
       notes = before
       let binding = ListenDraft.key(item, offer)
       var short = ListenDraft(binding: binding, slot: UUID())
+      short.ratings = ["clarity":""]
+      short.reviewerID = " "
+      guard !short.hasWriting else { throw ReviewError("Blank choices obscured saved reviews.") }
       short.ratings = ["clarity":"clear", "enjoyment":"liked", "quality":"great", "suitability":"yes"]
       short.reviewerID = "Birch"
       try short.persist(root)

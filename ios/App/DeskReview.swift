@@ -2828,6 +2828,9 @@ private struct DeskAudioRoom: View {
         do {
           let key = ListenDraft.key(item, current)
           drafts = try ListenDraft.saved(dir, key)
+          resetConfirmation()
+          customID = false
+          questions = false
           listen = ListenDraft(binding: key, slot: drafts.isEmpty ? nil : UUID())
           resumed = false
           draftProblem = nil
@@ -2886,6 +2889,8 @@ private struct DeskAudioRoom: View {
               do {
                 guard FileManager.default.fileExists(atPath: ListenDraft.file(directory, listen.binding, slot: draft.slot).path)
                 else { throw ReviewError("This draft is unavailable.") }
+                resetConfirmation()
+                customID = false
                 listen = try ListenDraft.load(directory, listen.binding, slot: draft.slot)
                 resumed = true
                 firstTime = false
@@ -2972,8 +2977,8 @@ private struct DeskAudioRoom: View {
     let key = EpisodeResponse.keys[index]
     return Binding(get: { listen.ratings?[key] ?? "" }, set: { value in
       var answers = listen.ratings ?? [:]
-      answers[key] = value
-      listen.ratings = answers
+      answers[key] = value.isEmpty ? nil : value
+      listen.ratings = answers.isEmpty ? nil : answers
       saveListen()
     })
   }
@@ -3012,9 +3017,12 @@ private struct DeskAudioRoom: View {
         }
         Button("Enter an existing ID") { customID = true; reviewerID.wrappedValue = "" }
       }
-      Text("Use the same private ID every time. Choose an unused ID for your first review.").font(.footnote)
-      Toggle("I heard the whole episode for the first time without a briefing and had no production role.", isOn: $episodeConfirmed)
+      Text("Use your usual private ID. For a first review, agree on an unused ID with the editor.").font(.footnote)
+      Toggle("This is my ID. I heard the whole episode from sound alone for the first time, without a briefing or production role.", isOn: $episodeConfirmed)
       if !episodeIssue.isEmpty { Text(episodeIssue).foregroundStyle(.orange) }
+      if listen.ratings?.count != 5 {
+        Text("Choose all five answers to submit.").font(.footnote)
+      }
       if !saveFailed && listen.hasWriting {
         Label("Draft saved on this device · not submitted", systemImage: "bookmark").font(.footnote)
       }
@@ -3023,12 +3031,16 @@ private struct DeskAudioRoom: View {
         guard saveListen() else { return }
         do {
           try desk.submitEpisode(item, offer: offer, draft: listen, confirmed: episodeConfirmed)
-          episodeConfirmed = false
+          // Keep the protected source on disk. Hide the response after queuing.
+          resetConfirmation()
+          listen = ListenDraft(binding: listen.binding, slot: UUID())
         } catch { episodeIssue = error.localizedDescription }
       }.buttonStyle(.borderedProminent)
         .disabled(!episodeConfirmed || !momentsFinished || saveFailed || !nonempty(listen.reviewerID)
           || !EpisodeResponse.keys.allSatisfy { nonempty(listen.ratings?[$0]) })
     }
+    .onChange(of: listen.slot) { _, _ in resetConfirmation() }
+    .onChange(of: listen.binding) { _, _ in resetConfirmation() }
     .onChange(of: listen.ratings) { _, _ in resetConfirmation() }
     .onChange(of: listen.note) { _, _ in resetConfirmation() }
     .onChange(of: listen.moments) { _, _ in resetConfirmation() }

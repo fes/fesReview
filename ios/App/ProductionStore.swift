@@ -265,7 +265,11 @@ struct ListenDraft: Codable, Equatable {
   var reviewerID: String?
   // The nil slot is the protected draft written by older clients.
   var slot: UUID?
-  var hasWriting: Bool { ratings != nil || reviewerID != nil || !answers.isEmpty || !(moments ?? []).isEmpty || !(note ?? "").isEmpty }
+  var hasWriting: Bool {
+    ratings?.values.contains(where: { !$0.isEmpty }) == true ||
+      !(reviewerID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+      !answers.isEmpty || !(moments ?? []).isEmpty || !(note ?? "").isEmpty
+  }
   struct Saved: Identifiable {
     let slot: UUID?
     let modified: Date
@@ -354,7 +358,7 @@ struct EpisodeResponse: Codable {
   init(_ draft: ListenDraft, offer: AudioDeskOffer, confirmed: Bool) throws {
     let id = (draft.reviewerID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     let answers = draft.ratings ?? [:]
-    guard confirmed, offer.listen, offer.outcome == nil, (1...100).contains(id.count),
+    guard confirmed, offer.listen, offer.outcome == nil, (1...100).contains(id.unicodeScalars.count),
       answers.count == Self.keys.count, Self.keys.indices.allSatisfy({
         Self.options[$0].contains(answers[Self.keys[$0]] ?? "")
       }) else { throw ReviewError("Choose five answers, identify yourself and confirm the full listen.") }
@@ -2257,8 +2261,8 @@ extension ProductionDesk {
   }
 
   func submitEpisode(_ row: DeskItem, offer: AudioDeskOffer, draft: ListenDraft, confirmed: Bool) throws {
-    guard paired, doc?.requests[row.id]?.state == .waiting, let step = doc?.steps?[row.id],
-      step.kind == .listen, step.assignment?.episodeReview == "episode-v1",
+    guard paired, !restricted(row, "audio"), doc?.requests[row.id]?.state == .waiting,
+      let step = doc?.steps?[row.id], step.kind == .listen, step.assignment?.episodeReview == "episode-v1",
       let current = step.assignment?.mobile, current.outcome == nil, offer.outcome == nil,
       draft.binding == ListenDraft.key(row, current), draft.binding == ListenDraft.key(row, offer),
       !audioSubmitted(row, token: current.token),

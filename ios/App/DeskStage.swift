@@ -7,6 +7,25 @@ import MediaPlayer
 /// Never send item titles, roles, artwork or file names to the Lock Screen.
 @MainActor
 final class ReviewTransport {
+  private static var current: ReviewTransport?
+  var ownsSession: Bool { Self.current === self }
+
+  func activate() throws {
+    if let prior = Self.current, prior !== self {
+      prior.request(false)
+      prior.end()
+    }
+    Self.current = self
+    do {
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.playback)
+      try session.setActive(true)
+    } catch {
+      end()
+      throw error
+    }
+  }
+
   private var targets = [(MPRemoteCommand, Any)]()
   private var interruptions = Set<AnyCancellable>()
   private var generation = UUID()
@@ -14,6 +33,7 @@ final class ReviewTransport {
   private(set) var playing = false
 
   func begin(position: Double, duration: Double, control: @escaping (Bool) -> Void) {
+    guard ownsSession else { return }
     update = control
     playing = true
     let center = MPRemoteCommandCenter.shared()
@@ -48,10 +68,10 @@ final class ReviewTransport {
     ]
   }
   func request(_ play: Bool) {
-    if playing != play { update?(play) }
+    if ownsSession && playing != play { update?(play) }
   }
   func pause(at position: Double) {
-    guard !targets.isEmpty else { return }
+    guard ownsSession, !targets.isEmpty else { return }
     playing = false
     let center = MPNowPlayingInfoCenter.default()
     var info = center.nowPlayingInfo ?? [:]
@@ -60,7 +80,8 @@ final class ReviewTransport {
     center.nowPlayingInfo = info
   }
   func end() {
-    guard !targets.isEmpty else { return }
+    guard ownsSession else { return }
+    Self.current = nil
     generation = UUID()
     for (command, target) in targets { command.removeTarget(target) }
     targets.removeAll()
@@ -188,11 +209,7 @@ final class DeskStage: ObservableObject {
       !paired || b.currentItem?.status == .readyToPlay
     else { return }
     if audioOnly {
-      do {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback)
-        try session.setActive(true)
-      } catch { issue = "Couldn’t start review audio. Try again."; return }
+      do { try transport.activate() } catch { issue = "Couldn’t start review audio. Try again."; return }
     }
     scheduled = ProcessInfo.processInfo.systemUptime
     if time >= duration - 0.01 { time = 0 }

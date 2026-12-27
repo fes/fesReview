@@ -105,11 +105,14 @@
         userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
       try await Task.sleep(for: .milliseconds(150))
       guard !first.playing else { throw ReviewError("Headphone removal kept playing.") }
-      first.close()
       first.transport.request(true)
-      guard !first.playing else { throw ReviewError("Closed player restarted.") }
       let take = DeskAudition()
       take.toggle("1", url: url)
+      first.close()
+      first.transport.request(true)
+      guard !first.playing, !first.transport.ownsSession, take.transport.ownsSession, take.playing else {
+        throw ReviewError("A stale player took over the active session.")
+      }
       try await Task.sleep(for: .milliseconds(400))
       take.transport.request(false)
       guard !take.playing, take.position > 0, take.completed.isEmpty else {
@@ -124,6 +127,10 @@
       take.stop()
       take.transport.request(true)
       guard !take.playing else { throw ReviewError("A closed take resumed.") }
+      take.toggle("missing", url: url.appendingPathExtension("absent"))
+      guard !take.playing, !take.transport.ownsSession, take.issue != nil else {
+        throw ReviewError("A failed recording retained the shared session.")
+      }
     }
 
     private func checkOrder(_ library: String, firstRun: Bool) throws {

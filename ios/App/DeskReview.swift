@@ -2369,8 +2369,7 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
     if active != key { stop() }
     do {
       let session = AVAudioSession.sharedInstance()
-      try session.setCategory(.playback)
-      try session.setActive(true)
+      try transport.activate()
       guard session.outputVolume > 0 else { throw ReviewError("Turn the volume up before listening.") }
       if player == nil {
         let audio = try AVAudioPlayer(contentsOf: url)

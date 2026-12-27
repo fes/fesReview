@@ -138,7 +138,7 @@
         throw ReviewError("A failed recording retained the shared session.")
       }
       let next = take.finished.sink { key in
-        if key == "one" { take.toggle("two", url: url, start: 7.5, resuming: true) }
+        if key == "one" && take.transport.ownsSession { take.toggle("two", url: url, start: 7.5, resuming: true) }
       }
       take.toggle("one", url: url, start: 7.5, resuming: true)
       for _ in 0..<60 where !take.completed.contains("two") {
@@ -1252,6 +1252,11 @@
             doc = beforeRouting
             retry.recovery = .init(token:check,kind:"rate",missing:[2],cost:11)
             guard !retry.valid(enabled) else { throw ReviewError("Invalid retry.") }
+            // Complete the prior signed send before replacing its synthetic index.
+            for _ in 0..<300 where busy || scheduledSends > 0 {
+              try await Task.sleep(for: .milliseconds(100))
+            }
+            guard !busy, scheduledSends == 0 else { throw ReviewError("Pending fixture feedback.") }
             enabled.generation = RecordingEstimate(token: priority, state: "requested", credits: 10, reserved: 8,
               limit: 0, numbers: [1], preserved: [], rights: report)
             updated.steps = [reference.id: DeskStep(kind: .recordings, key: check, claims: nil,

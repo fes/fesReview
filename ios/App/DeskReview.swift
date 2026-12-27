@@ -2354,9 +2354,12 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
   private var uninterrupted = false
 
   func stop() {
+    resetPlayer()
+    transport.end()
+  }
+  private func resetPlayer() {
     watch?.cancel()
     player?.stop()
-    transport.end()
     player = nil
     active = nil
     playing = false
@@ -2366,7 +2369,7 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
   func toggle(_ key: String, url: URL, start: Double = 0, resuming: Bool = false) {
     if active == key && playing { pause(); return }
-    if active != key { stop() }
+    if active != nil && active != key { stop() }
     do {
       let session = AVAudioSession.sharedInstance()
       try transport.activate()
@@ -2398,7 +2401,11 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
             return
           }
           // The completion delegate owns natural end and queue advancement.
-          if !audio.isPlaying { return }
+          if !audio.isPlaying {
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled, self.player === audio, self.playing, !audio.isPlaying { self.pause() }
+            return
+          }
           self.position = audio.currentTime
         }
       }
@@ -2424,8 +2431,11 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
       guard self.playing, self.transport.ownsSession else { return }
       if flag && self.uninterrupted && AVAudioSession.sharedInstance().outputVolume > 0 {
         self.completed.insert(key)
-        self.stop()
+        self.resetPlayer()
+        // Subscribers can start the next verified take synchronously. Keep
+        // ownership until they finish so another app cannot resume between cues.
         self.finished.send(key)
+        if self.player == nil { self.transport.end() }
       } else { self.stop() }
     }
   }
@@ -2718,6 +2728,7 @@ private struct DeskAudioRoom: View {
         if !moving {
           let start = min(scrub, max(0, duration - 0.05))
           if let audio = player.player {
+            player.pause()
             audio.currentTime = start
             player.position = start
             player.transport.pause(at: start)

@@ -2241,6 +2241,12 @@ extension ProductionDesk {
       let offer = job.mobile, mark.valid(offer), !audioSubmitted(row, token: offer.token),
       attachments.count <= 1, attachments.allSatisfy({ $0.hasSuffix(".m4a") && DeskStore.blob($0) })
     else { throw ReviewError("Sync and open the current recording to send feedback.") }
+    if let name = attachments.first {
+      let url = file(name)
+      guard DeskStore.hash(try DeskStore.bytes(url)) + ".m4a" == name,
+        let audio = try? AVAudioPlayer(contentsOf: url), audio.duration > 0, audio.prepareToPlay()
+      else { throw ReviewError("Record a playable voice note or send text only.") }
+    }
     if !offer.listen {
       guard let sha = offer.lines.first(where: { $0.number == mark.cue })?.take,
         let audio = try? AVAudioPlayer(contentsOf: file(sha + ".wav")),
@@ -2255,8 +2261,10 @@ extension ProductionDesk {
     let text = change.title + " · " + mark.label + (detail.isEmpty ? "" : "\n" + detail)
     let anchor = ["performanceV1": mark.offer, "change": change.rawValue,
                   "cue": String(mark.cue), "ms": String(mark.ms)]
-    guard !performanceNotes(row, mark.offer).contains(where: {
-      $0.anchor == anchor && $0.text == text && $0.attachments == attachments
+    guard !performanceNotes(row, mark.offer).contains(where: { event in
+      guard event.anchor == anchor, event.text == text, event.attachments == attachments else { return false }
+      let state = confirmedResult(event, delivered: received(event))
+      return state != .rejected && state != .superseded
     }) else { throw ReviewError("This feedback is already saved.") }
     try add(row, action: "note", text: text, anchor: anchor, attachments: attachments)
   }

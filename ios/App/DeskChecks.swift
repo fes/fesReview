@@ -1294,7 +1294,21 @@
             review.assignment?.mobile = editorOffer
             doc?.steps = [reference.id: review]
             let moment = PerformanceMark(offer: editToken, cue: 0, ms: 1234)
-            let voiceFile = try save(Data("synthetic voice memo".utf8), ext: "m4a")
+            let invalidVoice = try save(Data("not audio".utf8), ext: "m4a")
+            guard (try? sendPerformance(reference, mark: moment, change: .script, note: "",
+                                        attachments: [invalidVoice])) == nil else {
+              throw ReviewError("Invalid voice memo accepted.")
+            }
+            let memo = docs.appendingPathComponent("sample-voice.m4a")
+            do {
+              let output = try AVAudioFile(forWriting: memo, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1])
+              let silence = AVAudioPCMBuffer(pcmFormat: output.processingFormat, frameCapacity: 22050)!
+              silence.frameLength = silence.frameCapacity
+              silence.floatChannelData![0].update(repeating: 0, count: 22050)
+              try output.write(from: silence)
+            }
+            let voiceFile = try save(Data(contentsOf: memo), ext: "m4a")
             guard moment.valid(editorOffer), !PerformanceMark(offer: editToken, cue: 0, ms: 10000).valid(editorOffer),
               !PerformanceMark(offer: editToken, cue: 2, ms: 0).valid(editorOffer),
               !PerformanceMark(offer: priority, cue: 0, ms: 0).valid(editorOffer),

@@ -1756,6 +1756,10 @@
               key: priority, found: 7, unmatched: 0)
             guard currentWork(reference)?.button == "Request take review",
               (try? requestWork(reference, key: pictureKey)) == nil else { throw ReviewError("Old search key replayed.") }
+            doc?.steps?[reference.id]?.assignment?.scriptHold = true
+            guard currentWork(reference) == nil, (try? requestWork(reference,key:priority)) == nil
+            else { throw ReviewError("Script hold must suppress the recording search.") }
+            doc?.steps?[reference.id]?.assignment?.scriptHold = nil
             doc?.steps?[reference.id]?.assignment?.mobile = extra
             guard currentWork(reference) == nil, (try? requestWork(reference,key:priority)) == nil
             else { throw ReviewError("A mobile offer must retire the earlier archive action.") }
@@ -1787,6 +1791,14 @@
               ProductionWork.Motion(shots: 7, briefs: 2, references: 7, prompts: 7, clips: 0).request(2) == "Request animation estimate",
               ProductionWork.Motion(shots: 7, briefs: 2, references: 7, prompts: 7, clips: 7).request(2) == "Request scene review"
             else { throw ReviewError("Wrong motion prerequisite.") }
+            doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
+            doc?.productionWork?[reference.id]?.key = priority
+            doc?.productionWork?[reference.id]?.motion = .init(shots: 7, briefs: 2, references: 7, prompts: 7, clips: 0)
+            guard (try? requestWork(reference, key:pictureKey)) == nil else { throw ReviewError("Stale shot request.") }
+            doc?.productionWork?[reference.id]?.motion = nil
+            doc?.productionWork?[reference.id]?.boardReview = .rework
+            guard productionPhase(reference, at:Date(timeIntervalSince1970:1500)) == .review
+            else { throw ReviewError("Missing storyboard feedback action.") }
             doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
             guard storyboardReview(reference)?.received == true, decisionStatus(board) == "Storyboard passed" else {
               throw ReviewError("Missing published result.")

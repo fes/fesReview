@@ -1004,7 +1004,7 @@ struct ProductionWork: Codable, Equatable {
       let missing = unmatched == 1 ? "One line needs a recording." : "\(unmatched) lines need recordings."
       return count + " " + missing + (found > 0 ? " Production must also verify the matches." : "")
     }
-    return count + (found == 0 ? "New recordings are needed." : "Production needs to verify the matches.")
+    return count + (found == 0 ? " New recordings are needed." : " Production needs to verify the matches.")
   }
   var button: String {
     if raised == nil && state != .claimed {
@@ -2516,7 +2516,7 @@ extension ProductionDesk {
       if work.raised != nil || work.state == .claimed { return .production }
       if work.isArchive && work.key != nil { return mayDeliver(item) ? .review : .access }
       if work.kind == .scenes && storyboardReview(item) != nil {
-        if work.motion != nil && work.key != nil { return mayDeliver(item) ? .review : .access }
+        if work.boardReview != nil && work.key != nil { return mayDeliver(item) ? .review : .access }
         return .production
       }
       if work.state == .prepared && work.kind != .scenes { return .production }

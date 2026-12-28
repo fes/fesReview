@@ -168,7 +168,9 @@ struct DeskHome: View {
                 let row = waiting.first(where: { phasesByID[$0.id] == state }) {
         lane = state
         let task = desk.currentWork(row)
-        if state == .review, let task, task.reviewerAction {
+        if let task, task.shotStage != nil, state == .production || state == .stale {
+          status = (state == .stale ? "Overdue · " : "") + task.productionTask
+        } else if state == .review, let task, task.reviewerAction {
           status = task.button
         } else if state == .review, let heading = doc.steps?[row.id]?.heading {
           status = heading
@@ -856,7 +858,9 @@ struct DeskHome: View {
               let lane = phase(item)
               let actor = lane == .review ? "Next" : lane == .sent ? "Saved" :
                 lane == .access ? "Access needed" : lane == .stale ? "Production overdue" : "With production"
-              Text(actor + " · " + (lane == .review && ticket.reviewerAction ? ticket.button : ticket.productionTask))
+              let detail = ticket.shotCard != nil && lane == .sent ? "Shot decision saved · Sync for status" :
+                actor + " · " + (lane == .review && ticket.reviewerAction ? ticket.button : ticket.productionTask)
+              Text(detail)
                 .font(.caption.bold()).foregroundStyle(lane == .stale ? Color.orange : Color.primary)
             }
           } else if item.decisionMode != nil, let status = desk.decisionStatus(item),

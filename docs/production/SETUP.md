@@ -371,3 +371,9 @@ A failed mix may show the first affected cue, total affected lines and the next 
 A recording search lists the matches and remaining lines together. With no matches, request an estimate. With some matches, request verification and an estimate for the rest. With all matches, request take review. Resolve uncast roles first. A search and a follow-up request spend no credits. An available estimate or playable offer replaces the search. Check the listed lines before authorizing any recording order.
 
 After a storyboard pass, open **Shot readiness** for scene briefs, approved references, animation instructions and selected clips. The next request depends on what is missing. A private planning request cannot place an animation order or approve the resulting film. A submitted request is visible until production acknowledges it or a follow-up is due.
+
+### Returning from a shot or audio request
+
+Open My Work and select the episode. Choose **Review shot instructions** once. Sync to see the confirmed result. A pass moves the work to reference preparation. Feedback returns the instructions to production for changes. Animation prompts and selected clips are separate measures. A deadline on the new task belongs to production.
+
+After requesting a private listen, sync again. If **Approve private copy** appears, an eligible owner can confirm this specific mix for everyone with access to the private library. This is a separate decision from requesting a copy. Once sent, sync for the offer. If access is missing, ask the owner to check the episode permissions.

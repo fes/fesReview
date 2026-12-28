@@ -1324,7 +1324,11 @@
             approval.remoteRequested = true
             approval.deliveryKey = priority
             approval.remoteStatus = .clearance
-            guard approval.valid(for: .listen), !approval.valid(for: .recordings),
+            var grantStep = action
+            grantStep.assignment = approval
+            guard grantStep.handoff(paired: true) == .review, grantStep.handoff(paired: false) == .access,
+                  grantStep.handoff(paired: true, submitted: true) == .sent, grantStep.heading == "Approve private copy",
+                  approval.valid(for: .listen), !approval.valid(for: .recordings),
               (try? approveListeningCopy(reference, key: priority)) == nil
             else { throw ReviewError("Unissued first listen could be released.") }
             let clip = file(listening.sha256 + ".wav")
@@ -1885,6 +1889,22 @@
               ProductionWork.Motion(shots: 7, briefs: 2, references: 7, prompts: 7, clips: 0).request(2) == "Request animation estimate",
               ProductionWork.Motion(shots: 7, briefs: 2, references: 7, prompts: 7, clips: 7).request(2) == "Request scene review"
             else { throw ReviewError("Wrong motion prerequisite.") }
+            doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
+            var references = withBoard
+            references.productionWork?[reference.id]?.shotStage = .references
+            doc = try DeskStore.manifest(JSONEncoder().encode(references))
+            guard let next = currentWork(reference), !next.reviewerAction,
+                  next.productionTask == "Shot instructions passed · Prepare references",
+                  next.button == "Follow up with production",
+                  productionPhase(reference, at: Date(timeIntervalSince1970: 1999)) == .production,
+                  productionPhase(reference, at: Date(timeIntervalSince1970: 2001)) == .stale
+            else { throw ReviewError("Shot approval repeated the completed preparation.") }
+            references.productionWork?[reference.id]?.shotStage = .changes
+            guard references.productionWork?[reference.id]?.productionTask.contains("Revise") == true
+            else { throw ReviewError("Feedback counted as a pass.") }
+            references.productionWork?[reference.id]?.shotStage = .review
+            guard (try? DeskStore.manifest(JSONEncoder().encode(references))) == nil
+            else { throw ReviewError("Missing shot review accepted.") }
             doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
             doc?.productionWork?[reference.id]?.key = priority
             doc?.productionWork?[reference.id]?.motion = .init(shots: 7, briefs: 2, references: 7, prompts: 7, clips: 0)

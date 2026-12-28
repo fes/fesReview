@@ -752,6 +752,7 @@ struct DeskStep: Codable {
       }
     }
     let action: DeskActivity.Display = paired ? .review : .access
+    if kind == .listen, job.deliveryKey != nil { return action }
     guard let offer = job.mobile else { return job.remoteRequested == true ? .production : action }
     if let outcome = offer.outcome {
       if outcome == "blocked" { return .stalled }
@@ -812,7 +813,7 @@ struct DeskStep: Codable {
         switch assignment.remoteStatus {
         case .repair: return "Audio delivery needs attention"
         case .transfer: return "Sending review audio"
-        default: return assignment.deliveryKey == nil ? "With production" : "Private copy requested"
+        default: return assignment.deliveryKey == nil ? "With production" : "Approve private copy"
         }
       }
       return kind == .listen ? "Independent first listen" : "Review recording candidates"
@@ -967,6 +968,19 @@ struct ProductionWork: Codable, Equatable {
     }
   }
   var motion: Motion?
+  enum ShotStage: String, Codable { case review, references, changes, verify }
+  var shotStage: ShotStage?
+  var shotCard: String?
+  var validShotStage: Bool {
+    guard let shotStage else { return shotCard == nil }
+    guard kind == .scenes, boardReview == .pass, let motion, motion.briefs == sceneCount,
+          min(motion.references, motion.prompts) < motion.shots,
+          [.prepared, .claimed, .overdue].contains(state) else { return false }
+    if shotStage == .review {
+      return shotCard != nil && key == nil && state == .prepared && acceptedAt == nil && raised == nil
+    }
+    return shotCard == nil
+  }
   enum TimingCheck: String, Codable { case picture, dialogue, verify, inspect }
   var overrunCue: String?
   var timingCheck: TimingCheck?
@@ -1001,13 +1015,20 @@ struct ProductionWork: Codable, Equatable {
   }
   // A production deadline is independent of a reviewer's available decision.
   var reviewerAction: Bool {
-    guard key != nil, acceptedAt == nil, raised == nil, state != .claimed, state != .failed, state != .queued,
+    guard shotStage == nil, key != nil, acceptedAt == nil, raised == nil, state != .claimed, state != .failed, state != .queued,
           overrunCue == nil else { return false }
     if isArchive { return state == .open || found != nil }
     if kind == .scenes { return state != .open && boardReview != nil }
     return (kind == .preview || kind == .mix) && state == .open
   }
   var productionTask: String {
+    switch shotStage {
+    case .review: return "Review shot instructions"
+    case .references: return "Shot instructions passed · Prepare references"
+    case .changes: return "Shot feedback received · Revise instructions"
+    case .verify: return "Production must verify the shot review"
+    case nil: break
+    }
     if let motion, let count = sceneCount, boardReview == .pass {
       if motion.briefs < count { return "Complete the scene briefs" }
       if motion.references < motion.shots || motion.prompts < motion.shots {
@@ -1047,7 +1068,7 @@ struct ProductionWork: Codable, Equatable {
     return count + (found == 0 ? " New recordings are needed." : " Production needs to verify the matches.")
   }
   var button: String {
-    if acceptedAt != nil { return "Follow up with production" }
+    if shotStage != nil || acceptedAt != nil { return "Follow up with production" }
     if raised == nil && state != .claimed {
       if kind == .scenes, let boardReview {
         if boardReview != .pass { return "Request feedback review" }
@@ -1299,7 +1320,7 @@ struct DeskStore {
             row.kind == "direction", row.decisionMode == nil, (1..<100_000_000_000).contains(work.due),
             work.key.map({ DeskStore.blob($0 + ".wav") }) ?? true,
             work.validInventory,
-            work.validHistory,
+            work.validHistory, work.validShotStage,
             work.motion.map({ work.boardReview == .pass && $0.valid(work.sceneCount, doc.pictureDispatch?[item]?.shots) }) ?? true,
             work.sceneCount.map({ work.preview != nil && (1...5000).contains($0) }) ?? true,
             work.timingCheck == nil || work.overrunCue != nil,
@@ -1308,6 +1329,14 @@ struct DeskStore {
             work.boardReview == nil || work.preview != nil,
             work.preview == nil || (work.kind == .scenes && doc.preview(for: row) != nil)
       else { throw bad }
+    }
+    for (parent, work) in doc.productionWork ?? [:] {
+      guard let id = work.shotCard else { continue }
+      guard let row = doc.items.first(where: { $0.id == parent }),
+            let card = doc.items.first(where: { $0.id == id }), card.decisionMode == .stage,
+            card.kind == "direction", card.show == row.show, card.season == row.season,
+            card.episode == row.episode, card.revision == row.revision,
+            requests[id]?.state == .action, doc.producerStages?[id]?.isEmpty == false else { throw bad }
     }
     for (item, job) in doc.pictureDispatch ?? [:] {
       guard requests[item]?.state == .waiting,
@@ -2586,6 +2615,11 @@ extension ProductionDesk {
 
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
     if let work = currentWork(item) {
+      if let id = work.shotCard, let card = doc?.items.first(where: { $0.id == id }) {
+        if notes.contains(where: { $0.library == doc?.id && $0.item == id && $0.revision == card.revision &&
+          $0.author == Self.author && $0.action == "decision" }) { return .sent }
+        return decisionRestricted(card) ? .access : .review
+      }
       if work.state == .queued { return date.timeIntervalSince1970 >= Double(work.due) ? .stale : .queued }
       if let key = work.key, workEvent(item, key: key) != nil { return .sent }
       if work.reviewerAction { return mayDeliver(item) ? .review : .access }
@@ -2614,6 +2648,10 @@ extension ProductionDesk {
     }
     if let offer = job?.mobile, offer.listen, offer.outcome == "held" {
       submitted = listenStatus(item, offer: offer) != nil
+    }
+    if let job, let key = job.deliveryKey, step.kind == .listen {
+      if deliveryEvent(item, key: key) != nil { return .sent }
+      return mayDeliver(item) ? .review : .access
     }
     let audio = paired && !restricted(item, "audio")
     let generation = paired && !restricted(item, "generation")

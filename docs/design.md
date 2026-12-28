@@ -176,3 +176,9 @@ In Connection, an enabled paired owner on a processing device can request a sing
 My Work ranks each episode once by the most relevant current work. Browse groups the same destinations by production. A scope uses the distinct show, season and episode fields inside the current library. Missing episode IDs form shared collections at the matching production, season or library level. Route strings occupy a separate namespace from manifest item IDs. The app resolves the current catalog when displaying the episode. No download is needed to open that screen.
 
 Notes stays a cross-production inbox. Its links carry the episode and selected event. Opening the original item preserves the revision and uses the normal transfer and authorization checks. The episode joins current reviews, production work, received or pending submissions, assets, notes and previous reviews. Selecting an item is the only step that opens its review or downloads its media. Older decisions cannot authorize new revisions. Searches are independent across Browse and Notes.
+
+### After a storyboard pass
+
+A shot review is a separate decision. The receiver can link the current assignment through shotCard while shotStage is review. Show its local save and receipt while awaiting the result. Omit the earlier production deadline and repeat preparation control. The references, changes and verify stages belong to production. They identify the next task explicitly, independent of animation prompt counts. A follow-up is a message to the production queue. It grants no generation or spending authority.
+
+A private listening request can require a second, owner-only decision. A valid deliveryKey places that approval in My Work for the eligible owner. A matching local approval displays as sent while the receiver checks it. A missing key, transfer or repair state cannot authorize delivery.

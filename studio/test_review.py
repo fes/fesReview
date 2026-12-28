@@ -598,6 +598,16 @@ class WorkListTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     r.validate(doc)
                 task["motion"][field]=original
+            for stage in ("references","changes","verify"):
+                task.update(state="prepared",shotStage=stage)
+                r.validate(doc)
+            for bad in (dict(shotStage="unknown"),dict(shotStage="review"),
+                        dict(shotCard="board"),dict(shotStage="review",shotCard="board"),dict(state="open")):
+                doc["productionWork"][parent] = dict(task,**bad)
+                with self.assertRaises(ValueError):
+                    r.validate(doc)
+            doc["productionWork"][parent] = task
+            del task["shotStage"]
             del task["motion"]
             task.update(sceneCount=8)
             r.validate(doc)

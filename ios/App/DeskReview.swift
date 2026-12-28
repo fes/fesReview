@@ -249,7 +249,12 @@ struct DeskReview: View {
             }
         }
       } else {
-        Text(job.remoteHint ?? "Production received your request.")
+        if job.deliveryKey != nil {
+          Text("A production owner must approve this private copy. Your request was received.")
+          pairingHelp
+        } else {
+          Text(job.remoteHint ?? "Production received your request.")
+        }
       }
     } else if let event = desk.remoteRequest(item, job) {
       Label("Remote review · " + desk.transferStatus(event), systemImage: "clock")
@@ -436,7 +441,14 @@ struct DeskReview: View {
 
   @ViewBuilder private func workControls(_ work: ProductionWork) -> some View {
     VStack(alignment: .leading, spacing: 7) {
-      if work.isArchive {
+      if let id = work.shotCard, let card = desk.doc?.items.first(where: { $0.id == id }) {
+        Text("Shot instructions ready").font(.headline)
+        if let status = desk.decisionStatus(card) {
+          Text(status)
+        } else {
+          Button("Review shot instructions") { Task { await desk.open(card) } }.buttonStyle(.borderedProminent)
+        }
+      } else if work.isArchive {
         Text(work.archiveDetail)
       } else {
         Text(work.kind == .inspect ? "Next for production" : work.productionTask).font(.headline)
@@ -452,7 +464,7 @@ struct DeskReview: View {
         DisclosureGroup("Shot readiness") {
           Text("Scene briefs · \(motion.briefs) of \(count)")
           Text("Approved references · \(motion.references) of \(motion.shots)")
-          Text("Animation instructions · \(motion.prompts) of \(motion.shots)")
+          Text("Animation prompts · \(motion.prompts) of \(motion.shots)")
         }
       }
       if let cue = work.overrunCue {
@@ -465,7 +477,9 @@ struct DeskReview: View {
         case .inspect, nil: Text("Production needs to check the recording and timing before rebuilding.")
         }
       }
-      if work.raised != nil {
+      if work.shotStage == .review {
+        Text("Reference preparation follows a confirmed pass.").font(.footnote)
+      } else if work.raised != nil {
         Text("Request received. No operator has accepted it yet.")
         Text("No further submission is needed.").font(.caption)
       } else if work.isArchive {
@@ -476,6 +490,8 @@ struct DeskReview: View {
         Text("Preparation stopped. Production must check the last attempt before retrying.")
       } else if work.state == .claimed || work.acceptedAt != nil {
         Text("A production operator has accepted this task.")
+      } else if work.shotStage != nil {
+        Text("With production. No further submission is needed.")
       } else if work.kind == .scenes {
         if let result = desk.storyboardReview(item), result.choice != .pass {
           Text("Production needs to review the storyboard feedback.")
@@ -491,7 +507,7 @@ struct DeskReview: View {
       } else {
         if !work.reviewerAction { Text("Waiting for a production operator to accept this task.") }
       }
-      if let opened = work.openedAt {
+      if let opened = work.openedAt, work.shotStage != .review {
         DisclosureGroup("Production history") {
           Text("Task opened · " + Date(timeIntervalSince1970: Double(opened)).formatted(date: .abbreviated, time: .shortened))
           if let raised = work.requestedAt ?? work.raised {
@@ -506,10 +522,12 @@ struct DeskReview: View {
         }.font(.subheadline)
       }
       let due = Date(timeIntervalSince1970: Double(work.due))
-      if due <= Date() {
-        Text("Production follow-up overdue since \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.orange)
-      } else {
-        Text("Production follow-up due \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote)
+      if work.shotStage != .review {
+        if due <= Date() {
+          Text("Production follow-up overdue since \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.orange)
+        } else {
+          Text("Production follow-up due \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote)
+        }
       }
       if let key = work.key, !(work.kind == .scenes && work.state == .open) {
         if let event = desk.workEvent(item, key: key) {

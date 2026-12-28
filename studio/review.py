@@ -451,7 +451,7 @@ def validate(doc):
     need(isinstance(production, dict), "Invalid production queue")
     for item, task in production.items():
         need(item in waiting and items[item]["kind"] == "direction" and not items[item].get("decisionMode")
-             and isinstance(task, dict) and set(task) <= {"kind", "state", "key", "due", "found", "unmatched", "raised", "preview", "boardReview", "sceneCount", "motion", "overrunCue", "timingCheck", "affectedLines", "openedAt", "acceptedAt", "requestedAt"}
+             and isinstance(task, dict) and set(task) <= {"kind", "state", "key", "due", "found", "unmatched", "raised", "preview", "boardReview", "sceneCount", "motion", "shotStage", "shotCard", "overrunCue", "timingCheck", "affectedLines", "openedAt", "acceptedAt", "requestedAt"}
              and task.get("kind") in ("preview", "scenes", "mix", "archive", "casting", "verification", "changes", "conflict", "script", "inspect")
              and task.get("state") in ("open", "queued", "prepared", "failed", "claimed", "overdue")
              and type(task.get("due")) is int and 0 < task["due"] < 100000000000
@@ -489,6 +489,19 @@ def validate(doc):
                  and all(type(v) is int and 0 <= v <= motion["shots"] for v in motion.values())
                  and motion["shots"] == pictures.get(item,{}).get("shots")
                  and motion["briefs"] <= task["sceneCount"] <= motion["shots"], "Invalid shot readiness")
+        if "shotStage" in task or "shotCard" in task:
+            stage = task.get("shotStage")
+            need(stage in ("review", "references", "changes", "verify") and "motion" in task
+                 and task["kind"] == "scenes" and task["state"] in ("prepared", "claimed", "overdue")
+                 and task["motion"]["briefs"] == task["sceneCount"]
+                 and min(task["motion"]["references"],task["motion"]["prompts"]) < task["motion"]["shots"]
+                 and ("shotCard" in task) == (stage == "review"), "Invalid shot stage")
+            if stage == "review":
+                uid = task["shotCard"]
+                need(code(uid) and stages.get(uid) and task["state"] == "prepared"
+                     and not {"key","acceptedAt","raised"} & task.keys()
+                     and all(items[uid][k] == items[item][k] for k in ("show","season","episode","revision")),
+                     "Check current shot assignment")
         if "timingCheck" in task:
             need("overrunCue" in task and task["timingCheck"] in ("verify", "picture", "dialogue", "inspect"),
                  "Invalid timing check")

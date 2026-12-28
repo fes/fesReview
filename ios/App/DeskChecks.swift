@@ -1667,6 +1667,24 @@
             withBoard.productionWork?[reference.id]?.preview = sound.id
             guard (try? DeskStore.manifest(JSONEncoder().encode(withBoard))) == nil
             else { throw ReviewError("Accepted a different preview.") }
+            withBoard.productionWork?[reference.id] = ProductionWork(kind: .preview, state: .open,
+              due: 2100, key: priority)
+            doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
+            guard (try? requestWork(reference, key: priority)) == nil,
+              (try? requestWork(board, key: priority, approvingCopy: true)) == nil
+            else { throw ReviewError("Missing storyboard permission or stale row.") }
+            try requestWork(reference, key: priority, approvingCopy: true)
+            let cache = docs.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: cache) }
+            let movie = cache.appendingPathComponent(board.media[0].file)
+            for _ in 0..<2 {
+              try Data("damaged".utf8).write(to: movie)
+              guard try !DeskStore.cachedBoard(movie.lastPathComponent, in: cache),
+                    !FileManager.default.fileExists(atPath: movie.path),
+                    try FileManager.default.contentsOfDirectory(atPath: cache.path).count == 1
+              else { throw ReviewError("Retry would reuse damaged storyboard.") }
+            }
             doc = beforeDispatch
             let editToken = String(repeating: "e", count: 64)
             let editorOffer = AudioDeskOffer(token: editToken, sha256: listening.sha256, lines: [],
@@ -1716,7 +1734,8 @@
           }
           guard (try? add(row, action: "decision", text: approval.text, anchor: approval.anchor)) == nil,
             (try? add(reference, action: "decision", text: "Pass", anchor: [:])) == nil,
-            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 15),
+            try DeskStore.events(root, d).count == (step == "decisions" ? 1 : 17),
+            notes.filter({ $0.anchor["productionWorkV1"] != nil }).count == (step == "decisions" ? 0 : 2),
             notes.filter({ $0.anchor["remoteReviewV1"] != nil }).count == (step == "decisions" ? 0 : 2),
             d.assigned(notes, author: Self.author).isEmpty
           else { throw ReviewError("Duplicate decision, reference vote or stale assignment.") }

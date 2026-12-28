@@ -379,15 +379,7 @@ struct DeskReview: View {
     boardOpening.start { report in
       let file = cut.media[0].file
       try await active()
-      let cached = dir.appendingPathComponent(file)
-      if FileManager.default.fileExists(atPath: cached.path) {
-        let actual = try Source.identify(Review.regularFile(cached), name: file)
-        if actual.sha256 == String(file.prefix(64)) { try await active(); return }
-        // Keep the damaged local cache entry for diagnosis, then fetch a clean copy.
-        try Task.checkCancellation()
-        try await active()
-        try FileManager.default.moveItem(at: cached, to: dir.appendingPathComponent(".damaged-" + UUID().uuidString))
-      }
+      if try DeskStore.cachedBoard(file, in: dir) { try await active(); return }
       if drive {
         await report(.finding)
         try await DriveLibrary.load(library).media(cut, root: dir, episode: EpisodeDownload(report: report, validate: active))

@@ -1658,6 +1658,8 @@
                   productionPhase(reference, at: Date(timeIntervalSince1970: 2001)) == .stale,
                   (try? requestWork(reference, key: priority)) == nil
             else { throw ReviewError("Wrong storyboard, deadline or work request.") }
+            guard (try? requestWork(reference, key: pictureKey, approvingCopy: true)) == nil
+            else { throw ReviewError("Copy permission reused for a different task.") }
             try requestWork(reference, key: pictureKey)
             guard workEvent(reference, key: pictureKey) != nil,
               (try? requestWork(reference, key: pictureKey)) == nil

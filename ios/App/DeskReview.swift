@@ -379,9 +379,16 @@ struct DeskReview: View {
     boardOpening.start { report in
       let file = cut.media[0].file
       try await active()
-      if FileManager.default.fileExists(atPath: dir.appendingPathComponent(file).path) {
-        try DeskStore.copy(file, from: dir, to: dir)
-      } else if drive {
+      let cached = dir.appendingPathComponent(file)
+      if FileManager.default.fileExists(atPath: cached.path) {
+        let actual = try Source.identify(Review.regularFile(cached), name: file)
+        if actual.sha256 == String(file.prefix(64)) { try await active(); return }
+        // Keep the damaged local cache entry for diagnosis, then fetch a clean copy.
+        try Task.checkCancellation()
+        try await active()
+        try FileManager.default.moveItem(at: cached, to: dir.appendingPathComponent(".damaged-" + UUID().uuidString))
+      }
+      if drive {
         await report(.finding)
         try await DriveLibrary.load(library).media(cut, root: dir, episode: EpisodeDownload(report: report, validate: active))
       } else if let grant = ReviewLibraryFolder.saved(library) {
@@ -456,7 +463,7 @@ struct DeskReview: View {
                 isPresented: Binding(get: { previewConfirmation != nil }, set: { if !$0 { previewConfirmation = nil } }),
                 presenting: previewConfirmation) { token in
                   Button("Approve this copy") {
-                    do { try desk.requestWork(item, key: token) } catch { self.error = error.localizedDescription }
+                    do { try desk.requestWork(item, key: token, approvingCopy: true) } catch { self.error = error.localizedDescription }
                   }
                   Button("Cancel", role: .cancel) {}
                 } message: { _ in

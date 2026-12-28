@@ -514,6 +514,33 @@ class WorkListTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     r.validate(doc)
 
+    def test_verified_preview_must_reference_current_waiting_edition(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            r.demo(root)
+            doc = r.load(root / "Exchange")
+            row = next(i for i in doc["items"] if i["id"] == "words-2")
+            row["kind"] = "direction"
+            parent=row["id"]
+            cut = dict(row,id="board",subject="board",kind="cut",refs=[parent],blocks=[],
+                       media=[dict(file="c"*64+".mp4",label="Watch")])
+            doc["items"].append(cut)
+            doc["work"] = [dict(item=parent,state="waiting",label="Check"),
+                           dict(item="board",state="library",label="Watch")]
+            doc["pictureDispatch"] = {parent:dict(key="a"*64,state="complete",shots=3)}
+            task=dict(kind="scenes",state="open",due=4000,preview="board")
+            doc["productionWork"] = {parent:task}
+            r.validate(doc)
+            for value in ([],{},parent,"missing"):
+                task.update(preview=value)
+                with self.assertRaises(ValueError):
+                    r.validate(doc)
+            task.update(preview="board")
+            for key,value in (("episode","other"),("revision",100),("refs",[])):
+                doc["items"][-1]=dict(cut,**{key:value})
+                with self.assertRaises(ValueError):
+                    r.validate(doc)
+
     def test_activity_is_optional_and_waiting_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

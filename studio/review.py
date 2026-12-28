@@ -434,6 +434,7 @@ def validate(doc):
              and ("key" not in task or isinstance(task["key"], str) and re.fullmatch("[a-f0-9]{64}", task["key"])),
              "Invalid production work")
         if "preview" in task:
+            need(isinstance(task["preview"], str), "Invalid preview ID")
             cut = items.get(task["preview"], {})
             need(task["kind"] == "scenes" and pictures.get(item, {}).get("state") == "complete"
                  and cut.get("kind") == "cut" and cut["refs"] == [item]

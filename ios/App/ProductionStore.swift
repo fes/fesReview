@@ -2558,9 +2558,10 @@ extension ProductionDesk {
       $0.author == Self.author && $0.action == "note" && $0.parent == nil && $0.attachments.isEmpty &&
       $0.anchor == ["productionWorkV1": key] && !refused($0) }
   }
-  func requestWork(_ row: DeskItem, key: String) throws {
-    guard mayDeliver(row), doc?.requests[row.id]?.state == .waiting,
+  func requestWork(_ row: DeskItem, key: String, approvingCopy: Bool = false) throws {
+    guard doc?.items.contains(row) == true, mayDeliver(row), doc?.requests[row.id]?.state == .waiting,
           let step = doc?.productionWork?[row.id], step.key == key,
+          approvingCopy == (step.kind == .preview && step.state == .open),
           !scriptHeld(row) || step.kind == .script, workEvent(row, key: key) == nil else {
       throw ReviewError("Check the current task and your production access.")
     }

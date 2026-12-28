@@ -404,6 +404,14 @@ struct DeskReview: View {
     }
   }
 
+  private func reviewResult(_ result: StoryboardReview) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Label(result.title, systemImage: result.icon).font(.headline)
+        .foregroundStyle(result.choice == .pass ? Color.accent : Color.orange)
+      Text(result.detail).font(.footnote).foregroundStyle(.secondary)
+    }.accessibilityElement(children: .combine)
+  }
+
   @ViewBuilder private func storyboard(_ cut: DeskItem) -> some View {
     if desk.restricted(item, "audio") {
       pairingHelp
@@ -419,7 +427,7 @@ struct DeskReview: View {
       if boardOpening.problem != nil {
         Text("Couldn’t open this storyboard. Check your review connection and retry.").font(.footnote)
       }
-      Button(boardOpening.problem == nil ? "Open storyboard" : "Retry storyboard", systemImage: "play.fill") {
+      Button(boardOpening.problem != nil ? "Retry storyboard" : desk.storyboardReview(cut) == nil ? "Open storyboard" : "Reopen storyboard", systemImage: "play.fill") {
         openBoard(cut)
       }.buttonStyle(.borderedProminent)
     }
@@ -428,18 +436,37 @@ struct DeskReview: View {
   @ViewBuilder private func workControls(_ work: ProductionWork) -> some View {
     VStack(alignment: .leading, spacing: 7) {
       Text(work.kind.title).font(.headline)
-      if work.state == .queued {
+      if let count = work.sceneCount {
+        Text("Scene plan ready · \(count) scenes").font(.subheadline.bold())
+      }
+      if let cue = work.overrunCue {
+        Text("Dialogue runs past its slot at \(cue).")
+        if let count = work.affectedLines { Text("Lines needing timing changes · \(count)") }
+        switch work.timingCheck {
+        case .picture: Text("Timing plan ready. Production needs to check the affected shot boundaries.")
+        case .dialogue: Text("The recording overlaps another line or the end. Production needs to review the edit.")
+        case .verify: Text("Timing plan ready for production to verify before rebuilding.")
+        case .inspect, nil: Text("Production needs to check the recording and timing before rebuilding.")
+        }
+      }
+      if work.raised != nil {
+        Text("Escalated to the production lead. Awaiting acknowledgment.")
+      } else if work.state == .queued {
         Text("Request accepted. The Mac is preparing the result.")
       } else if work.state == .failed {
         Text("Preparation stopped. Production must check the last attempt before retrying.")
       } else if work.state == .claimed {
         Text("A production operator has accepted this task.")
+      } else if work.kind == .scenes {
+        if let result = desk.storyboardReview(item), result.choice != .pass {
+          Text("Production needs to review the storyboard feedback.")
+        } else {
+          Text("Animation and in-motion review are still due.")
+        }
       } else if work.state == .prepared {
         Text("Preparation finished. Production must verify the result.")
-      } else if work.raised != nil {
-        Text("Escalated to the production lead. Awaiting acknowledgment.")
       } else {
-        Text("Production queue · Awaiting an operator")
+        Text(work.kind == .scenes ? "Animation and scene review are still due." : "Production queue · Awaiting an operator")
       }
       if let count = work.found { Text("Earlier recordings found for \(count) lines. Selection still required.") }
       let due = Date(timeIntervalSince1970: Double(work.due))
@@ -448,7 +475,7 @@ struct DeskReview: View {
       } else {
         Text("Follow-up due \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote)
       }
-      if let key = work.key {
+      if let key = work.key, !(work.kind == .scenes && work.state == .open) {
         if let event = desk.workEvent(item, key: key) {
           Text(desk.transferStatus(event)).font(.footnote)
         } else if desk.mayDeliver(item) {
@@ -480,8 +507,13 @@ struct DeskReview: View {
 
   @ViewBuilder private func pictureControls(_ job: PictureDispatch) -> some View {
     let event = desk.pictureEvent(item, key: job.key)
-    Label(job.actionable && event != nil ? "Dispatch saved" : job.heading, systemImage: "film")
-      .font(.headline)
+    let result = desk.storyboardReview(item)
+    if let result {
+      reviewResult(result)
+    } else {
+      Label(job.actionable && event != nil ? "Dispatch saved" : job.heading, systemImage: "film")
+        .font(.headline)
+    }
     if job.actionable, let event {
       Text(desk.transferStatus(event))
       Text("Sync for the Mac’s response. If it’s overdue, send details below.").font(.footnote)
@@ -504,7 +536,8 @@ struct DeskReview: View {
     } else if job.state == .complete {
       if let cut = desk.doc?.preview(for: item) {
         storyboard(cut)
-        Text("Check timing and sound. Animation is still due.").font(.footnote)
+        if result == nil { Text("Check the storyboard timing and sound.").font(.footnote) }
+        Divider()
       } else {
         Text("Production needs to clear a private copy for this device.")
       }
@@ -593,6 +626,7 @@ struct DeskReview: View {
     }.sorted { $0.title < $1.title }
   }
   @ViewBuilder private var productionStatus: some View {
+    if item.kind == "cut", let result = desk.storyboardReview(item) { reviewResult(result) }
     let checks = episodeChecks
     if let first = checks.first {
       VStack(alignment: .leading, spacing: 10) {
@@ -1440,7 +1474,7 @@ struct DeskReview: View {
       try desk.add(
         item, action: action, text: text,
         anchor: submission, parent: parent, attachments: files)
-      decisionSaved = scoped
+      decisionSaved = scoped || (action == "decision" && desk.storyboardReview(item) != nil)
       compose = false
     } catch { self.error = error.localizedDescription }
   }

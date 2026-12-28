@@ -142,3 +142,11 @@ One Listen action opens DeskAudioRoom. The room owns the episode player across s
 | Confirm a prior anonymous response | listenerV1 retains the original event binding or a distinct fresh attempt. | The original answers remain immutable. |
 
 For a website, serve one authorized media stream with byte range support. Keep the player mounted while the note form changes. Use the same edition identifiers for local draft recovery and idempotent submissions. Keep the authenticated sender separate from the listener’s account. Recheck access on every write. Retain the private receiver as the authority on the current round and any change of status. A seek, a completed byte transfer and a playback event carry no decision.
+
+### Current cut, timing and receipt projection
+
+The direction and cut share a result via productionWork.preview and boardReview. Validate the parent, episode, revision and sole movie. Match local root decisions on this movie and author. Merge identical choices, show conflicting choices for reconciliation and distinguish pending delivery from signed production confirmation. A new edition starts without a vote. Scene grouping is a private deterministic operation. The optional sceneCount never implies animation approval. Old open scene keys cannot trigger a new preparation. A fresh escalation key remains separate.
+
+A failed mix can carry overrunCue, affectedLines and timingCheck (verify, picture, dialogue or inspect). No raw log crosses this boundary. A raised timestamp denotes a request for attention. Compute lateness from due. A future web client should use the same validated summary, show the current result before actions and keep notes available during handoff.
+
+A visible poll with scheduled refresh off follows the foreground scene lifetime. Explicit tasks retain their independent lifetime. For legacy immutable returns, reserve a Drive ID once per library, folder and filename and persist the content digest before POST. Every retry uses that same ID. A conflict or uncertain PUT leaves the return queued until a fresh listing confirms the digest. This protects a late background completion even when a concurrent listing was stale.

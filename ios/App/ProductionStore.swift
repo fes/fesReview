@@ -907,6 +907,25 @@ extension PictureDispatch {
   }
 }
 
+struct StoryboardReview: Equatable {
+  enum Choice: String, Codable { case pass, rework, uncertain, conflict }
+  let choice: Choice
+  let received: Bool
+  let detail: String
+  var title: String {
+    switch choice {
+    case .pass: received ? "Storyboard passed" : "Storyboard pass saved"
+    case .rework: received ? "Storyboard changes requested" : "Change request saved"
+    case .uncertain: received ? "Storyboard on hold" : "Hold saved"
+    case .conflict: "Conflicting storyboard decisions"
+    }
+  }
+  var icon: String {
+    if !received { return "clock" }
+    return choice == .pass ? "checkmark.circle.fill" : "exclamationmark.circle"
+  }
+}
+
 struct ProductionWork: Codable, Equatable {
   enum Kind: String, Codable {
     case preview, scenes, mix, archive, casting, verification, changes, conflict, script, inspect
@@ -931,6 +950,12 @@ struct ProductionWork: Codable, Equatable {
   let due: Int
   var key: String?
   var preview: String?
+  var boardReview: StoryboardReview.Choice?
+  var sceneCount: Int?
+  enum TimingCheck: String, Codable { case picture, dialogue, verify, inspect }
+  var overrunCue: String?
+  var timingCheck: TimingCheck?
+  var affectedLines: Int?
   var found: Int?
   var raised: Int?
   var button: String {
@@ -938,7 +963,6 @@ struct ProductionWork: Codable, Equatable {
       if kind == .preview { return "Approve private storyboard" }
       if kind == .mix { return "Rebuild and check mix" }
       if kind == .archive || kind == .casting { return "Check recording archive" }
-      if kind == .scenes { return "Request scene preparation" }
     }
     return "Escalate to production"
   }
@@ -1150,6 +1174,11 @@ struct DeskStore {
             work.key.map({ DeskStore.blob($0 + ".wav") }) ?? true,
             work.found.map({ (0...5000).contains($0) }) ?? true,
             work.raised.map({ (1..<100_000_000_000).contains($0) }) ?? true,
+            work.sceneCount.map({ work.preview != nil && (1...5000).contains($0) }) ?? true,
+            work.timingCheck == nil || work.overrunCue != nil,
+            work.affectedLines.map({ work.timingCheck != nil && (1...5000).contains($0) }) ?? true,
+            work.overrunCue.map({ work.kind == .mix && $0.range(of: #"^C-E[0-9]{2,3}-S[0-9]{2,3}-[0-9]{3,5}\z"#, options: .regularExpression) != nil }) ?? true,
+            work.boardReview == nil || work.preview != nil,
             work.preview == nil || (work.kind == .scenes && doc.preview(for: row) != nil)
       else { throw bad }
     }
@@ -1453,10 +1482,13 @@ final class ProductionDesk: ObservableObject {
     unchangedChecks = 0
     while !Task.isCancelled {
       // Leaving the scene stops polling. Work already started keeps its own lifetime.
-      let scheduled = backgroundEnabled
-      await Task {
-        await DriveTransfers.$scheduled.withValue(scheduled) { await sync(quiet: true) }
-      }.value
+      if backgroundEnabled {
+        await Task {
+          await DriveTransfers.$scheduled.withValue(true) { await sync(quiet: true) }
+        }.value
+      } else {
+        await DriveTransfers.$visiblePoll.withValue(true) { await sync(quiet: true) }
+      }
       // Wake sooner when a save, reconnect or manual refresh resets the interval.
       let start = ContinuousClock.now
       while !Task.isCancelled {
@@ -1927,9 +1959,45 @@ final class ProductionDesk: ObservableObject {
       if !quiet { self.error = error.localizedDescription }
     }
   }
+  // The review belongs to the cut. Its parent and the subsequent scene job
+  // are separate items. Never infer a pass from playback or a planning ticket.
+  func storyboardReview(_ row: DeskItem) -> StoryboardReview? {
+    guard let doc, row.kind == "direction" || row.kind == "cut" else { return nil }
+    let parent: DeskItem
+    if row.kind == "cut" {
+      guard row.refs.count == 1, let source = doc.items.first(where: { $0.id == row.refs[0] }),
+            doc.productionWork?[source.id]?.preview == row.id else { return nil }
+      parent = source
+    } else {
+      guard doc.productionWork?[row.id]?.preview != nil, doc.items.contains(row) else { return nil }
+      parent = row
+    }
+    guard let cut = doc.preview(for: parent), row == parent || row == cut else { return nil }
+    let published = doc.productionWork?[parent.id]?.boardReview
+    let events = notes.filter {
+      $0.library == doc.id && $0.item == cut.id && $0.revision == cut.revision &&
+      $0.author == Self.author && $0.action == "decision" && $0.parent == nil &&
+      $0.anchor["file"] == cut.media[0].file && ["pass","rework","uncertain"].contains($0.anchor["decision"] ?? "") &&
+      !refused($0)
+    }
+    var choices = Set(events.compactMap { $0.anchor["decision"] })
+    if let published { choices.insert(published.rawValue) }
+    guard let value = choices.first, let choice = StoryboardReview.Choice(rawValue: value) else { return nil }
+    if choices.count > 1 || choice == .conflict {
+      return .init(choice: .conflict, received: published == .conflict,
+                   detail: "Ask production to reconcile the decisions before proceeding.")
+    }
+    if published != nil || events.contains(where: { received($0) }) {
+      return .init(choice: choice, received: true, detail: "Received by production · R\(cut.revision)")
+    }
+    guard let event = events.first else { return nil }
+    return .init(choice: choice, received: false, detail: transferStatus(event))
+  }
+
   // Scope decisions to this exact assignment and reviewer. Other editions can share a title.
   func decisionStatus(_ row: DeskItem) -> String? {
     guard let doc else { return nil }
+    if row.kind == "cut", let result = storyboardReview(row) { return result.title }
     if doc.archivedForm(row) { return "Previous form · See My Work" }
     if doc.requests[row.id]?.state == .waiting { return "Waiting on production" }
     if let work = doc.work, row.kind == "story" || row.kind == "direction" || row.decisionMode != nil,
@@ -1946,7 +2014,8 @@ final class ProductionDesk: ObservableObject {
   }
 
   func finishDecision(_ row: DeskItem) {
-    guard row.decisionMode != nil, path.last == row.id, decisionStatus(row) != nil else { return }
+    guard (row.decisionMode != nil || (row.kind == "cut" && storyboardReview(row) != nil)),
+          path.last == row.id, decisionStatus(row) != nil else { return }
     path.removeLast()
   }
 
@@ -2372,9 +2441,11 @@ extension ProductionDesk {
     if let work = doc?.productionWork?[item.id] {
       if work.state == .queued { return date.timeIntervalSince1970 >= Double(work.due) ? .stale : .queued }
       if let key = work.key, workEvent(item, key: key) != nil, date.timeIntervalSince1970 < Double(work.due) { return .sent }
-      if work.state == .failed { return .stalled }
-      if work.state == .overdue || date.timeIntervalSince1970 >= Double(work.due) { return .stale }
-      if work.state == .claimed || work.state == .prepared { return .production }
+      if date.timeIntervalSince1970 >= Double(work.due) { return .stale }
+      if work.state == .failed || work.overrunCue != nil { return .stalled }
+      if work.raised != nil || work.state == .claimed { return .production }
+      if work.kind == .scenes && storyboardReview(item) != nil { return .production }
+      if work.state == .prepared && work.kind != .scenes { return .production }
       if work.kind == .preview || work.kind == .scenes || work.kind == .mix { return mayDeliver(item) ? .review : .access }
     }
     guard let activity = doc?.activity?[item.id] else { return .unknown }
@@ -2584,6 +2655,7 @@ extension ProductionDesk {
   func requestWork(_ row: DeskItem, key: String, approvingCopy: Bool = false) throws {
     guard doc?.items.contains(row) == true, mayDeliver(row), doc?.requests[row.id]?.state == .waiting,
           let step = doc?.productionWork?[row.id], step.key == key,
+          !(step.kind == .scenes && step.state == .open),
           approvingCopy == (step.kind == .preview && step.state == .open),
           !scriptHeld(row) || step.kind == .script, workEvent(row, key: key) == nil else {
       throw ReviewError("Check the current task and your production access.")

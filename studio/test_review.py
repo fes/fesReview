@@ -531,6 +531,32 @@ class WorkListTests(unittest.TestCase):
             task=dict(kind="scenes",state="open",due=4000,preview="board")
             doc["productionWork"] = {parent:task}
             r.validate(doc)
+            for decision in ("pass","rework","uncertain","conflict"):
+                task.update(boardReview=decision)
+                r.validate(doc)
+            mix = dict(kind="mix", state="failed", due=4000, overrunCue="C-E01-S02-003",
+                       timingCheck="picture", affectedLines=8)
+            doc["productionWork"][parent] = mix
+            r.validate(doc)
+            for field, bad in (("overrunCue","private log"), ("timingCheck","approved"), ("affectedLines",True)):
+                doc["productionWork"][parent] = dict(mix, **{field:bad})
+                with self.assertRaises(ValueError):
+                    r.validate(doc)
+            doc["productionWork"][parent] = task
+            task.update(sceneCount=8)
+            r.validate(doc)
+            for bad in (0, True, 5001, "8"):
+                task.update(sceneCount=bad)
+                with self.assertRaises(ValueError):
+                    r.validate(doc)
+            del task["sceneCount"]
+            task.update(boardReview="approved-animation")
+            with self.assertRaises(ValueError):
+                r.validate(doc)
+            task.update(boardReview="pass")
+            del task["preview"]
+            with self.assertRaises(ValueError):
+                r.validate(doc)
             for value in ([],{},parent,"missing"):
                 task.update(preview=value)
                 with self.assertRaises(ValueError):

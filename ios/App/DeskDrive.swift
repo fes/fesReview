@@ -257,8 +257,33 @@ struct DeskDrive: Codable {
         try FileManager.default.moveItem(at: tmp, to: target)
       }
     }
+    // A completed PUT can outlive its caller and race a stale listing.
+    // Reserve one Drive ID per immutable destination before opening a session.
+    private func creationID(_ name: String, sha: String, library: String) async throws -> String {
+      struct Reservation: Codable { let id, checksum: String }
+      struct Generated: Decodable { let ids: [String] }
+      let dir = DeskStore.base.appendingPathComponent(".creation-keys", isDirectory: true)
+      try LocalReviews.ensureDirectory(dir)
+      let key = DeskStore.hash(try JSONEncoder().encode([library, folder, name]))
+      let path = dir.appendingPathComponent(key)
+      if !FileManager.default.fileExists(atPath: path.path) {
+        let endpoint = URL(string: DeskDrive.api + "/generateIds?count=1&space=drive&type=files")!
+        let (data, response) = try await DriveTransfers.shared.metadata(request(endpoint), library: library)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+          let ids = try? JSONDecoder().decode(Generated.self, from: data).ids,
+          ids.count == 1, DriveLibrary.validID(ids[0]) else { throw ReviewError("Unable to reserve a Drive file.") }
+        try DeskStore.immutable(JSONEncoder().encode(Reservation(id: ids[0], checksum: sha)), path)
+      }
+      let saved = try JSONDecoder().decode(Reservation.self, from: DeskStore.bytes(path))
+      guard saved.checksum == sha, DriveLibrary.validID(saved.id) else {
+        throw ReviewError("Feedback changed since upload began. Check the saved copy.")
+      }
+      return saved.id
+    }
     func send(_ file: URL, known: [String: File], library: String) async throws {
       let name = file.lastPathComponent
+      guard DeskStore.blob(name) || name.range(of: #"^event-[A-Za-z0-9][A-Za-z0-9_-]{0,95}\.json\z"#, options: .regularExpression) != nil
+      else { throw ReviewError("Unexpected feedback file.") }
       let info = try Source.identify(Review.regularFile(file), name: name)
       if let remote = known[name] {
         guard remote.sha256Checksum == info.sha256 else {
@@ -266,15 +291,19 @@ struct DeskDrive: Codable {
         }
         return
       }
+      let reserved = try await creationID(name, sha: info.sha256, library: library)
       var initReq = try request(URL(string: DriveTransfers.createEndpoint)!)
       initReq.httpMethod = "POST"
       initReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
       initReq.setValue(String(info.size_bytes), forHTTPHeaderField: "X-Upload-Content-Length")
       let metadata = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       defer { try? FileManager.default.removeItem(at: metadata) }
-      try JSONSerialization.data(withJSONObject: ["name": name, "parents": [folder]] as OTObject)
+      try JSONSerialization.data(withJSONObject: ["id": reserved, "name": name, "parents": [folder]] as OTObject)
         .write(to: metadata, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
       let (_, res) = try await DriveTransfers.shared.upload(initReq, file: metadata, library: library, creating: name)
+      if (res as? HTTPURLResponse)?.statusCode == 409 {
+        throw ReviewError("Upload may already be complete. Sync again to verify the saved copy.")
+      }
       guard let http = res as? HTTPURLResponse, http.statusCode == 200,
         let raw = http.value(forHTTPHeaderField: "Location"), let url = URL(string: raw),
         DriveTransfers.resumable(url)
@@ -283,7 +312,7 @@ struct DeskDrive: Codable {
       req.httpMethod = "PUT"
       let (data, done) = try await DriveTransfers.shared.upload(req, file: file, library: library, creating: name)
       guard let code = (done as? HTTPURLResponse)?.statusCode, (200...201).contains(code),
-        let f = try? JSONDecoder().decode(File.self, from: data), f.name == name,
+        let f = try? JSONDecoder().decode(File.self, from: data), f.id == reserved, f.name == name,
         f.sha256Checksum == info.sha256
       else {
         throw ReviewError("Upload unconfirmed. The next sync will check Drive before retrying.")

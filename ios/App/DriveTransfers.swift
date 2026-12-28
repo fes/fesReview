@@ -6,6 +6,8 @@ import Foundation
 final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate, @preconcurrency URLSessionDataDelegate {
   static let shared = DriveTransfers()
   @TaskLocal static var scheduled = false
+  @TaskLocal static var visiblePoll = false
+  static var requested: Bool { !scheduled && !visiblePoll }
 
   private func permitted(_ library: String) throws {
     try Task.checkCancellation()
@@ -14,7 +16,7 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
 
   // Never serialize a Drive URL, account, bearer token or upload session in a task name.
   private func transferKey(_ library: String, _ identity: String) -> String {
-    prefix(library) + DeskStore.hash(Data(identity.utf8)) + (Self.scheduled ? "" : ".manual")
+    prefix(library) + DeskStore.hash(Data(identity.utf8)) + (Self.requested ? ".manual" : "")
   }
   static let identifier = (Bundle.main.bundleIdentifier ?? "fesReview") + ".drive"
   var finishEvents: (() -> Void)?
@@ -101,7 +103,7 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
       DriveLibrary.validID(url.lastPathComponent), request.httpMethod == "GET"
     else { throw ReviewError("Unexpected Drive download.") }
     let base = downloadKey(url, library: library, checksum: checksum)
-    let key = base + (episode != nil ? ".episode" : Self.scheduled ? "" : ".manual")
+    let key = base + (episode != nil ? ".episode" : Self.requested ? ".manual" : "")
     let cached = cache.appendingPathComponent(key)
     #if !REVIEW_SMOKE || !targetEnvironment(simulator)
     let tasks = await session.allTasks

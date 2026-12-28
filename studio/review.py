@@ -425,7 +425,7 @@ def validate(doc):
     need(isinstance(production, dict), "Invalid production queue")
     for item, task in production.items():
         need(item in waiting and items[item]["kind"] == "direction" and not items[item].get("decisionMode")
-             and isinstance(task, dict) and set(task) <= {"kind", "state", "key", "due", "found", "raised", "preview"}
+             and isinstance(task, dict) and set(task) <= {"kind", "state", "key", "due", "found", "raised", "preview", "boardReview", "sceneCount", "overrunCue", "timingCheck", "affectedLines"}
              and task.get("kind") in ("preview", "scenes", "mix", "archive", "casting", "verification", "changes", "conflict", "script", "inspect")
              and task.get("state") in ("open", "queued", "prepared", "failed", "claimed", "overdue")
              and type(task.get("due")) is int and 0 < task["due"] < 100000000000
@@ -433,6 +433,21 @@ def validate(doc):
              and ("found" not in task or type(task["found"]) is int and 0 <= task["found"] <= 5000)
              and ("key" not in task or isinstance(task["key"], str) and re.fullmatch("[a-f0-9]{64}", task["key"])),
              "Invalid production work")
+        if "sceneCount" in task:
+            need("preview" in task and type(task["sceneCount"]) is int and 1 <= task["sceneCount"] <= 5000,
+                 "Invalid scene count")
+        if "timingCheck" in task:
+            need("overrunCue" in task and task["timingCheck"] in ("verify", "picture", "dialogue", "inspect"),
+                 "Invalid timing check")
+        if "affectedLines" in task:
+            need("timingCheck" in task and type(task["affectedLines"]) is int and 1 <= task["affectedLines"] <= 5000,
+                 "Invalid timing count")
+        if "overrunCue" in task:
+            need(task["kind"] == "mix" and isinstance(task["overrunCue"], str)
+                 and re.fullmatch(r"C-E[0-9]{2,3}-S[0-9]{2,3}-[0-9]{3,5}", task["overrunCue"]), "Invalid cue")
+        if "boardReview" in task:
+            need("preview" in task and task["boardReview"] in ("pass","rework","uncertain","conflict"),
+                 "Invalid storyboard review")
         if "preview" in task:
             need(isinstance(task["preview"], str), "Invalid preview ID")
             cut = items.get(task["preview"], {})

@@ -31,6 +31,9 @@
       guard url.host == "www.googleapis.com",
         request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic"
       else { throw ReviewError("Unexpected Drive destination.") }
+      if url.path == "/drive/v3/files/generateIds" {
+        return (try JSONSerialization.data(withJSONObject: ["ids":["new"]]), reply(url))
+      }
       if url.path == "/drive/v3/files" {
         let entries = files.map { name, data in
           ["id":name == "phone-feedback.json" ? "slot" : DeskStore.hash(Data(name.utf8)),
@@ -62,8 +65,9 @@
       if url.path == "/upload/drive/v3/files" {
         if request.httpMethod == "POST" {
           let header = try JSONSerialization.jsonObject(with: from) as? [String:Any]
-          guard header?["parents"] as? [String] == ["selected"], let name = header?["name"] as? String
+          guard header?["id"] as? String == "new", header?["parents"] as? [String] == ["selected"], let name = header?["name"] as? String
           else { throw ReviewError("Wrong legacy upload metadata.") }
+          if files[name] != nil { return (Data(), reply(url, 409)) }
           creating = name
           let location = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fixture"
           return (Data(),HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Location":location])!)
@@ -125,6 +129,9 @@
       let event = folder.appendingPathComponent("event-background.json")
       try bytes.write(to: event)
       try await api.send(event, known: [:], library: library)
+      guard (try? await api.send(event, known: [:], library: library)) == nil,
+            DriveTransfers.requested, !DriveTransfers.$visiblePoll.withValue(true, operation: { DriveTransfers.requested })
+      else { throw ReviewError("Stale listing or visible poll treated as a new request.") }
       let listing = try await api.list(library: library)
       try await api.send(event, known: listing, library: library)
       guard await network.creations == 1 else { throw ReviewError("Duplicate legacy upload.") }
@@ -1724,12 +1731,36 @@
               show: reference.show, season: reference.season, episode: reference.episode, details: "",
               revision: reference.revision, refs: [reference.id], blocks: [], questions: nil,
               decisionMode: nil, media: [.init(file: check + ".mp4", label: "Review")], reviewAccess: nil)
-            let work = ProductionWork(kind: .scenes, state: .open, due: 2000, key: pictureKey, preview: board.id)
+            let work = ProductionWork(kind: .scenes, state: .prepared, due: 2000, key: pictureKey, preview: board.id)
             var withBoard = DeskManifest(productionWork: [reference.id:work],
               pictureDispatch: doc?.pictureDispatch, administration: doc?.administration,
               work: (picture.work ?? []) + [DeskRequest(item: board.id, label: "Watch", state: .library)],
               acknowledgments: picture.acknowledgments, processingDevices: picture.processingDevices, version: d.version, id: d.id, title: d.title,
               items: picture.items + [board])
+            doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
+            let savedNotes = notes
+            func boardVote(_ file: String, _ revision: Int, _ decision: String) -> DeskEvent {
+              DeskEvent(version: 1, library: d.id, id: UUID().uuidString, author: Self.author, item: board.id,
+                action: "decision", text: "Review", revision: revision, parent: nil, created: 1,
+                anchor: ["decision": decision, "file": file], attachments: [])
+            }
+            notes += [boardVote("different.mp4", board.revision, "pass"), boardVote(board.media[0].file, board.revision + 1, "pass")]
+            guard storyboardReview(reference) == nil else { throw ReviewError("Inherited an old decision.") }
+            for _ in 0..<2 { notes.append(boardVote(board.media[0].file, board.revision, "pass")) }
+            guard storyboardReview(reference)?.choice == .pass, storyboardReview(board)?.received == false,
+                  decisionStatus(board) == "Storyboard pass saved" else { throw ReviewError("Missing saved storyboard result.") }
+            notes = savedNotes
+            withBoard.productionWork?[reference.id]?.boardReview = .pass
+            withBoard.productionWork?[reference.id]?.sceneCount = 8
+            doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
+            guard storyboardReview(reference)?.received == true, decisionStatus(board) == "Storyboard passed" else {
+              throw ReviewError("Missing published result.")
+            }
+            notes.append(boardVote(board.media[0].file, board.revision, "rework"))
+            guard storyboardReview(reference)?.choice == .conflict else { throw ReviewError("Ignored conflicting decision.") }
+            notes = savedNotes
+            doc?.productionWork?[reference.id] = ProductionWork(kind: .scenes, state: .open, due: 2000, key: pictureKey, preview: board.id)
+            guard (try? requestWork(reference, key: pictureKey)) == nil else { throw ReviewError("Repeated scene planning.") }
             doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
             guard doc?.preview(for: reference) == board,
                   productionPhase(reference, at: Date(timeIntervalSince1970: 2001)) == .stale,
@@ -1744,6 +1775,15 @@
             withBoard.productionWork?[reference.id]?.preview = sound.id
             guard (try? DeskStore.manifest(JSONEncoder().encode(withBoard))) == nil
             else { throw ReviewError("Accepted a different preview.") }
+            withBoard.productionWork?[reference.id] = ProductionWork(kind: .mix, state: .failed,
+              due: 2100, overrunCue: "C-E01-S02-003", timingCheck: .picture, affectedLines: 8, raised: 1900)
+            doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
+            guard productionPhase(reference, at: Date(timeIntervalSince1970: 2000)) == .stalled,
+                  productionPhase(reference, at: Date(timeIntervalSince1970: 2100)) == .stale
+            else { throw ReviewError("Escalation and deadline confused.") }
+            withBoard.productionWork?[reference.id]?.overrunCue = "private log"
+            guard (try? DeskStore.manifest(JSONEncoder().encode(withBoard))) == nil
+            else { throw ReviewError("Accepted private log text.") }
             withBoard.productionWork?[reference.id] = ProductionWork(kind: .preview, state: .open,
               due: 2100, key: priority)
             doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))

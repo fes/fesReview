@@ -726,7 +726,11 @@ struct DeskHome: View {
         Image(systemName: item.icon).frame(width: 26)
         VStack(alignment: .leading, spacing: 4) {
           Text(item.title).font(.headline).foregroundStyle(.white)
-          if item.decisionMode != nil, let status = desk.decisionStatus(item),
+          if let result = desk.storyboardReview(item) {
+            Label(result.title, systemImage: result.icon).font(.caption.bold())
+              .foregroundStyle(result.choice == .pass ? Color.accent : Color.orange)
+            Text(result.detail).font(.caption)
+          } else if item.decisionMode != nil, let status = desk.decisionStatus(item),
             desk.doc?.requests[item.id]?.state == .action
           {
             Label(status, systemImage: status == "Decision received" ? "checkmark.circle" : "clock").font(.caption.bold())

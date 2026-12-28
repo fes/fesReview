@@ -1736,6 +1736,17 @@
             guard canRecoverProduction, (try? requestRecovery("stale")) == nil else { throw ReviewError("Stale recovery.") }
             try requestRecovery(recoveryKey)
             guard recoveryPending(recoveryKey), (try? requestRecovery(recoveryKey)) == nil else { throw ReviewError("Repeated recovery.") }
+            let recoveryFile = file("event-" + notes[0].id + ".json")
+            notes.removeFirst()
+            notes.insert(try DeskStore.event(Data(contentsOf: recoveryFile), assigned), at: 0)
+            guard recoveryPending(recoveryKey) else { throw ReviewError("Lost pending recovery on reload.") }
+            assigned.productionRecovery = DeskRecovery(token: String(repeating: "c", count: 64),
+              state: .checked, checked: 42, shows: 1, failed: 0)
+            doc = try DeskStore.manifest(JSONEncoder().encode(assigned))
+            guard !recoveryPending(assigned.productionRecovery!.token), (try? requestRecovery(recoveryKey)) == nil
+            else { throw ReviewError("Completed recovery remained active.") }
+            try FileManager.default.removeItem(at: recoveryFile)
+            notes.removeFirst()
             assigned.productionRecovery = nil
             doc = previousDoc
             assigned.administration = DeskAdministration(token: check, admins: [link.identifier],

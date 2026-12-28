@@ -1680,11 +1680,23 @@
             let movie = cache.appendingPathComponent(board.media[0].file)
             for _ in 0..<2 {
               try Data("damaged".utf8).write(to: movie)
-              guard try !DeskStore.cachedBoard(movie.lastPathComponent, in: cache),
+              guard try await !DeskStore.cachedBoard(movie.lastPathComponent, in: cache, validate: {}),
                     !FileManager.default.fileExists(atPath: movie.path),
                     try FileManager.default.contentsOfDirectory(atPath: cache.path).count == 1
               else { throw ReviewError("Retry would reuse damaged storyboard.") }
             }
+            let good = try Source.identify(cache.appendingPathComponent(".damaged-" + movie.lastPathComponent),
+                                           name: "board").sha256 + ".mp4"
+            try Data("damaged".utf8).write(to: cache.appendingPathComponent(good))
+            guard try await DeskStore.cachedBoard(good, in: cache, validate: {}),
+                  try await !DeskStore.cachedBoard(movie.lastPathComponent, in: cache, validate: {}),
+                  try FileManager.default.contentsOfDirectory(atPath: cache.path).count == 2
+            else { throw ReviewError("Lost valid storyboard or damaged backup.") }
+            try Data("replaced".utf8).write(to: movie)
+            guard (try? await DeskStore.cachedBoard(movie.lastPathComponent, in: cache,
+                    validate: { throw ReviewError("Task changed.") })) == nil,
+                  try Data(contentsOf: movie) == Data("replaced".utf8)
+            else { throw ReviewError("Changed another task’s cache.") }
             doc = beforeDispatch
             let editToken = String(repeating: "e", count: 64)
             let editorOffer = AudioDeskOffer(token: editToken, sha256: listening.sha256, lines: [],

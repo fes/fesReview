@@ -379,7 +379,7 @@ struct DeskReview: View {
     boardOpening.start { report in
       let file = cut.media[0].file
       try await active()
-      if try DeskStore.cachedBoard(file, in: dir) { try await active(); return }
+      if try await DeskStore.cachedBoard(file, in: dir, validate: active) { try await active(); return }
       if drive {
         await report(.finding)
         try await DriveLibrary.load(library).media(cut, root: dir, episode: EpisodeDownload(report: report, validate: active))
@@ -443,7 +443,11 @@ struct DeskReview: View {
       }
       if let count = work.found { Text("Earlier recordings found for \(count) lines. Selection still required.") }
       let due = Date(timeIntervalSince1970: Double(work.due))
-      Text("Follow-up due \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote)
+      if productionPhase == .stale {
+        Text("Overdue since \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.orange)
+      } else {
+        Text("Follow-up due \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote)
+      }
       if let key = work.key {
         if let event = desk.workEvent(item, key: key) {
           Text(desk.transferStatus(event)).font(.footnote)

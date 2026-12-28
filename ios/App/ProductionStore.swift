@@ -976,8 +976,14 @@ struct ProductionWork: Codable, Equatable {
   var raised: Int?
   var openedAt: Int?
   var acceptedAt: Int?
+  var requestedAt: Int?
   var validHistory: Bool {
-    guard [openedAt, acceptedAt, raised].compactMap({ $0 }).allSatisfy({ (1..<100_000_000_000).contains($0) }) else { return false }
+    guard [openedAt, requestedAt, acceptedAt, raised].compactMap({ $0 }).allSatisfy({ (1..<100_000_000_000).contains($0) }) else { return false }
+    if let requestedAt {
+      guard let openedAt, requestedAt >= openedAt,
+            acceptedAt.map({ $0 >= requestedAt }) ?? true,
+            raised.map({ $0 >= requestedAt }) ?? true else { return false }
+    }
     if let acceptedAt {
       guard let openedAt, acceptedAt >= openedAt, state == .claimed || state == .overdue,
             raised == nil else { return false }

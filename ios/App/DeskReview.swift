@@ -469,7 +469,7 @@ struct DeskReview: View {
         Text("Request received. No operator has accepted it yet.")
         Text("No further submission is needed.").font(.caption)
       } else if work.isArchive {
-        if work.state == .claimed { Text("A production operator has accepted this task.") }
+        if work.state == .claimed || work.acceptedAt != nil { Text("A production operator has accepted this task.") }
       } else if work.state == .queued {
         Text("Request accepted. The Mac is preparing the result.")
       } else if work.state == .failed {
@@ -494,8 +494,11 @@ struct DeskReview: View {
       if let opened = work.openedAt {
         DisclosureGroup("Production history") {
           Text("Task opened · " + Date(timeIntervalSince1970: Double(opened)).formatted(date: .abbreviated, time: .shortened))
-          if let raised = work.raised {
+          if let raised = work.requestedAt ?? work.raised {
             Text("Request received · " + Date(timeIntervalSince1970: Double(raised)).formatted(date: .abbreviated, time: .shortened))
+          }
+          if let raised = work.raised, let first = work.requestedAt, raised > first {
+            Text("Follow-up received · " + Date(timeIntervalSince1970: Double(raised)).formatted(date: .abbreviated, time: .shortened))
           }
           if let accepted = work.acceptedAt {
             Text("Operator accepted · " + Date(timeIntervalSince1970: Double(accepted)).formatted(date: .abbreviated, time: .shortened))

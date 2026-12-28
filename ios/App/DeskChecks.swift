@@ -836,6 +836,12 @@
             selection.contains(panels[5].file), (try? offer.payload([:])) == nil,
             (try? offer.payload(["unseen":"keep"])) == nil, (try? offer.payload(["art00":"spend"])) == nil
       else { throw ReviewError("Artwork selection scope failed.") }
+      var draft = offer.draft(["art00":"keep","art12":"replace"])
+      draft["art00"] = ["changed.jpg","keep"]
+      let reply = [["art00",panels[0].file,"keep"]]
+      guard offer.restore(draft) == ["art12":"replace"], offer.pending(reply, refused: false),
+            !offer.pending(reply, refused: true), !offer.pending([["art00","other.jpg","keep"]], refused: false)
+      else { throw ReviewError("Stale artwork or rejected reply blocked a current assignment.") }
       gallery.processingDevices = []
       guard (try? DeskStore.manifest(JSONEncoder().encode(gallery))) == nil else {
         throw ReviewError("Artwork survived revoked processing access.")

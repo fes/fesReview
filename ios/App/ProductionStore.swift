@@ -1171,6 +1171,26 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
       }
     }
   }
+  func draft(_ picks: [String:String]) -> [String:[String]] {
+    var saved = [String:[String]]()
+    for panel in rows where panel.choice == nil {
+      if let pick = picks[panel.shot] { saved[panel.shot] = [panel.file, pick] }
+    }
+    return saved
+  }
+  func restore(_ saved: [String:[String]]) -> [String:String] {
+    var result = [String:String]()
+    for panel in rows where panel.choice == nil {
+      if let pair = saved[panel.shot], pair.count == 2, pair[0] == panel.file,
+         ["keep","replace"].contains(pair[1]) { result[panel.shot] = pair[1] }
+    }
+    return result
+  }
+  func pending(_ entries: [[String]], refused: Bool) -> Bool {
+    !refused && entries.contains { p in
+      p.count == 3 && rows.contains { $0.shot == p[0] && $0.file == p[1] && $0.choice == nil }
+    }
+  }
   func payload(_ picks: [String:String]) throws -> String {
     let selected = rows.filter { picks[$0.shot] != nil }
     guard !conflicted, !selected.isEmpty, selected.count == picks.count,
@@ -2937,7 +2957,7 @@ extension ProductionDesk {
         event.action == "note", event.author == Self.author, event.anchor["artworkV1"] == art.key,
         let raw = event.anchor["picks"],
         let entries = try? JSONDecoder().decode([[String]].self, from: Data(raw.utf8)) else { return false }
-      return entries.contains { p in p.count == 3 && art.rows.contains { $0.shot == p[0] && $0.choice == nil } }
+      return art.pending(entries, refused: refused(event))
     }
   }
   func submitArtwork(_ item: DeskItem, _ art: ArtworkReview, picks: [String:String]) throws {

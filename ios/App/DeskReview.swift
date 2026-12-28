@@ -4105,6 +4105,8 @@ private struct ArtworkSheet: View {
   @State private var picks: [String:String] = [:]
   @State private var message = ""
   @State private var confirming = false
+  @State private var batch: [String:String] = [:]
+  @State private var checking = false
   @State private var loading = false
   @State private var exceptions = false
 
@@ -4119,12 +4121,32 @@ private struct ArtworkSheet: View {
     shown.filter { $0.choice == nil && picks[$0.shot] == nil && $0.suggestion != .check &&
       $0.flagged != true && images[$0.file] != nil }
   }
-  private var draftKey: String { "artwork." + art.key }
+  private var draftKey: String {
+    ["artwork", desk.doc?.id ?? "", item.id, String(item.revision), art.key].joined(separator: "/")
+  }
   private var saved: Int { art.rows.count - art.remaining }
-  private var keepCount: Int { picks.values.filter { $0 == "keep" }.count }
+  private var keepCount: Int { batch.values.filter { $0 == "keep" }.count }
   private func change(_ panel: ArtworkReview.Panel, _ value: String?) {
     picks[panel.shot] = value
-    UserDefaults.standard.set(picks, forKey: draftKey)
+    UserDefaults.standard.set(art.draft(picks), forKey: draftKey)
+  }
+  private func prepareBatch() async {
+    checking = true
+    defer { checking = false }
+    let dir = desk.root
+    let saved = art.draft(picks)
+    batch = await Task.detached {
+      var verified = [String:String]()
+      for (shot, pair) in saved {
+        guard let data = try? DeskStore.bytes(dir.appendingPathComponent(pair[0])),
+          DeskStore.hash(data) + ".jpg" == pair[0], UIImage(data: data) != nil else { continue }
+        verified[shot] = pair[1]
+      }
+      return verified
+    }.value
+    if batch.isEmpty {
+      message = "Saved panels are unavailable. Reopen their scenes and retry."
+    } else { confirming = true }
   }
   private func load() async {
     let id = gallery
@@ -4163,9 +4185,13 @@ private struct ArtworkSheet: View {
             HStack { choices(row) }
             VStack(alignment: .leading) { choices(row) }
           }
-          if picks[row.shot] != nil { Button("Undo") { change(row, nil) }.buttonStyle(.borderless) }
+
         }
       } else if !loading { Text("Panel unavailable") }
+      if let pick = picks[row.shot] {
+        Text(pick == "keep" ? "Saved · Use image" : "Saved · Request redraw")
+        Button("Undo") { change(row, nil) }.buttonStyle(.borderless)
+      }
     }.padding(.vertical, 6)
   }
   @ViewBuilder private func choices(_ row: ArtworkReview.Panel) -> some View {
@@ -4212,30 +4238,30 @@ private struct ArtworkSheet: View {
           Button("Next scene") { gallery = scenes[i+1] }.disabled(loading)
         }
       }
+      .disabled(checking)
       .safeAreaInset(edge: .bottom) {
-        Button("Review and send \(picks.count) choices") { confirming = true }
-          .buttonStyle(.borderedProminent).disabled(picks.isEmpty || loading || desk.busy)
+        Button("Review and send \(picks.count) choices") { Task { await prepareBatch() } }
+          .buttonStyle(.borderedProminent).disabled(picks.isEmpty || loading || checking || desk.busy)
           .padding().frame(maxWidth: .infinity).background(.regularMaterial)
       }
       .navigationTitle("Review artwork").navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
       .onAppear {
-        picks = (UserDefaults.standard.dictionary(forKey: draftKey) as? [String:String] ?? [:]).filter { k,v in
-          art.rows.contains { $0.shot == k && $0.choice == nil } && ["keep","replace"].contains(v)
-        }
+        picks = art.restore(UserDefaults.standard.dictionary(forKey: draftKey) as? [String:[String]] ?? [:])
         gallery = art.rows.first { $0.choice == nil && picks[$0.shot] == nil }?.gallery ?? scenes.first ?? ""
       }
       .task(id: gallery) { await load() }
-      .confirmationDialog("All scenes · Use \(keepCount) images and request \(picks.count - keepCount) redraws?",
+      .confirmationDialog("All scenes · Use \(keepCount) images and request \(batch.count - keepCount) redraws?",
                           isPresented: $confirming, titleVisibility: .visible) {
         Button("Send artwork choices") {
           do {
-            try desk.submitArtwork(item, art, picks: picks)
-            UserDefaults.standard.removeObject(forKey: draftKey)
+            try desk.submitArtwork(item, art, picks: batch)
+            let remaining = picks.filter { batch[$0.key] == nil }
+            UserDefaults.standard.set(art.draft(remaining), forKey: draftKey)
             dismiss()
           } catch { message = error.localizedDescription }
         }
-      } message: { Text("Only selected shots will be submitted. Rights and animation orders stay separate.") }
+      } message: { Text("\(picks.count - batch.count) unavailable choices will stay saved. No spending or rights approval.") }
     }
   }
 }

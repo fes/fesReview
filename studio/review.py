@@ -443,7 +443,8 @@ def validate(doc):
             need("timingCheck" in task and type(task["affectedLines"]) is int and 1 <= task["affectedLines"] <= 5000,
                  "Invalid timing count")
         if "overrunCue" in task:
-            need(task["kind"] == "mix" and isinstance(task["overrunCue"], str)
+            need(task["kind"] == "mix" and task["state"] in ("failed","claimed","overdue")
+                 and isinstance(task["overrunCue"], str)
                  and re.fullmatch(r"C-E[0-9]{2,3}-S[0-9]{2,3}-[0-9]{3,5}", task["overrunCue"]), "Invalid cue")
         if "boardReview" in task:
             need("preview" in task and task["boardReview"] in ("pass","rework","uncertain","conflict"),

@@ -538,7 +538,7 @@ class WorkListTests(unittest.TestCase):
                        timingCheck="picture", affectedLines=8)
             doc["productionWork"][parent] = mix
             r.validate(doc)
-            for field, bad in (("overrunCue","private log"), ("timingCheck","approved"), ("affectedLines",True)):
+            for field, bad in (("overrunCue","private log"), ("timingCheck","approved"), ("affectedLines",True), ("state","open"), ("state","queued")):
                 doc["productionWork"][parent] = dict(mix, **{field:bad})
                 with self.assertRaises(ValueError):
                     r.validate(doc)

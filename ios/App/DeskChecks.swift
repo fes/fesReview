@@ -11,7 +11,8 @@
     private var conflict = false
     private(set) var updates = 0
     private(set) var creations = 0
-    private var creating: String?
+    private var creating: (String, String)?
+    private var committed = Set<String>()
     func set(_ values: [String: Data], conflict: Bool = false) {
       files = values
       self.conflict = conflict
@@ -32,7 +33,7 @@
         request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic"
       else { throw ReviewError("Unexpected Drive destination.") }
       if url.path == "/drive/v3/files/generateIds" {
-        return (try JSONSerialization.data(withJSONObject: ["ids":["new"]]), reply(url))
+        return (try JSONSerialization.data(withJSONObject: ["ids":[UUID().uuidString]]), reply(url))
       }
       if url.path == "/drive/v3/files" {
         let entries = files.map { name, data in
@@ -65,19 +66,20 @@
       if url.path == "/upload/drive/v3/files" {
         if request.httpMethod == "POST" {
           let header = try JSONSerialization.jsonObject(with: from) as? [String:Any]
-          guard header?["id"] as? String == "new", header?["parents"] as? [String] == ["selected"], let name = header?["name"] as? String
+          guard let id = header?["id"] as? String, header?["parents"] as? [String] == ["selected"], let name = header?["name"] as? String
           else { throw ReviewError("Wrong legacy upload metadata.") }
-          if files[name] != nil { return (Data(), reply(url, 409)) }
-          creating = name
+          if committed.contains(id) { return (Data(), reply(url, 409)) }
+          creating = (name, id)
           let location = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fixture"
           return (Data(),HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Location":location])!)
         }
-        guard request.httpMethod == "PUT", let name = creating, DriveTransfers.resumable(url)
+        guard request.httpMethod == "PUT", let (name, id) = creating, DriveTransfers.resumable(url)
         else { throw ReviewError("No upload session.") }
         creating = nil
+        committed.insert(id)
         creations += 1
         files[name] = from
-        return (try JSONSerialization.data(withJSONObject: ["name":name,"id":"new","sha256Checksum":DeskStore.hash(from)]),reply(url))
+        return (try JSONSerialization.data(withJSONObject: ["name":name,"id":id,"sha256Checksum":DeskStore.hash(from)]),reply(url))
       }
       guard url.path == "/upload/drive/v2/files/slot", request.httpMethod == "PUT",
         request.value(forHTTPHeaderField: "If-Match") == "exact" else { throw ReviewError("Unbound Drive write.") }

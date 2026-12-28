@@ -1177,7 +1177,7 @@ struct DeskStore {
             work.sceneCount.map({ work.preview != nil && (1...5000).contains($0) }) ?? true,
             work.timingCheck == nil || work.overrunCue != nil,
             work.affectedLines.map({ work.timingCheck != nil && (1...5000).contains($0) }) ?? true,
-            work.overrunCue.map({ work.kind == .mix && $0.range(of: #"^C-E[0-9]{2,3}-S[0-9]{2,3}-[0-9]{3,5}\z"#, options: .regularExpression) != nil }) ?? true,
+            work.overrunCue.map({ work.kind == .mix && [.failed, .claimed, .overdue].contains(work.state) && $0.range(of: #"^C-E[0-9]{2,3}-S[0-9]{2,3}-[0-9]{3,5}\z"#, options: .regularExpression) != nil }) ?? true,
             work.boardReview == nil || work.preview != nil,
             work.preview == nil || (work.kind == .scenes && doc.preview(for: row) != nil)
       else { throw bad }

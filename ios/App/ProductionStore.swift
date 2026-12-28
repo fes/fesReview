@@ -960,10 +960,9 @@ struct ProductionWork: Codable, Equatable {
       return [references,prompts,clips].allSatisfy { (0...shots).contains($0) }
     }
     func request(_ count: Int) -> String {
-      if clips == shots { return "Request scene review" }
       if briefs < count { return "Request scene briefs" }
       if references < shots || prompts < shots { return "Request shot preparation" }
-      return "Request animation estimate"
+      return clips == shots ? "Request scene review" : "Request animation estimate"
     }
   }
   var motion: Motion?
@@ -996,7 +995,10 @@ struct ProductionWork: Codable, Equatable {
     }
     let count = found == 0 ? "No matching takes found." :
       found == 1 ? "Matching take found for one line." : "Matching takes found for \(found) lines."
-    if kind == .casting { return count + " Production needs to confirm casting." }
+    if kind == .casting {
+      let gaps = unmatched.map { $0 == 1 ? " One line needs a recording." : " Lines without a match · \($0)." } ?? ""
+      return count + gaps + " Production needs to confirm casting."
+    }
     if unmatched == 0 { return count + " Production needs to verify the takes for playback." }
     if let unmatched {
       let missing = unmatched == 1 ? "One line needs a recording." : "\(unmatched) lines need recordings."

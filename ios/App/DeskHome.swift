@@ -736,7 +736,7 @@ struct DeskHome: View {
             Label(status, systemImage: status == "Decision received" ? "checkmark.circle" : "clock").font(.caption.bold())
               .foregroundStyle(.secondary)
           } else if let work = desk.doc?.work?.first(where: { $0.item == item.id }) {
-            let prepared = !desk.restricted(item, "audio") && desk.takesReady(item)
+            let prepared = desk.currentWork(item)?.isArchive != true && !desk.restricted(item, "audio") && desk.takesReady(item)
             if work.state == .waiting, let activity = desk.doc?.activity?[item.id] {
               let state = phase(item)
               let date = Date(timeIntervalSince1970: Double(activity.since))

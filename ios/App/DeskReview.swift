@@ -475,11 +475,11 @@ struct DeskReview: View {
         if let result = desk.storyboardReview(item), result.choice != .pass {
           Text("Production needs to review the storyboard feedback.")
         } else if let motion = work.motion, let count = work.sceneCount {
-          if motion.clips == motion.shots { Text("Production needs to check the scenes in motion.") }
-          else if motion.briefs < count { Text("Production needs to complete the scene briefs.") }
+          if motion.briefs < count { Text("Production needs to complete the scene briefs.") }
           else if motion.references < motion.shots || motion.prompts < motion.shots {
             Text("Production needs to check references and prepare shot instructions.")
-          } else { Text("Production needs to price the remaining animation.") }
+          } else if motion.clips == motion.shots { Text("Production needs to check the scenes in motion.") }
+          else { Text("Production needs to price the remaining animation.") }
         } else { Text("Animation and in-motion review are still due.") }
       } else if work.state == .prepared {
         Text("Preparation finished. Production must verify the result.")

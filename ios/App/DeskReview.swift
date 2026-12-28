@@ -4256,8 +4256,9 @@ private struct ArtworkSheet: View {
         Button("Send artwork choices") {
           do {
             try desk.submitArtwork(item, art, picks: batch)
-            let remaining = picks.filter { batch[$0.key] == nil }
-            UserDefaults.standard.set(art.draft(remaining), forKey: draftKey)
+            // Preserve the draft until production confirms each exact selection.
+            // A rejected batch can reopen with its original choices.
+            UserDefaults.standard.set(art.draft(picks), forKey: draftKey)
             dismiss()
           } catch { message = error.localizedDescription }
         }

@@ -1159,7 +1159,7 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
       owners.allSatisfy({ doc.processingDevices?.contains($0) == true && doc.administration?.admins.contains($0) == true })
       else { return false }
     let groups = Dictionary(grouping: rows, by: \.gallery)
-    return groups.count == work.sceneCount && groups.allSatisfy { id, group in
+    return groups.count == work.sceneCount && Set(rows.map(\.scene)).count == groups.count && groups.allSatisfy { id, group in
       guard let card = doc.items.first(where: { $0.id == id }), card.refs == [parent, preview],
         doc.requests[id]?.state == .library, card.show == item.show, card.season == item.season,
         card.episode == item.episode, card.revision == item.revision, card.kind == "direction",

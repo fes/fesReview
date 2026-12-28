@@ -837,6 +837,7 @@
             (try? offer.payload(["unseen":"keep"])) == nil, (try? offer.payload(["art00":"spend"])) == nil
       else { throw ReviewError("Artwork selection scope failed.") }
       var draft = offer.draft(["art00":"keep","art12":"replace"])
+      guard offer.restore(draft).count == 2 else { throw ReviewError("Rejected draft lost a choice.") }
       draft["art00"] = ["changed.jpg","keep"]
       let reply = [["art00",panels[0].file,"keep"]]
       guard offer.restore(draft) == ["art12":"replace"], offer.pending(reply, refused: false),

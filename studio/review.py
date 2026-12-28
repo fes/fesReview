@@ -253,7 +253,7 @@ def validate_artwork(doc, items, waiting):
                  and ("choice" not in row or row["choice"] in ("keep","replace","conflict")), "Check artwork panel")
             shots.add(row["shot"])
             groups.setdefault(row["gallery"], []).append(row)
-        need(len(groups) == work["sceneCount"], "Check artwork coverage")
+        need(len(groups) == work["sceneCount"] == len({r["scene"] for r in art["rows"]}), "Check artwork coverage")
         for key, rows in groups.items():
             card = items.get(key)
             need(card and states.get(key) == "library" and card["kind"] == "direction"

@@ -441,7 +441,7 @@ def validate(doc):
     need(isinstance(production, dict), "Invalid production queue")
     for item, task in production.items():
         need(item in waiting and items[item]["kind"] == "direction" and not items[item].get("decisionMode")
-             and isinstance(task, dict) and set(task) <= {"kind", "state", "key", "due", "found", "unmatched", "raised", "preview", "boardReview", "sceneCount", "motion", "overrunCue", "timingCheck", "affectedLines"}
+             and isinstance(task, dict) and set(task) <= {"kind", "state", "key", "due", "found", "unmatched", "raised", "preview", "boardReview", "sceneCount", "motion", "overrunCue", "timingCheck", "affectedLines", "openedAt", "acceptedAt"}
              and task.get("kind") in ("preview", "scenes", "mix", "archive", "casting", "verification", "changes", "conflict", "script", "inspect")
              and task.get("state") in ("open", "queued", "prepared", "failed", "claimed", "overdue")
              and type(task.get("due")) is int and 0 < task["due"] < 100000000000
@@ -449,6 +449,13 @@ def validate(doc):
              and ("found" not in task or type(task["found"]) is int and 0 <= task["found"] <= 5000)
              and ("key" not in task or isinstance(task["key"], str) and re.fullmatch("[a-f0-9]{64}", task["key"])),
              "Invalid production work")
+        if "openedAt" in task:
+            need(type(task["openedAt"]) is int and 0 < task["openedAt"] < 100000000000
+                 and task.get("raised", task["openedAt"]) >= task["openedAt"], "Invalid opening time")
+        if "acceptedAt" in task:
+            need("openedAt" in task and "raised" not in task and task["state"] in ("claimed", "overdue")
+                 and type(task["acceptedAt"]) is int and task["openedAt"] <= task["acceptedAt"] < 100000000000,
+                 "Invalid acceptance time")
         if "found" in task:
             need(task["kind"] in ("archive","casting") and task["state"] in ("prepared","claimed","overdue"),
                  "Invalid recording search result")

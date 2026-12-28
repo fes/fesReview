@@ -439,7 +439,10 @@ struct DeskReview: View {
       if work.isArchive {
         Text(work.archiveDetail)
       } else {
-        Text(work.kind.title).font(.headline)
+        Text(work.kind == .inspect ? "Next for production" : work.productionTask).font(.headline)
+        if work.kind == .inspect, let reason = desk.doc?.requests[item.id]?.label {
+          Text(reason)
+        }
       }
       if let count = work.sceneCount {
         Text("Scene plan ready · \(count) scenes").font(.subheadline.bold())
@@ -463,14 +466,15 @@ struct DeskReview: View {
         }
       }
       if work.raised != nil {
-        Text("Request received by production. Awaiting acknowledgment.")
+        Text("Request received. No operator has accepted it yet.")
+        Text("No further submission is needed.").font(.caption)
       } else if work.isArchive {
         if work.state == .claimed { Text("A production operator has accepted this task.") }
       } else if work.state == .queued {
         Text("Request accepted. The Mac is preparing the result.")
       } else if work.state == .failed {
         Text("Preparation stopped. Production must check the last attempt before retrying.")
-      } else if work.state == .claimed {
+      } else if work.state == .claimed || work.acceptedAt != nil {
         Text("A production operator has accepted this task.")
       } else if work.kind == .scenes {
         if let result = desk.storyboardReview(item), result.choice != .pass {
@@ -485,13 +489,24 @@ struct DeskReview: View {
       } else if work.state == .prepared {
         Text("Preparation finished. Production must verify the result.")
       } else {
-        Text(work.kind == .scenes ? "Animation and scene review are still due." : "Production queue · Awaiting an operator")
+        Text(work.reviewerAction ? "You can start this step here." : "Waiting for a production operator to accept this task.")
+      }
+      if let opened = work.openedAt {
+        DisclosureGroup("Production history") {
+          Text("Task opened · " + Date(timeIntervalSince1970: Double(opened)).formatted(date: .abbreviated, time: .shortened))
+          if let raised = work.raised {
+            Text("Request received · " + Date(timeIntervalSince1970: Double(raised)).formatted(date: .abbreviated, time: .shortened))
+          }
+          if let accepted = work.acceptedAt {
+            Text("Operator accepted · " + Date(timeIntervalSince1970: Double(accepted)).formatted(date: .abbreviated, time: .shortened))
+          }
+        }.font(.subheadline)
       }
       let due = Date(timeIntervalSince1970: Double(work.due))
       if due <= Date() {
-        Text("Overdue since \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.orange)
+        Text("Production follow-up overdue since \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.orange)
       } else {
-        Text("Follow-up due \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote)
+        Text("Production follow-up due \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote)
       }
       if let key = work.key, !(work.kind == .scenes && work.state == .open) {
         if let event = desk.workEvent(item, key: key) {
@@ -694,7 +709,7 @@ struct DeskReview: View {
                 archive ? (work?.archiveTitle ?? "Recordings") : prepared ? "Ready to submit" : step?.heading ?? productionPhase.rawValue,
               systemImage: productionPhase.icon)
           .font(.headline)
-        if !archive && productionPhase != .stale && productionPhase != .sent && productionPhase != .access && step?.assignment?.generation?.rights?.state != "blocked"
+        if !archive && work?.kind != .inspect && productionPhase != .stale && productionPhase != .sent && productionPhase != .access && step?.assignment?.generation?.rights?.state != "blocked"
              && step?.assignment?.mobile?.outcome != "held" && step?.assignment?.remoteHint == nil {
           Text(prepared ? TakeDraft.nextStep : request.label).font(.body)
         }

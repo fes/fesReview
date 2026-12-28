@@ -70,7 +70,7 @@ struct DeskHome: View {
     desk.productionPhase(item, at: activityTime)
   }
   private var phases: [DeskActivity.Display] {
-    guard desk.doc?.activity?.isEmpty == false else { return [.unknown] }
+    guard desk.doc?.activity?.isEmpty == false || desk.doc?.productionWork?.isEmpty == false else { return [.unknown] }
     return DeskActivity.Display.allCases
   }
   @ViewBuilder private var productionSummary: some View {
@@ -730,6 +730,13 @@ struct DeskHome: View {
             Label(result.title, systemImage: result.icon).font(.caption.bold())
               .foregroundStyle(result.choice == .pass ? Color.accent : Color.orange)
             Text(result.detail).font(.caption)
+            if let ticket = desk.currentWork(item) {
+              let lane = phase(item)
+              let actor = lane == .review ? "Next" : lane == .sent ? "Saved" :
+                lane == .access ? "Access needed" : lane == .stale ? "Production overdue" : "With production"
+              Text(actor + " · " + (lane == .review && ticket.reviewerAction ? ticket.button : ticket.productionTask))
+                .font(.caption.bold()).foregroundStyle(lane == .stale ? Color.orange : Color.primary)
+            }
           } else if item.decisionMode != nil, let status = desk.decisionStatus(item),
             desk.doc?.requests[item.id]?.state == .action
           {
@@ -742,7 +749,7 @@ struct DeskHome: View {
               let date = Date(timeIntervalSince1970: Double(activity.since))
               let step = desk.doc?.steps?[item.id]
               let work = desk.currentWork(item)
-              let task = work?.isArchive == true ? work?.archiveTitle : step?.heading
+              let task = work?.reviewerAction == true ? work?.button : work?.productionTask ?? step?.heading
               let title = desk.pendingAudio(item) != nil ? "Submission saved" : prepared ? "Ready to submit" : task ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
               let isListen = state == .listener && step?.assignment?.mobile != nil
               let heading = state == .access ? "Access needed" : state == .sent ? "Saved · Sync for status" : title
@@ -754,7 +761,8 @@ struct DeskHome: View {
             let pendingUpdate = lane == .sent
             let ticket = desk.currentWork(item)
             let description = lane == .access ? "Ask the owner to check this device’s access." :
-              lane == .stale ? (ticket == nil ? "Sync to check whether work is still running." : "Open to follow up with production.") :
+              ticket?.kind == .inspect ? work.label :
+              lane == .stale ? (ticket?.productionTask ?? "Sync to check whether work is still running.") :
               ticket?.isArchive == true ? (ticket?.archiveDetail ?? work.label) :
               desk.doc?.steps?[item.id]?.assignment?.remoteHint ?? work.label
             Text(desk.pendingAudio(item) ?? (pendingUpdate ? "Wait for production before submitting again." :

@@ -162,3 +162,7 @@ For a passed storyboard the optional motion counts belong to its exact preview a
 An optional producerStages map on the private index assigns an active stage ID to opaque device IDs. These assignments require pairing, enabled owner membership and producer and audio access. They apply only to the exact direction card. Evidence checks retain the research role. The receiver authenticates each return independently and checks current authority before applying an edit. Existing clients without this routing support may show Access needed.
 
 A whole-stage pass sends only the confirmed mode, pass and standard text. Reading position is incidental. Stage feedback needs a written or dictated explanation and holds the check. Attach voice or passage annotations separately. An upload receipt confirms transport only.
+
+### Production ownership and history
+
+A follow-up deadline measures production response time. A current reviewer control stays available after that deadline. A saved request stays in the outbox until the receiver replaces its key or refuses the return. Inspecting, claiming and escalating a production task never confer approval. The list shows a storyboard result and the current task together. The episode shows the outstanding prerequisite and the production history. Optional openedAt and acceptedAt are bounded Unix seconds for the current ticket. A pending escalation uses raised. New scope retires the old acknowledgment. No operator identity or private log is exported.

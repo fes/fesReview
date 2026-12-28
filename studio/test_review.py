@@ -535,6 +535,15 @@ class WorkListTests(unittest.TestCase):
             job = dict(kind="mix", state="open", due=5000, key="a"*64)
             doc["productionWork"] = {row["id"]:job}
             r.validate(doc)
+            for state in ("claimed", "overdue"):
+                doc["productionWork"][row["id"]] = dict(job, state=state, openedAt=10, acceptedAt=11)
+                r.validate(doc)
+            for fields in [dict(openedAt=True),dict(acceptedAt=11),dict(openedAt=11,raised=10),
+                           dict(openedAt=10,acceptedAt=11),dict(openedAt=10,acceptedAt=9,state="claimed"),
+                           dict(openedAt=10,acceptedAt=11,raised=12,state="overdue")]:
+                doc["productionWork"][row["id"]] = dict(job, **fields)
+                with self.assertRaises(ValueError):
+                    r.validate(doc)
             for field, value in [("key","bad"), ("due",False), ("state","approved"),
                                  ("path","local"), ("found",-1), ("preview",row["id"])]:
                 doc["productionWork"][row["id"]] = dict(job, **{field:value})

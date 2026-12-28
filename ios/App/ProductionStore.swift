@@ -974,12 +974,44 @@ struct ProductionWork: Codable, Equatable {
   var found: Int?
   var unmatched: Int?
   var raised: Int?
+  var openedAt: Int?
+  var acceptedAt: Int?
+  var validHistory: Bool {
+    guard [openedAt, acceptedAt, raised].compactMap({ $0 }).allSatisfy({ (1..<100_000_000_000).contains($0) }) else { return false }
+    if let acceptedAt {
+      guard let openedAt, acceptedAt >= openedAt, state == .claimed || state == .overdue,
+            raised == nil else { return false }
+    }
+    if let openedAt, let raised, raised < openedAt { return false }
+    return true
+  }
   var isArchive: Bool { kind == .archive || kind == .casting }
   var validInventory: Bool {
     guard let found else { return unmatched == nil }
     guard isArchive, [.prepared, .claimed, .overdue].contains(state), (0...5000).contains(found) else { return false }
     guard let unmatched else { return true } // Older receiver
     return (0...5000).contains(unmatched) && (1...5000).contains(found + unmatched)
+  }
+  // A production deadline is independent of a reviewer's available decision.
+  var reviewerAction: Bool {
+    guard key != nil, acceptedAt == nil, raised == nil, state != .claimed, state != .failed, state != .queued,
+          overrunCue == nil else { return false }
+    if isArchive { return state == .open || found != nil }
+    if kind == .scenes { return state != .open && boardReview != nil }
+    return (kind == .preview || kind == .mix) && state == .open
+  }
+  var productionTask: String {
+    if let motion, let count = sceneCount, boardReview == .pass {
+      if motion.briefs < count { return "Complete the scene briefs" }
+      if motion.references < motion.shots || motion.prompts < motion.shots {
+        return "Check references and prepare shot instructions"
+      }
+      return motion.clips == motion.shots ? "Review the animated scenes" : "Estimate the remaining animation"
+    }
+    if kind == .scenes, let boardReview, boardReview != .pass { return "Review storyboard feedback" }
+    if overrunCue != nil { return "Check dialogue timing" }
+    if isArchive { return archiveTitle }
+    return kind.title
   }
   var archiveTitle: String {
     if state == .failed { return "Recording search stopped" }
@@ -1008,6 +1040,7 @@ struct ProductionWork: Codable, Equatable {
     return count + (found == 0 ? " New recordings are needed." : " Production needs to verify the matches.")
   }
   var button: String {
+    if acceptedAt != nil { return "Follow up with production" }
     if raised == nil && state != .claimed {
       if kind == .scenes, let boardReview {
         if boardReview != .pass { return "Request feedback review" }
@@ -1246,7 +1279,7 @@ struct DeskStore {
             row.kind == "direction", row.decisionMode == nil, (1..<100_000_000_000).contains(work.due),
             work.key.map({ DeskStore.blob($0 + ".wav") }) ?? true,
             work.validInventory,
-            work.raised.map({ (1..<100_000_000_000).contains($0) }) ?? true,
+            work.validHistory,
             work.motion.map({ work.boardReview == .pass && $0.valid(work.sceneCount, doc.pictureDispatch?[item]?.shots) }) ?? true,
             work.sceneCount.map({ work.preview != nil && (1...5000).contains($0) }) ?? true,
             work.timingCheck == nil || work.overrunCue != nil,
@@ -2530,17 +2563,15 @@ extension ProductionDesk {
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
     if let work = currentWork(item) {
       if work.state == .queued { return date.timeIntervalSince1970 >= Double(work.due) ? .stale : .queued }
-      if let key = work.key, workEvent(item, key: key) != nil, date.timeIntervalSince1970 < Double(work.due) { return .sent }
+      if let key = work.key, workEvent(item, key: key) != nil { return .sent }
+      if work.reviewerAction { return mayDeliver(item) ? .review : .access }
+      if work.kind == .scenes && storyboardReview(item) == nil && doc?.preview(for: item) != nil {
+        return mayDeliver(item) ? .review : .access
+      }
       if date.timeIntervalSince1970 >= Double(work.due) { return .stale }
       if work.state == .failed || work.overrunCue != nil { return .stalled }
       if work.raised != nil || work.state == .claimed { return .production }
-      if work.isArchive && work.key != nil { return mayDeliver(item) ? .review : .access }
-      if work.kind == .scenes && storyboardReview(item) != nil {
-        if work.boardReview != nil && work.key != nil { return mayDeliver(item) ? .review : .access }
-        return .production
-      }
-      if work.state == .prepared && work.kind != .scenes { return .production }
-      if work.kind == .preview || work.kind == .scenes || work.kind == .mix { return mayDeliver(item) ? .review : .access }
+      return .production
     }
     guard let activity = doc?.activity?[item.id] else { return .unknown }
     let phase: DeskActivity.Display = activity.state == .stalled && doc?.steps?[item.id]?.assignment != nil

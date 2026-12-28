@@ -1847,13 +1847,21 @@
             guard (try? requestWork(reference, key: pictureKey)) == nil else { throw ReviewError("Repeated scene planning.") }
             doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
             guard doc?.preview(for: reference) == board,
-                  productionPhase(reference, at: Date(timeIntervalSince1970: 2001)) == .stale,
+                  productionPhase(reference, at: Date(timeIntervalSince1970: 1999)) == .review,
+                  productionPhase(reference, at: Date(timeIntervalSince1970: 2001)) == .review,
+                  currentWork(reference)?.productionTask == "Check references and prepare shot instructions",
+                  !ProductionWork(kind: .inspect, state: .open, due: 2000, key: pictureKey).reviewerAction,
+                  ProductionWork(kind: .inspect, state: .claimed, due: 2000, openedAt: 35, acceptedAt: 36).validHistory,
+                  !ProductionWork(kind: .inspect, state: .claimed, due: 2000, openedAt: 35, acceptedAt: 34).validHistory,
+                  !ProductionWork(kind: .scenes, state: .overdue, due: 2000, key: pictureKey, boardReview: .pass, openedAt: 35, acceptedAt: 36).reviewerAction,
+                  !ProductionWork(kind: .scenes, state: .overdue, due: 2000, key: pictureKey, boardReview: .pass, raised: 1800).reviewerAction,
                   (try? requestWork(reference, key: priority)) == nil
             else { throw ReviewError("Wrong storyboard, deadline or work request.") }
             guard (try? requestWork(reference, key: pictureKey, approvingCopy: true)) == nil
             else { throw ReviewError("Copy permission reused for a different task.") }
             try requestWork(reference, key: pictureKey)
             guard workEvent(reference, key: pictureKey) != nil,
+              productionPhase(reference, at: Date(timeIntervalSince1970: 2001)) == .sent,
               (try? requestWork(reference, key: pictureKey)) == nil
             else { throw ReviewError("Duplicate production task.") }
             withBoard.productionWork?[reference.id]?.preview = sound.id

@@ -425,7 +425,7 @@ def validate(doc):
     need(isinstance(production, dict), "Invalid production queue")
     for item, task in production.items():
         need(item in waiting and items[item]["kind"] == "direction" and not items[item].get("decisionMode")
-             and isinstance(task, dict) and set(task) <= {"kind", "state", "key", "due", "found", "raised", "preview", "boardReview", "sceneCount", "overrunCue", "timingCheck", "affectedLines"}
+             and isinstance(task, dict) and set(task) <= {"kind", "state", "key", "due", "found", "unmatched", "raised", "preview", "boardReview", "sceneCount", "motion", "overrunCue", "timingCheck", "affectedLines"}
              and task.get("kind") in ("preview", "scenes", "mix", "archive", "casting", "verification", "changes", "conflict", "script", "inspect")
              and task.get("state") in ("open", "queued", "prepared", "failed", "claimed", "overdue")
              and type(task.get("due")) is int and 0 < task["due"] < 100000000000
@@ -433,9 +433,22 @@ def validate(doc):
              and ("found" not in task or type(task["found"]) is int and 0 <= task["found"] <= 5000)
              and ("key" not in task or isinstance(task["key"], str) and re.fullmatch("[a-f0-9]{64}", task["key"])),
              "Invalid production work")
+        if "found" in task:
+            need(task["kind"] in ("archive","casting") and task["state"] in ("prepared","claimed","overdue"),
+                 "Invalid recording search result")
+        if "unmatched" in task:
+            need("found" in task and type(task["unmatched"]) is int and task["unmatched"] >= 0
+                 and 1 <= task["found"] + task["unmatched"] <= 5000, "Invalid recording search totals")
         if "sceneCount" in task:
             need("preview" in task and type(task["sceneCount"]) is int and 1 <= task["sceneCount"] <= 5000,
                  "Invalid scene count")
+        if "motion" in task:
+            motion = task["motion"]
+            need(task.get("boardReview") == "pass" and "sceneCount" in task
+                 and isinstance(motion, dict) and set(motion) == {"shots","briefs","references","prompts","clips"}
+                 and all(type(v) is int and 0 <= v <= motion["shots"] for v in motion.values())
+                 and motion["shots"] == pictures.get(item,{}).get("shots")
+                 and motion["briefs"] <= task["sceneCount"] <= motion["shots"], "Invalid shot readiness")
         if "timingCheck" in task:
             need("overrunCue" in task and task["timingCheck"] in ("verify", "picture", "dialogue", "inspect"),
                  "Invalid timing check")

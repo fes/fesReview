@@ -150,3 +150,9 @@ The direction and cut share a result via productionWork.preview and boardReview.
 A failed mix can carry overrunCue, affectedLines and timingCheck (verify, picture, dialogue or inspect). No raw log crosses this boundary. A raised timestamp denotes a request for attention. Compute lateness from due. A future web client should use the same validated summary, show the current result before actions and keep notes available during handoff.
 
 A visible poll with scheduled refresh off follows the foreground scene lifetime. Explicit tasks retain their independent lifetime. For legacy immutable returns, reserve a Drive ID once per library, folder and filename and persist the content digest before POST. Every retry uses that same ID. A conflict or uncertain PUT leaves the return queued until a fresh listing confirms the digest. This protects a late background completion even when a concurrent listing was stale.
+
+### Recording search and picture readiness
+
+A current mobile assignment or script hold supersedes an archive ticket. Render one handoff in the episode and use the same result on Home. The optional unmatched count complements found on completed archive and casting checks. Older results without totals stay readable. Use explicit zero as an empty search. Distinguish a missing voice, partial inventory and full candidate set. Keep the signed productionWorkV1 follow-up separate from generationV1 cost approval.
+
+For a passed storyboard the optional motion counts belong to its exact preview and verified shot count. Show only aggregate readiness. The operator keeps the detailed scene breakdown. A completed scene plan still needs an actionable next step. A new ticket key invalidates obsolete commands when prerequisites change.

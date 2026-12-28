@@ -952,13 +952,72 @@ struct ProductionWork: Codable, Equatable {
   var preview: String?
   var boardReview: StoryboardReview.Choice?
   var sceneCount: Int?
+  struct Motion: Codable, Equatable {
+    let shots, briefs, references, prompts, clips: Int
+    func valid(_ scenes: Int?, _ total: Int?) -> Bool {
+      guard let scenes, (1...100000).contains(shots), shots == total, scenes <= shots,
+        (0...scenes).contains(briefs) else { return false }
+      return [references,prompts,clips].allSatisfy { (0...shots).contains($0) }
+    }
+    func request(_ count: Int) -> String {
+      if clips == shots { return "Request scene review" }
+      if briefs < count { return "Request scene briefs" }
+      if references < shots || prompts < shots { return "Request shot preparation" }
+      return "Request animation estimate"
+    }
+  }
+  var motion: Motion?
   enum TimingCheck: String, Codable { case picture, dialogue, verify, inspect }
   var overrunCue: String?
   var timingCheck: TimingCheck?
   var affectedLines: Int?
   var found: Int?
+  var unmatched: Int?
   var raised: Int?
+  var isArchive: Bool { kind == .archive || kind == .casting }
+  var validInventory: Bool {
+    guard let found else { return unmatched == nil }
+    guard isArchive, [.prepared, .claimed, .overdue].contains(state), (0...5000).contains(found) else { return false }
+    guard let unmatched else { return true } // Older receiver
+    return (0...5000).contains(unmatched) && (1...5000).contains(found + unmatched)
+  }
+  var archiveTitle: String {
+    if state == .failed { return "Recording search stopped" }
+    if state == .queued { return "Checking earlier recordings" }
+    if found != nil { return "Recording search complete" }
+    if state == .claimed || raised != nil { return "Recording check with production" }
+    return kind.title
+  }
+  var archiveDetail: String {
+    if state == .failed { return "Production needs to check the recording search before retrying." }
+    if state == .queued { return "The search is queued. Sync for the result." }
+    guard let found else {
+      return "Look for matching takes before requesting new recordings."
+    }
+    let count = found == 0 ? "No matching takes found." :
+      found == 1 ? "Matching take found for one line." : "Matching takes found for \(found) lines."
+    if kind == .casting { return count + " Production needs to confirm casting." }
+    if unmatched == 0 { return count + " Production needs to verify the takes for playback." }
+    if let unmatched {
+      let missing = unmatched == 1 ? "One line needs a recording." : "\(unmatched) lines need recordings."
+      return count + " " + missing + (found > 0 ? " Production must also verify the matches." : "")
+    }
+    return count + (found == 0 ? "New recordings are needed." : "Production needs to verify the matches.")
+  }
   var button: String {
+    if raised == nil && state != .claimed {
+      if kind == .scenes, let boardReview {
+        if boardReview != .pass { return "Request feedback review" }
+        if let motion, let sceneCount { return motion.request(sceneCount) }
+      }
+      if overrunCue != nil { return "Request timing review" }
+    }
+    if isArchive && found != nil && raised == nil && state != .claimed {
+      if kind == .casting { return "Request casting review" }
+      if found == 0 { return "Request recording estimate" }
+      if (unmatched ?? 0) > 0 { return "Request takes and estimate" }
+      return "Request take review"
+    }
     if state == .open {
       if kind == .preview { return "Approve private storyboard" }
       if kind == .mix { return "Rebuild and check mix" }
@@ -1172,8 +1231,9 @@ struct DeskStore {
       guard requests[item]?.state == .waiting, let row = doc.items.first(where: { $0.id == item }),
             row.kind == "direction", row.decisionMode == nil, (1..<100_000_000_000).contains(work.due),
             work.key.map({ DeskStore.blob($0 + ".wav") }) ?? true,
-            work.found.map({ (0...5000).contains($0) }) ?? true,
+            work.validInventory,
             work.raised.map({ (1..<100_000_000_000).contains($0) }) ?? true,
+            work.motion.map({ work.boardReview == .pass && $0.valid(work.sceneCount, doc.pictureDispatch?[item]?.shots) }) ?? true,
             work.sceneCount.map({ work.preview != nil && (1...5000).contains($0) }) ?? true,
             work.timingCheck == nil || work.overrunCue != nil,
             work.affectedLines.map({ work.timingCheck != nil && (1...5000).contains($0) }) ?? true,
@@ -2437,14 +2497,26 @@ extension ProductionDesk {
       $0.action == "note" && $0.anchor["recoverV1"] == token && !refused($0) }
   }
 
+  // A current mobile assignment or script hold supersedes an older search ticket.
+  func currentWork(_ item: DeskItem) -> ProductionWork? {
+    guard let work = doc?.productionWork?[item.id] else { return nil }
+    if work.isArchive, let job = doc?.steps?[item.id]?.assignment,
+       job.mobile != nil || job.scriptHold == true { return nil }
+    return work
+  }
+
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
-    if let work = doc?.productionWork?[item.id] {
+    if let work = currentWork(item) {
       if work.state == .queued { return date.timeIntervalSince1970 >= Double(work.due) ? .stale : .queued }
       if let key = work.key, workEvent(item, key: key) != nil, date.timeIntervalSince1970 < Double(work.due) { return .sent }
       if date.timeIntervalSince1970 >= Double(work.due) { return .stale }
       if work.state == .failed || work.overrunCue != nil { return .stalled }
       if work.raised != nil || work.state == .claimed { return .production }
-      if work.kind == .scenes && storyboardReview(item) != nil { return .production }
+      if work.isArchive && work.key != nil { return mayDeliver(item) ? .review : .access }
+      if work.kind == .scenes && storyboardReview(item) != nil {
+        if work.motion != nil && work.key != nil { return mayDeliver(item) ? .review : .access }
+        return .production
+      }
       if work.state == .prepared && work.kind != .scenes { return .production }
       if work.kind == .preview || work.kind == .scenes || work.kind == .mix { return mayDeliver(item) ? .review : .access }
     }
@@ -2654,13 +2726,13 @@ extension ProductionDesk {
   }
   func requestWork(_ row: DeskItem, key: String, approvingCopy: Bool = false) throws {
     guard doc?.items.contains(row) == true, mayDeliver(row), doc?.requests[row.id]?.state == .waiting,
-          let step = doc?.productionWork?[row.id], step.key == key,
+          let step = currentWork(row), step.key == key,
           !(step.kind == .scenes && step.state == .open),
           approvingCopy == (step.kind == .preview && step.state == .open),
           !scriptHeld(row) || step.kind == .script, workEvent(row, key: key) == nil else {
       throw ReviewError("Check the current task and your production access.")
     }
-    try add(row, action: "note", text: step.button + " · " + step.kind.title,
+    try add(row, action: "note", text: step.button + " · " + (step.isArchive ? step.archiveTitle : step.kind.title),
             anchor: ["productionWorkV1": key])
   }
 

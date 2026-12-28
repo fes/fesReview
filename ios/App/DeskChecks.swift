@@ -1733,6 +1733,17 @@
               show: reference.show, season: reference.season, episode: reference.episode, details: "",
               revision: reference.revision, refs: [reference.id], blocks: [], questions: nil,
               decisionMode: nil, media: [.init(file: check + ".mp4", label: "Review")], reviewAccess: nil)
+            let missing = ProductionWork(kind: .archive, state: .prepared, due: 2000, found: 0, unmatched: 7)
+            let some = ProductionWork(kind: .archive, state: .prepared, due: 2000, found: 1, unmatched: 6)
+            let all = ProductionWork(kind: .archive, state: .prepared, due: 2000, found: 7, unmatched: 0)
+            let casting = ProductionWork(kind: .casting, state: .overdue, due: 2000, found: 0, unmatched: 7)
+            var pending = missing
+            pending.raised = 1000
+            guard missing.button == "Request recording estimate", missing.archiveDetail.contains("7 lines"),
+                some.button == "Request takes and estimate", all.button == "Request take review",
+                casting.button == "Request casting review", pending.button == "Escalate to production",
+                missing.validInventory, !ProductionWork(kind: .mix, state: .prepared, due: 2000, found: 0).validInventory
+            else { throw ReviewError("Recording handoff misrouted.") }
             let work = ProductionWork(kind: .scenes, state: .prepared, due: 2000, key: pictureKey, preview: board.id)
             var withBoard = DeskManifest(productionWork: [reference.id:work],
               pictureDispatch: doc?.pictureDispatch, administration: doc?.administration,
@@ -1753,7 +1764,13 @@
                   decisionStatus(board) == "Storyboard pass saved" else { throw ReviewError("Missing saved storyboard result.") }
             notes = savedNotes
             withBoard.productionWork?[reference.id]?.boardReview = .pass
-            withBoard.productionWork?[reference.id]?.sceneCount = 8
+            withBoard.productionWork?[reference.id]?.sceneCount = 2
+            withBoard.productionWork?[reference.id]?.motion = .init(shots: 7, briefs: 2, references: 0, prompts: 0, clips: 0)
+            guard withBoard.productionWork?[reference.id]?.button == "Request shot preparation",
+              ProductionWork.Motion(shots: 7, briefs: 1, references: 0, prompts: 0, clips: 0).request(2) == "Request scene briefs",
+              ProductionWork.Motion(shots: 7, briefs: 2, references: 7, prompts: 7, clips: 0).request(2) == "Request animation estimate",
+              ProductionWork.Motion(shots: 7, briefs: 2, references: 7, prompts: 7, clips: 7).request(2) == "Request scene review"
+            else { throw ReviewError("Wrong motion prerequisite.") }
             doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
             guard storyboardReview(reference)?.received == true, decisionStatus(board) == "Storyboard passed" else {
               throw ReviewError("Missing published result.")

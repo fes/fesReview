@@ -435,9 +435,21 @@ struct DeskReview: View {
 
   @ViewBuilder private func workControls(_ work: ProductionWork) -> some View {
     VStack(alignment: .leading, spacing: 7) {
-      Text(work.kind.title).font(.headline)
+      if work.isArchive {
+        Text(work.archiveDetail)
+      } else {
+        Text(work.kind.title).font(.headline)
+      }
       if let count = work.sceneCount {
         Text("Scene plan ready · \(count) scenes").font(.subheadline.bold())
+      }
+      if let motion = work.motion, let count = work.sceneCount {
+        Text("\(motion.clips) of \(motion.shots) animation clips selected")
+        DisclosureGroup("Shot readiness") {
+          Text("Scene briefs · \(motion.briefs) of \(count)")
+          Text("Approved references · \(motion.references) of \(motion.shots)")
+          Text("Animation instructions · \(motion.prompts) of \(motion.shots)")
+        }
       }
       if let cue = work.overrunCue {
         Text("Dialogue runs past its slot at \(cue).")
@@ -450,7 +462,9 @@ struct DeskReview: View {
         }
       }
       if work.raised != nil {
-        Text("Escalated to the production lead. Awaiting acknowledgment.")
+        Text("Request received by production. Awaiting acknowledgment.")
+      } else if work.isArchive {
+        if work.state == .claimed { Text("A production operator has accepted this task.") }
       } else if work.state == .queued {
         Text("Request accepted. The Mac is preparing the result.")
       } else if work.state == .failed {
@@ -460,15 +474,18 @@ struct DeskReview: View {
       } else if work.kind == .scenes {
         if let result = desk.storyboardReview(item), result.choice != .pass {
           Text("Production needs to review the storyboard feedback.")
-        } else {
-          Text("Animation and in-motion review are still due.")
-        }
+        } else if let motion = work.motion, let count = work.sceneCount {
+          if motion.clips == motion.shots { Text("Production needs to check the scenes in motion.") }
+          else if motion.briefs < count { Text("Production needs to complete the scene briefs.") }
+          else if motion.references < motion.shots || motion.prompts < motion.shots {
+            Text("Production needs to check references and prepare shot instructions.")
+          } else { Text("Production needs to price the remaining animation.") }
+        } else { Text("Animation and in-motion review are still due.") }
       } else if work.state == .prepared {
         Text("Preparation finished. Production must verify the result.")
       } else {
         Text(work.kind == .scenes ? "Animation and scene review are still due." : "Production queue · Awaiting an operator")
       }
-      if let count = work.found { Text("Earlier recordings found for \(count) lines. Selection still required.") }
       let due = Date(timeIntervalSince1970: Double(work.due))
       if due <= Date() {
         Text("Overdue since \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.orange)
@@ -492,6 +509,11 @@ struct DeskReview: View {
                 } message: { _ in
                   Text("Everyone with access to this library can watch this revision. No public release or spending.")
                 }
+          } else if work.isArchive || work.motion != nil {
+            Button(work.button, systemImage: "paperplane") {
+              do { try desk.requestWork(item, key: key) } catch { self.error = error.localizedDescription }
+            }.buttonStyle(.borderedProminent).disabled(desk.busy)
+            Text("No credits spent. Orders and approvals are separate.").font(.caption)
           } else {
             Button(work.button, systemImage: "paperplane") {
               do { try desk.requestWork(item, key: key) } catch { self.error = error.localizedDescription }
@@ -599,7 +621,7 @@ struct DeskReview: View {
   }
 
   @ViewBuilder private func productionDetails(_ step: DeskStep?) -> some View {
-    if desk.doc?.productionWork?[item.id] != nil {
+    if desk.currentWork(item) != nil {
       DisclosureGroup("Production details") { productionTools(step) }
     } else if productionPhase == .stale {
       Text("Sync to check whether work is still running.").font(.caption)
@@ -665,20 +687,26 @@ struct DeskReview: View {
       VStack(alignment: .leading, spacing: 6) {
         let step = desk.doc?.steps?[item.id]
         let prepared = !desk.restricted(item, "audio") && desk.takesReady(item)
+        let work = desk.currentWork(item)
+        let archive = work?.isArchive == true
         Label(productionPhase == .access || productionPhase == .stale ? productionPhase.rawValue : productionPhase == .sent ? "Saved · Sync for status" :
-                prepared ? "Ready to submit" : step?.heading ?? productionPhase.rawValue,
+                archive ? (work?.archiveTitle ?? "Recordings") : prepared ? "Ready to submit" : step?.heading ?? productionPhase.rawValue,
               systemImage: productionPhase.icon)
           .font(.headline)
-        if productionPhase != .stale && productionPhase != .sent && productionPhase != .access && step?.assignment?.generation?.rights?.state != "blocked"
+        if !archive && productionPhase != .stale && productionPhase != .sent && productionPhase != .access && step?.assignment?.generation?.rights?.state != "blocked"
              && step?.assignment?.mobile?.outcome != "held" && step?.assignment?.remoteHint == nil {
           Text(prepared ? TakeDraft.nextStep : request.label).font(.body)
         }
-        if let step {
+        if let step, !archive {
           nextStep(step)
           if step.ok == false && step.assignment == nil { checkControl(step) }
         }
-        if let work = desk.doc?.productionWork?[item.id] {
+        if let work {
           workControls(work)
+          if archive, let job = step?.assignment, job.remoteRequested != true, !desk.mayDeliver(item),
+             desk.paired, !desk.restricted(item, "audio"), desk.remoteRequest(item, job) == nil {
+            remoteControls(job, listen: false)
+          }
         } else if step?.assignment?.mobile != nil && step?.assignment?.mobile?.outcome == nil &&
           step?.assignment?.generation?.state != "held" && productionPhase != .access {
           DisclosureGroup("Need help?") { productionHelp }

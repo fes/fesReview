@@ -741,7 +741,9 @@ struct DeskHome: View {
               let state = phase(item)
               let date = Date(timeIntervalSince1970: Double(activity.since))
               let step = desk.doc?.steps?[item.id]
-              let title = desk.pendingAudio(item) != nil ? "Submission saved" : prepared ? "Ready to submit" : step?.heading ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
+              let work = desk.currentWork(item)
+              let task = work?.isArchive == true ? work?.archiveTitle : step?.heading
+              let title = desk.pendingAudio(item) != nil ? "Submission saved" : prepared ? "Ready to submit" : task ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
               let isListen = state == .listener && step?.assignment?.mobile != nil
               let heading = state == .access ? "Access needed" : state == .sent ? "Saved · Sync for status" : title
               Label(state == .stale ? state.rawValue : isListen ? "Episode audio" : heading, systemImage: state.icon)
@@ -750,7 +752,8 @@ struct DeskHome: View {
             }
             let lane = work.state == .waiting ? phase(item) : nil
             let pendingUpdate = lane == .sent
-            let description = lane == .stale ? "Sync to check progress." : lane == .access ? "Ask the owner to check this device’s access." :
+            let ticket = desk.currentWork(item)
+            let description = ticket?.isArchive == true ? (ticket?.archiveDetail ?? work.label) : lane == .stale ? "Sync to check progress." : lane == .access ? "Ask the owner to check this device’s access." :
               desk.doc?.steps?[item.id]?.assignment?.remoteHint ?? work.label
             Text(desk.pendingAudio(item) ?? (pendingUpdate ? "Wait for production before submitting again." :
               prepared && lane == .review ? TakeDraft.nextStep : description)).font(.caption.bold()).foregroundStyle(

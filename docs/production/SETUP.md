@@ -363,3 +363,9 @@ A completed storyboard may reference a library cut by preview ID. The cut must p
 A storyboard decision appears on the cut and its episode. A saved decision still needs delivery. **Storyboard passed** confirms production received a pass on this exact movie. Reopening it allows notes without another vote. A hold, change request or conflict needs production attention. Scene planning is automatic on supported receivers. A scene count means the plan is ready. Animation and motion review remain separate.
 
 A failed mix may show the first affected cue, total affected lines and the next check. Production inspects the private timing plan. An escalation goes to the lead immediately. Only the follow-up deadline makes the update overdue. Sync to see progress.
+
+### Recording and picture follow-up
+
+A recording search lists the matches and remaining lines together. With no matches, request an estimate. With some matches, request verification and an estimate for the rest. With all matches, request take review. Resolve uncast roles first. A search and a follow-up request spend no credits. An available estimate or playable offer replaces the search. Check the listed lines before authorizing any recording order.
+
+After a storyboard pass, open **Shot readiness** for scene briefs, approved references, animation instructions and selected clips. The next request depends on what is missing. A private planning request cannot place an animation order or approve the resulting film. A submitted request is visible until production acknowledges it or a follow-up is due.

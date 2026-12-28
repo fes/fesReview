@@ -514,6 +514,17 @@ class WorkListTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     r.validate(doc)
 
+            for kind in ("archive","casting"):
+                for found,missing in ((0,7),(3,4),(7,0)):
+                    result = dict(kind=kind, state="prepared", due=5000, found=found, unmatched=missing)
+                    doc["productionWork"][row["id"]] = result
+                    r.validate(doc)
+                for bad in (dict(unmatched=-1), dict(unmatched=True), dict(unmatched=5000),
+                            dict(state="open"), dict(kind="mix"), dict(found=0,unmatched=0)):
+                    doc["productionWork"][row["id"]] = dict(result,**bad)
+                    with self.assertRaises(ValueError):
+                        r.validate(doc)
+
     def test_verified_preview_must_reference_current_waiting_edition(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -543,6 +554,15 @@ class WorkListTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     r.validate(doc)
             doc["productionWork"][parent] = task
+            task.update(sceneCount=2, boardReview="pass", motion=dict(shots=3,briefs=2,references=1,prompts=0,clips=0))
+            r.validate(doc)
+            for field,bad in (("shots",4),("briefs",3),("references",True),("clips",-1),("prompts",4)):
+                original=task["motion"][field]
+                task["motion"][field]=bad
+                with self.assertRaises(ValueError):
+                    r.validate(doc)
+                task["motion"][field]=original
+            del task["motion"]
             task.update(sceneCount=8)
             r.validate(doc)
             for bad in (0, True, 5001, "8"):

@@ -44,6 +44,8 @@ enum VoiceReplacement {
 
 struct DeskReview: View {
   @ObservedObject var desk: ProductionDesk
+  @State private var previewConfirmation: String?
+  @StateObject private var boardOpening = EpisodeOpening()
   let item: DeskItem
   let connectionView: () -> AnyView
   private struct Playback: Identifiable {
@@ -368,6 +370,111 @@ struct DeskReview: View {
     handoff
   }
 
+  private func openBoard(_ cut: DeskItem) {
+    let dir = desk.root, library = dir.lastPathComponent, drive = desk.usesDrive
+    let active: @MainActor @Sendable () throws -> Void = { [weak desk, item] in
+      guard let desk, desk.doc?.id == library, desk.doc?.preview(for: item) == cut,
+            !desk.restricted(item, "audio") else { throw ReviewError("Sync to check the current storyboard.") }
+    }
+    boardOpening.start { report in
+      let file = cut.media[0].file
+      try await active()
+      if FileManager.default.fileExists(atPath: dir.appendingPathComponent(file).path) {
+        try DeskStore.copy(file, from: dir, to: dir)
+      } else if drive {
+        await report(.finding)
+        try await DriveLibrary.load(library).media(cut, root: dir, episode: EpisodeDownload(report: report, validate: active))
+      } else if let grant = ReviewLibraryFolder.saved(library) {
+        await report(.files)
+        let (folder, _) = try ReviewLibraryFolder.resolve(grant)
+        try VideoFolder.scoped(folder) {
+          let files = try ReviewLibraryFolder.children(folder)
+          let source = try ReviewLibraryFolder.child(file, in: files)
+          try DeskStore.copy(file, from: folder, to: dir, resolved: source)
+        }
+      } else {
+        throw ReviewError("Connect Google Drive or the review folder in My Reviews, then retry.")
+      }
+      try await active()
+    } ready: {
+      do {
+        try active()
+        guard desk.available(cut) else { throw ReviewError("Sync and try again.") }
+        desk.path.append(cut.id)
+      } catch { self.error = error.localizedDescription }
+    }
+  }
+
+  @ViewBuilder private func storyboard(_ cut: DeskItem) -> some View {
+    if desk.restricted(item, "audio") {
+      pairingHelp
+    } else if boardOpening.loading {
+      if boardOpening.total > 0 {
+        ProgressView(value: Double(boardOpening.received), total: Double(boardOpening.total))
+        Text("Downloading storyboard · \(100 * boardOpening.received / boardOpening.total)%").font(.caption)
+      } else {
+        ProgressView("Opening storyboard…")
+      }
+      Button("Cancel") { boardOpening.cancel() }
+    } else {
+      if boardOpening.problem != nil {
+        Text("Couldn’t open this storyboard. Check your review connection and retry.").font(.footnote)
+      }
+      Button(boardOpening.problem == nil ? "Open storyboard" : "Retry storyboard", systemImage: "play.fill") {
+        openBoard(cut)
+      }.buttonStyle(.borderedProminent)
+    }
+  }
+
+  @ViewBuilder private func workControls(_ work: ProductionWork) -> some View {
+    VStack(alignment: .leading, spacing: 7) {
+      Text(work.kind.title).font(.headline)
+      if work.state == .queued {
+        Text("Request accepted. The Mac is preparing the result.")
+      } else if work.state == .failed {
+        Text("Preparation stopped. Production must check the last attempt before retrying.")
+      } else if work.state == .claimed {
+        Text("A production operator has accepted this task.")
+      } else if work.state == .prepared {
+        Text("Preparation finished. Production must verify the result.")
+      } else if work.raised != nil {
+        Text("Escalated to the production lead. Awaiting acknowledgment.")
+      } else {
+        Text("Production queue · Awaiting an operator")
+      }
+      if let count = work.found { Text("Earlier recordings found for \(count) lines. Selection still required.") }
+      let due = Date(timeIntervalSince1970: Double(work.due))
+      Text("Follow-up due \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote)
+      if let key = work.key {
+        if let event = desk.workEvent(item, key: key) {
+          Text(desk.transferStatus(event)).font(.footnote)
+        } else if desk.mayDeliver(item) {
+          if work.kind == .preview && work.state == .open {
+            Button(work.button, systemImage: "lock") { previewConfirmation = key }
+              .buttonStyle(.bordered).disabled(desk.busy)
+              .confirmationDialog("Copy this storyboard and sound to the private review library?",
+                isPresented: Binding(get: { previewConfirmation != nil }, set: { if !$0 { previewConfirmation = nil } }),
+                presenting: previewConfirmation) { token in
+                  Button("Approve this copy") {
+                    do { try desk.requestWork(item, key: token) } catch { self.error = error.localizedDescription }
+                  }
+                  Button("Cancel", role: .cancel) {}
+                } message: { _ in
+                  Text("Everyone with access to this library can watch this revision. No public release or spending.")
+                }
+          } else {
+            Button(work.button, systemImage: "paperplane") {
+              do { try desk.requestWork(item, key: key) } catch { self.error = error.localizedDescription }
+            }.buttonStyle(.bordered).disabled(desk.busy)
+            Text("Private work only. No spending or approval.").font(.caption)
+          }
+        } else { pairingHelp }
+      }
+      Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
+      addProductionDetails
+    }
+  }
+
   @ViewBuilder private func pictureControls(_ job: PictureDispatch) -> some View {
     let event = desk.pictureEvent(item, key: job.key)
     Label(job.actionable && event != nil ? "Dispatch saved" : job.heading, systemImage: "film")
@@ -392,14 +499,22 @@ struct DeskReview: View {
         Text("Private preparation only. No paid animation, sharing or approval.").font(.footnote)
       }
     } else if job.state == .complete {
-      Text("Production has the timed storyboard and shot list. Animation and scene review are still due.")
+      if let cut = desk.doc?.preview(for: item) {
+        storyboard(cut)
+        Text("Check timing and sound. Animation is still due.").font(.footnote)
+      } else {
+        Text("Production needs to clear a private copy for this device.")
+      }
     } else {
       Text("The Mac accepted the job. Sync for the result.")
     }
-    Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
-      .disabled(desk.busy)
+    if let work = desk.doc?.productionWork?[item.id] {
+      workControls(work)
+    } else {
+      Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
+      addProductionDetails
+    }
     if let issue = desk.sendIssue ?? desk.indexIssue { Text(issue).font(.footnote).foregroundStyle(.orange) }
-    addProductionDetails
   }
 
   @ViewBuilder private var productionHelp: some View {
@@ -448,7 +563,9 @@ struct DeskReview: View {
   }
 
   @ViewBuilder private func productionDetails(_ step: DeskStep?) -> some View {
-    if productionPhase == .stale {
+    if desk.doc?.productionWork?[item.id] != nil {
+      DisclosureGroup("Production details") { productionTools(step) }
+    } else if productionPhase == .stale {
       Text("Sync to check whether work is still running.").font(.caption)
     } else if productionPhase == .running || productionPhase == .checking {
       Text("Sync for the result.").font(.caption)
@@ -523,7 +640,9 @@ struct DeskReview: View {
           nextStep(step)
           if step.ok == false && step.assignment == nil { checkControl(step) }
         }
-        if step?.assignment?.mobile != nil && step?.assignment?.mobile?.outcome == nil &&
+        if let work = desk.doc?.productionWork?[item.id] {
+          workControls(work)
+        } else if step?.assignment?.mobile != nil && step?.assignment?.mobile?.outcome == nil &&
           step?.assignment?.generation?.state != "held" && productionPhase != .access {
           DisclosureGroup("Need help?") { productionHelp }
         } else {
@@ -554,7 +673,7 @@ struct DeskReview: View {
             }
           }
           Color.clear.frame(height: 1).id("desk-top")
-          productionStatus
+          productionStatus.onDisappear { boardOpening.cancel() }
           if desk.decisionStatus(item) == nil, let mode = item.decisionMode {
             Text(item.isEvidence
               ? "Compare the claim with original sources. Choose Decide to record a finding or request evidence."

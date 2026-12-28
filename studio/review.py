@@ -421,6 +421,26 @@ def validate(doc):
              and isinstance(job["key"], str) and re.fullmatch("[0-9a-f]{64}", job["key"])
              and job["state"] in ("ready", "queued", "failed", "complete")
              and type(job["shots"]) is int and 1 <= job["shots"] <= 100000, "Invalid picture dispatch")
+    production = doc.get("productionWork", {})
+    need(isinstance(production, dict), "Invalid production queue")
+    for item, task in production.items():
+        need(item in waiting and items[item]["kind"] == "direction" and not items[item].get("decisionMode")
+             and isinstance(task, dict) and set(task) <= {"kind", "state", "key", "due", "found", "raised", "preview"}
+             and task.get("kind") in ("preview", "scenes", "mix", "archive", "casting", "verification", "changes", "conflict", "script", "inspect")
+             and task.get("state") in ("open", "queued", "prepared", "failed", "claimed", "overdue")
+             and type(task.get("due")) is int and 0 < task["due"] < 100000000000
+             and ("raised" not in task or type(task["raised"]) is int and 0 < task["raised"] < 100000000000)
+             and ("found" not in task or type(task["found"]) is int and 0 <= task["found"] <= 5000)
+             and ("key" not in task or isinstance(task["key"], str) and re.fullmatch("[a-f0-9]{64}", task["key"])),
+             "Invalid production work")
+        if "preview" in task:
+            cut = items.get(task["preview"], {})
+            need(task["kind"] == "scenes" and pictures.get(item, {}).get("state") == "complete"
+                 and cut.get("kind") == "cut" and cut["refs"] == [item]
+                 and all(cut[k] == items[item][k] for k in ("show", "season", "episode", "revision"))
+                 and any(w["item"] == cut["id"] and w["state"] == "library" for w in doc["work"])
+                 and len(cut["media"]) == 1 and cut["media"][0]["file"].endswith(".mp4"),
+                 "Invalid storyboard preview")
     for item, step in steps.items():
         need(
             item in activity and activity[item]["state"] == "stalled"

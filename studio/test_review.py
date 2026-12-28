@@ -497,6 +497,23 @@ class WorkListTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.validate(doc)
 
+    def test_work_is_bounded_and_preview_must_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            r.demo(root)
+            doc = r.load(root / "Exchange")
+            row = next(i for i in doc["items"] if i["id"] == "words-2")
+            row["kind"] = "direction"
+            doc["work"] = [dict(item=row["id"], state="waiting", label="Check")]
+            job = dict(kind="mix", state="open", due=5000, key="a"*64)
+            doc["productionWork"] = {row["id"]:job}
+            r.validate(doc)
+            for field, value in [("key","bad"), ("due",False), ("state","approved"),
+                                 ("path","local"), ("found",-1), ("preview",row["id"])]:
+                doc["productionWork"][row["id"]] = dict(job, **{field:value})
+                with self.assertRaises(ValueError):
+                    r.validate(doc)
+
     def test_activity_is_optional_and_waiting_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

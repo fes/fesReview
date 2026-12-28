@@ -449,14 +449,15 @@ struct DriveLibrary: Codable {
       try ReviewAudioFiles.load(offer, from: verified, root: root)
     }
   }
-  func media(_ item: DeskItem, root: URL) async throws {
+  func media(_ item: DeskItem, root: URL, episode: EpisodeDownload? = nil) async throws {
     let api = try await session()
     let listing = try await api.list(native: true)
     for blob in item.media {
       guard let remote = listing[blob.file], DeskStore.blob(blob.file) else {
         throw ReviewError("This item is missing from the connected Drive folder. Refresh the library.")
       }
-      try await api.fetch(remote, to: root, library: root.lastPathComponent)
+      try await episode?.validate()
+      try await api.fetch(remote, to: root, library: root.lastPathComponent, episode: episode)
     }
   }
 }

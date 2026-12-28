@@ -159,7 +159,7 @@ struct DeskActivity: Codable {
   let since, checked: Int
 
   var expires: Date? {
-    guard state != .stalled else { return nil }
+    if state == .stalled { return Date(timeIntervalSince1970: Double(since) + 3600) }
     return Date(timeIntervalSince1970: Double(checked) + (state == .running ? 300 : 600))
   }
 
@@ -882,7 +882,7 @@ struct PictureDispatch: Codable {
     case .ready: "Ready for dispatch"
     case .queued: "Dispatched to the Mac"
     case .failed: "Storyboard assembly failed"
-    case .complete: "Storyboard cut ready on Mac"
+    case .complete: "Storyboard cut ready"
     }
   }
 }
@@ -907,7 +907,53 @@ extension PictureDispatch {
   }
 }
 
+struct ProductionWork: Codable, Equatable {
+  enum Kind: String, Codable {
+    case preview, scenes, mix, archive, casting, verification, changes, conflict, script, inspect
+    var title: String {
+      switch self {
+      case .preview: "Private storyboard copy"
+      case .scenes: "Animation and scene checks"
+      case .mix: "The mix needs rebuilding"
+      case .archive: "Check earlier recordings"
+      case .casting: "Casting needed before recording"
+      case .verification: "Verify the returned decision"
+      case .changes: "Review the requested changes"
+      case .conflict: "Reconcile conflicting decisions"
+      case .script: "Prepare the revised script"
+      case .inspect: "Resolve the production hold"
+      }
+    }
+  }
+  enum State: String, Codable { case open, queued, prepared, failed, claimed, overdue }
+  let kind: Kind
+  let state: State
+  let due: Int
+  var key: String?
+  var preview: String?
+  var found: Int?
+  var raised: Int?
+  var button: String {
+    if state == .open {
+      if kind == .preview { return "Approve private storyboard" }
+      if kind == .mix { return "Rebuild and check mix" }
+      if kind == .archive || kind == .casting { return "Check recording archive" }
+      if kind == .scenes { return "Request scene preparation" }
+    }
+    return "Escalate to production"
+  }
+}
+
 struct DeskManifest: Codable {
+  var productionWork: [String: ProductionWork]? = nil
+  func preview(for row: DeskItem) -> DeskItem? {
+    guard let id = productionWork?[row.id]?.preview, pictureDispatch?[row.id]?.state == .complete,
+      let cut = items.first(where: { $0.id == id }), cut.kind == "cut", cut.refs == [row.id],
+      cut.revision == row.revision, cut.episode == row.episode, cut.season == row.season,
+      cut.show == row.show, cut.media.count == 1, cut.media[0].file.hasSuffix(".mp4"),
+      requests[id]?.state == .library else { return nil }
+    return cut
+  }
   var pictureDispatch: [String: PictureDispatch]? = nil
   var applications: [String: ApplicationResult]? = nil
   var administration: DeskAdministration? = nil
@@ -923,13 +969,14 @@ struct DeskManifest: Codable {
   var pairingResults: [String: String]? = nil
   var activityDeadlines: [Date] {
     let dates = (activity ?? [:]).compactMap { id, report -> Date? in
-      if let deadline = report.expires { return deadline }
+      if report.state != .stalled { return report.expires }
       guard let state = steps?[id]?.assignment?.generation?.state,
-        state == "running" || state == "queued" else { return nil }
+        state == "running" || state == "queued" else { return report.expires }
       return DeskActivity(state: state == "running" ? .running : .queued, since: report.since,
                           checked: report.checked).expires
     }
-    return Set(dates).sorted()
+    let due = (productionWork ?? [:]).values.map { Date(timeIntervalSince1970: Double($0.due)) }
+    return Set(dates + due).sorted()
   }
   var requests: [String: DeskRequest] {
     Dictionary(uniqueKeysWithValues: (work ?? []).map { ($0.item, $0) })
@@ -1096,6 +1143,15 @@ struct DeskStore {
               && ids.count <= lines.count && Set(ids).isSubset(of: lines)
           }) else { throw bad }
       }
+    }
+    for (item, work) in doc.productionWork ?? [:] {
+      guard requests[item]?.state == .waiting, let row = doc.items.first(where: { $0.id == item }),
+            row.kind == "direction", row.decisionMode == nil, (1..<100_000_000_000).contains(work.due),
+            work.key.map({ DeskStore.blob($0 + ".wav") }) ?? true,
+            work.found.map({ (0...5000).contains($0) }) ?? true,
+            work.raised.map({ (1..<100_000_000_000).contains($0) }) ?? true,
+            work.preview == nil || (work.kind == .scenes && doc.preview(for: row) != nil)
+      else { throw bad }
     }
     for (item, job) in doc.pictureDispatch ?? [:] {
       guard requests[item]?.state == .waiting,
@@ -2275,14 +2331,32 @@ extension ProductionDesk {
     return restricted(item, mode == .stage ? "research" : "creative")
   }
 
+  func refused(_ event: DeskEvent) -> Bool {
+    let state = confirmedResult(event, delivered: received(event))
+    return state == .rejected || state == .superseded
+  }
+  func expiredAdmin(_ token: String) -> Bool {
+    guard let event = notes.last(where: { $0.library == doc?.id && $0.author == Self.author &&
+      $0.anchor["adminV1"] == token }) else { return false }
+    return refused(event)
+  }
   func sentRecovery(_ item: DeskItem, _ token: String) -> Bool {
     notes.contains { $0.library == doc?.id && $0.item == item.id && $0.revision == item.revision &&
-      $0.action == "note" && $0.anchor["recoverV1"] == token }
+      $0.action == "note" && $0.anchor["recoverV1"] == token && !refused($0) }
   }
 
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
+    if let work = doc?.productionWork?[item.id] {
+      if work.state == .queued { return date.timeIntervalSince1970 >= Double(work.due) ? .stale : .queued }
+      if let key = work.key, workEvent(item, key: key) != nil, date.timeIntervalSince1970 < Double(work.due) { return .sent }
+      if work.state == .failed { return .stalled }
+      if work.state == .overdue || date.timeIntervalSince1970 >= Double(work.due) { return .stale }
+      if work.state == .claimed || work.state == .prepared { return .production }
+      if work.kind == .preview || work.kind == .scenes || work.kind == .mix { return mayDeliver(item) ? .review : .access }
+    }
     guard let activity = doc?.activity?[item.id] else { return .unknown }
-    let phase = activity.display(at: date)
+    let phase: DeskActivity.Display = activity.state == .stalled && doc?.steps?[item.id]?.assignment != nil
+      ? .stalled : activity.display(at: date)
     guard phase == .stalled, let step = doc?.steps?[item.id] else { return phase }
     let job = step.assignment
     var submitted = pendingAudio(item) != nil
@@ -2477,6 +2551,21 @@ extension ProductionDesk {
       return state != .rejected && state != .superseded
     }) else { throw ReviewError("This feedback is already saved.") }
     try add(row, action: "note", text: text, anchor: anchor, attachments: attachments)
+  }
+
+  func workEvent(_ row: DeskItem, key: String) -> DeskEvent? {
+    notes.first { $0.library == doc?.id && $0.item == row.id && $0.revision == row.revision &&
+      $0.author == Self.author && $0.action == "note" && $0.parent == nil && $0.attachments.isEmpty &&
+      $0.anchor == ["productionWorkV1": key] && !refused($0) }
+  }
+  func requestWork(_ row: DeskItem, key: String) throws {
+    guard mayDeliver(row), doc?.requests[row.id]?.state == .waiting,
+          let step = doc?.productionWork?[row.id], step.key == key,
+          !scriptHeld(row) || step.kind == .script, workEvent(row, key: key) == nil else {
+      throw ReviewError("Check the current task and your production access.")
+    }
+    try add(row, action: "note", text: step.button + " · " + step.kind.title,
+            anchor: ["productionWorkV1": key])
   }
 
   func pictureEvent(_ row: DeskItem, key: String) -> DeskEvent? {

@@ -1643,6 +1643,28 @@
               (try? dispatchPicture(reference, key: pictureKey)) == nil else { throw ReviewError("Stale dispatch retry.") }
             doc?.pictureDispatch = [reference.id: .init(key: priority, state: .complete, shots: 7)]
             guard (try? dispatchPicture(reference, key: priority)) == nil else { throw ReviewError("Repeated completed dispatch.") }
+            let board = DeskItem(id: "board", subject: "board", title: "Storyboard", kind: "cut",
+              show: reference.show, season: reference.season, episode: reference.episode, details: "",
+              revision: reference.revision, refs: [reference.id], blocks: [], questions: nil,
+              decisionMode: nil, media: [.init(file: check + ".mp4", label: "Review")], reviewAccess: nil)
+            let work = ProductionWork(kind: .scenes, state: .open, due: 2000, key: pictureKey, preview: board.id)
+            var withBoard = DeskManifest(productionWork: [reference.id:work],
+              pictureDispatch: doc?.pictureDispatch, administration: doc?.administration,
+              work: (picture.work ?? []) + [DeskRequest(item: board.id, label: "Watch", state: .library)],
+              acknowledgments: picture.acknowledgments, processingDevices: picture.processingDevices, version: d.version, id: d.id, title: d.title,
+              items: picture.items + [board])
+            doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
+            guard doc?.preview(for: reference) == board,
+                  productionPhase(reference, at: Date(timeIntervalSince1970: 2001)) == .stale,
+                  (try? requestWork(reference, key: priority)) == nil
+            else { throw ReviewError("Wrong storyboard, deadline or work request.") }
+            try requestWork(reference, key: pictureKey)
+            guard workEvent(reference, key: pictureKey) != nil,
+              (try? requestWork(reference, key: pictureKey)) == nil
+            else { throw ReviewError("Duplicate production task.") }
+            withBoard.productionWork?[reference.id]?.preview = sound.id
+            guard (try? DeskStore.manifest(JSONEncoder().encode(withBoard))) == nil
+            else { throw ReviewError("Accepted a different preview.") }
             doc = beforeDispatch
             let editToken = String(repeating: "e", count: 64)
             let editorOffer = AudioDeskOffer(token: editToken, sha256: listening.sha256, lines: [],

@@ -891,13 +891,15 @@ private struct PermissionSettings: View {
               Text(member.user + " · " + member.label + (me == member.id ? " · This device" : "")).tag(member.id)
             }
           }
-          if submitted == panel.token {
+          if desk.expiredAdmin(panel.token) {
+            Text("The change expired. Check the current permissions and send a fresh change.")
+          } else if submitted == panel.token {
             Text("Change queued. Sync and check the audit history for confirmation.")
           }
           Button("Sync now") { Task { await desk.sync() } }.disabled(desk.busy)
         }.onAppear { if device.isEmpty { device = me; scope = panel.scopes.first?.id ?? "" } }
         if let member = panel.members.first(where: { $0.id == device }), panel.scopes.contains(where: { $0.id == scope }) {
-          controls(panel, member).disabled(submitted == panel.token)
+          controls(panel, member).disabled(submitted == panel.token && !desk.expiredAdmin(panel.token))
         }
         Section("Recent changes") {
           ForEach(panel.history) { change in

@@ -140,7 +140,6 @@ struct DeskHome: View {
     let lookup = doc.requests
     let assigned = Set(due.map(\.id))
     let active = Set(pending.map(\.id))
-    let verified = Set(desk.notes.filter { $0.action == "verified" }.compactMap(\.parent))
     let last = UserDefaults.standard.string(forKey: "last." + doc.id).flatMap { doc.resumable($0) }
     let phasesByID = Dictionary(uniqueKeysWithValues: waiting.map { ($0.id,phase($0)) })
     let priority: [DeskActivity.Display] = [.review,.listener,.research,.stale,.stalled,.access,.sent,.running,.checking,.queued,.production,.unknown]
@@ -151,8 +150,10 @@ struct DeskHome: View {
       let applicable = rows.filter { active.contains($0.id) }
       let denied = rows.filter { assigned.contains($0.id) && !active.contains($0.id) }
       let waiting = rows.filter { phasesByID[$0.id] != nil }
-      let saved = rows.filter { lookup[$0.id]?.state == .action && !assigned.contains($0.id) }
-      let follow = episode.events.contains { $0.action == "ready" && !verified.contains($0.id) }
+      let saved = episode.contents(requests: lookup, assigned: assigned, author: ProductionDesk.author) {
+        desk.soundEvent($0) != nil
+      }.submissions
+      let follow = !episode.verifications.isEmpty
       let resume = rows.contains { $0.id == last?.id && ($0.decisionMode == nil || desk.decisionStatus($0) == nil) }
       let board = waiting.compactMap { desk.storyboardReview($0)?.title }.first
       var lane: DeskActivity.Display = .unknown
@@ -731,23 +732,16 @@ struct DeskHome: View {
       let focus = group.selectedNote(route)
       let selected = tab == 1 ? overviews(doc, workOnly: false, filtered: true).first { $0.id == group.id }?.matches ?? [] : Set<String>()
       let promoted = group.promoted(selected)
-      let remaining = group.current.filter { !promoted.contains($0.id) }
       let history = group.history.filter { !promoted.contains($0.id) }
-      let notes = group.events.filter { $0.id != focus?.id }
-      let lookup = doc.requests
-      let assigned = Set(due.map(\.id))
-      let decisions = Set(group.events.filter { $0.action == "decision" && $0.author == ProductionDesk.author }.map(\.item))
-      let work = remaining.filter {
-        if doc.work == nil { return assigned.contains($0.id) || decisions.contains($0.id) || $0.soundNotes }
-        return lookup[$0.id]?.state == .action || lookup[$0.id]?.state == .waiting
+      let verify = group.verifications.filter { $0.id != focus?.id }
+      let outstanding = Set(verify.map(\.id))
+      let notes = group.events.filter { $0.id != focus?.id && !outstanding.contains($0.id) }
+      let sections = group.contents(requests: doc.requests, assigned: Set(due.map(\.id)),
+                                    author: ProductionDesk.author, excluding: promoted) {
+        desk.soundEvent($0) != nil
       }
-      let actions = work.filter { assigned.contains($0.id) }
-      let next = work.filter { lookup[$0.id]?.state == .waiting }
-      let saved = work.filter { !assigned.contains($0.id) && lookup[$0.id]?.state != .waiting }
-      let inWork = Set(work.map(\.id))
-      let assets = remaining.filter { !inWork.contains($0.id) }
       let related = episodes.filter { other in
-        !group.scope.episode.isEmpty && other.scope.episode.isEmpty &&
+        !group.scope.episode.isEmpty && other.scope.episode.isEmpty && !other.all.isEmpty &&
           (other.scope.show.isEmpty || other.scope.show == group.scope.show) &&
           (other.scope.season.isEmpty || other.scope.season == group.scope.season)
       }
@@ -766,17 +760,22 @@ struct DeskHome: View {
             ForEach(group.all.filter { selected.contains($0.id) }) { row($0) }
           }
         }
-        episodeItems("Reviews", actions, group)
-        episodeItems("Production", next, group)
-        episodeItems("Submissions", saved, group)
-        if desk.indexOnly && desk.autoLink == nil && desk.pending > 0 && !group.events.isEmpty {
+        if !verify.isEmpty {
+          Section("Ready to verify") {
+            ForEach(verify) { entry($0, fromInbox: false) }
+          }
+        }
+        episodeItems("Reviews", sections.reviews, group)
+        episodeItems("Production", sections.production, group)
+        episodeItems("Submissions", sections.submissions, group)
+        if desk.indexOnly && desk.autoLink == nil && desk.hasPending(group.events) {
           Section("Pending feedback") {
             Text("Sync checks for updates. Export pending feedback or set up Auto-Send to return it.")
             Button("Export pending feedback") { exporting = true }
             NavigationLink("Set up Auto-Send") { connectionSettings }
           }
         }
-        episodeItems("Assets", assets, group)
+        episodeItems("Assets", sections.assets, group)
         if !notes.isEmpty {
           DeskSection(libraryID, "episode.notes." + group.scope.token, "Notes · \(notes.count)") {
             ForEach(notes) { entry($0, fromInbox: false) }

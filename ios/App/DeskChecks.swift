@@ -817,6 +817,12 @@
             grouped[0].history.isEmpty, grouped[0].route().hasPrefix("episode:"),
             !DeskStore.valid(grouped[0].route()), grouped[0].events.count == notes.filter({ $0.library == d.id }).count
           else { throw ReviewError("Episode grouping lost work, assets or notes.") }
+          let split = grouped[0].contents(requests: d.requests, assigned: [row.id], author: Self.author) { _ in false }
+          let noMatch = grouped[0].contents(requests: d.requests, assigned: [row.id], author: Self.author,
+                                            excluding: [row.id]) { _ in false }
+          guard split.reviews == [row], split.assets == [reference], split.submissions.isEmpty,
+                split.production.isEmpty, noMatch.reviews.isEmpty, noMatch.assets == [reference],
+                !hasPending([]) else { throw ReviewError("Episode sections duplicated or hid current work.") }
           // The two steps run in separate launches. Counts, titles and filters are not identities.
           let saved = DeskSection(d.id, "work.saved", "Saved decisions · \(notes.count)") { EmptyView() }
           let group = DeskSection(d.id, "browse.path." + row.path, row.path) { EmptyView() }

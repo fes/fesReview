@@ -1736,6 +1736,10 @@ final class ProductionDesk: ObservableObject {
   @Published var status = "On this device"
   @Published var path = [String]()
   var root: URL { DeskStore.base.appendingPathComponent(doc?.id ?? "none", isDirectory: true) }
+  func hasPending(_ events: [DeskEvent]) -> Bool {
+    events.contains { $0.library == doc?.id && $0.author == Self.author && !received($0) }
+  }
+
   var pending: Int {
     notes.filter {
       $0.author == Self.author

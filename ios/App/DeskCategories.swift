@@ -29,6 +29,37 @@ struct DeskEpisode: Identifiable {
   }
   func route(note: String = "") -> String { "episode:" + scope.token + ":" + note }
 
+  var verifications: [DeskEvent] {
+    let verified = Set(events.filter { $0.action == "verified" }.compactMap(\.parent))
+    return events.filter { $0.action == "ready" && !verified.contains($0.id) }
+  }
+
+  struct Contents {
+    var reviews = [DeskItem]()
+    var production = [DeskItem]()
+    var submissions = [DeskItem]()
+    var assets = [DeskItem]()
+  }
+
+  func contents(requests: [String: DeskRequest], assigned: Set<String>, author: String,
+                excluding: Set<String> = [], submittedSound: (DeskItem) -> Bool) -> Contents {
+    var result = Contents()
+    let decisions = Set(events.filter { $0.action == "decision" && $0.author == author }.map(\.item))
+    for item in current where !excluding.contains(item.id) {
+      if requests[item.id]?.state == .waiting {
+        result.production.append(item)
+      } else if assigned.contains(item.id) {
+        result.reviews.append(item)
+      } else if requests[item.id]?.state != .library &&
+                  (decisions.contains(item.id) || (item.soundNotes && submittedSound(item))) {
+        result.submissions.append(item)
+      } else {
+        result.assets.append(item)
+      }
+    }
+    return result
+  }
+
   func selectedNote(_ route: String) -> DeskEvent? {
     events.first { self.route(note: $0.id) == route }
   }

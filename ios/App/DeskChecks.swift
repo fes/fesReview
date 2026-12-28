@@ -1727,6 +1727,17 @@
               work: [.init(item: producer.id, label: "Review", state: .action)], acknowledgments: nil,
               processingDevices: [link.identifier], version: d.version, id: d.id, title: d.title, items: [producer])
             let previousDoc = doc
+            let recoveryKey = String(repeating: "b", count: 64)
+            assigned.productionRecovery = DeskRecovery(token: recoveryKey, state: .ready, checked: 0, shows: 0, failed: 0)
+            doc = try DeskStore.manifest(JSONEncoder().encode(assigned))
+            doc?.processingDevices = []
+            guard !canRecoverProduction, (try? requestRecovery(recoveryKey)) == nil else { throw ReviewError("Recovery without pairing scope.") }
+            doc = assigned
+            guard canRecoverProduction, (try? requestRecovery("stale")) == nil else { throw ReviewError("Stale recovery.") }
+            try requestRecovery(recoveryKey)
+            guard recoveryPending(recoveryKey), (try? requestRecovery(recoveryKey)) == nil else { throw ReviewError("Repeated recovery.") }
+            assigned.productionRecovery = nil
+            doc = previousDoc
             assigned.administration = DeskAdministration(token: check, admins: [link.identifier],
               scopes: [.init(id:"series", title: producer.show)],
               members: [.init(id: link.identifier, user: "Tester", label: "Device", enabled: true,

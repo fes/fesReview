@@ -1070,6 +1070,18 @@ struct ProductionWork: Codable, Equatable {
   }
 }
 
+struct DeskRecovery: Codable {
+  enum State: String, Codable { case ready, checked, attention, interrupted, expired }
+  let token: String
+  let state: State
+  let checked, shows, failed: Int
+  var valid: Bool {
+    DeskStore.blob(token + ".wav") && (0...10000).contains(shows) && (0...shows).contains(failed) &&
+      (0...253402300799).contains(checked) && (state == .ready ? checked == 0 : checked > 0) &&
+      (state == .attention ? failed > 0 : failed == 0) && (state != .checked || shows > 0)
+  }
+}
+
 struct DeskManifest: Codable {
   var productionWork: [String: ProductionWork]? = nil
   func preview(for row: DeskItem) -> DeskItem? {
@@ -1083,6 +1095,7 @@ struct DeskManifest: Codable {
   var pictureDispatch: [String: PictureDispatch]? = nil
   var applications: [String: ApplicationResult]? = nil
   var administration: DeskAdministration? = nil
+  var productionRecovery: DeskRecovery? = nil
   // The receiver assigns production decisions to exact paired devices. Other stages keep their own roles.
   var producerStages: [String: [String]]? = nil
   let work: [DeskRequest]?
@@ -1190,7 +1203,7 @@ struct DeskStore {
   static func manifest(_ data: Data) throws -> DeskManifest {
     let doc = try JSONDecoder().decode(DeskManifest.self, from: data)
     let bad = ReviewError("Invalid production index. Check revision IDs, media and dependencies.")
-    guard doc.version == 1, valid(doc.id), !doc.title.isEmpty else { throw bad }
+    guard doc.version == 1, valid(doc.id), !doc.title.isEmpty, doc.productionRecovery?.valid != false else { throw bad }
     let actionable = Set((doc.work ?? []).filter { $0.state == .action }.map(\.item))
     for (id, devices) in doc.producerStages ?? [:] {
       guard let row = doc.items.first(where: { $0.id == id }), row.decisionMode == .stage,
@@ -2851,6 +2864,25 @@ extension ProductionDesk {
       default: return true
       }
     }
+  }
+
+  var canRecoverProduction: Bool {
+    guard paired, let me = autoLink?.identifier, let doc, !doc.items.isEmpty,
+      doc.processingDevices?.contains(me) == true, let panel = doc.administration,
+      panel.admins.contains(me), panel.members.contains(where: { $0.id == me && $0.owner && $0.enabled })
+    else { return false }
+    return doc.productionRecovery?.valid == true
+  }
+
+  func recoveryPending(_ token: String) -> Bool {
+    notes.contains { $0.library == doc?.id && $0.action == "note" && $0.anchor == ["deskRecoveryV1": token] }
+  }
+
+  func requestRecovery(_ token: String) throws {
+    guard canRecoverProduction, doc?.productionRecovery?.token == token, !recoveryPending(token),
+      let row = doc?.items.first else { throw ReviewError("Sync to check owner access and the last request.") }
+    try add(row, action: "note", text: "Check production and retry local status once",
+            anchor: ["deskRecoveryV1": token])
   }
 
   func requestRemoteReview(_ row: DeskItem, token: String) throws {

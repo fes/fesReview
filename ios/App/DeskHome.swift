@@ -54,6 +54,7 @@ struct DeskHome: View {
   @State private var choosingRoot = false
   @State private var connection = false
   @State private var pairingCode = ""
+  @State private var recoveryError: String?
   @State private var showPairingID = false
   @State private var confirmation: String?
   @State private var confirmingLibrary = ""
@@ -574,6 +575,37 @@ struct DeskHome: View {
   private var pairingWarning: String {
     "Stopping future sends cannot recall a pairing request already uploaded. It can still grant access for up to ten minutes after confirmation. Check the other device or contact the operator."
   }
+  private func recoverySection(_ info: DeskRecovery) -> some View {
+    let pending = desk.recoveryPending(info.token)
+    return Section {
+      if info.state != .ready {
+        Text("Last attempt · \(Date(timeIntervalSince1970: Double(info.checked)).formatted())")
+          .font(.footnote)
+        switch info.state {
+        case .checked: Text("Status checked for \(info.shows) productions. See My Work for outstanding decisions.")
+        case .attention: Text("\(info.failed) of \(info.shows) production checks failed. Ask the operator to inspect the service report.")
+        case .interrupted: Text("The check was interrupted. A new request is available.")
+        case .expired: Text("The request expired before it ran. You can try again.")
+        case .ready: EmptyView()
+        }
+      }
+      if pending {
+        Text("Request saved. Sync for the result. If it stays pending, ask the operator to check the receiver and return channel.")
+        Button("Sync for result") { Task { await desk.sync() } }
+      } else {
+        Button("Check and recover production", systemImage: "stethoscope") {
+          do { try desk.requestRecovery(info.token); recoveryError = nil }
+          catch { recoveryError = error.localizedDescription }
+        }
+      }
+      if let recoveryError { Text(recoveryError).foregroundStyle(.orange) }
+    } header: {
+      Text("Production recovery")
+    } footer: {
+      Text("Checks the receiver and refreshes local production status once. Preserves decisions and holds. No new orders, AI calls or approvals.")
+    }
+  }
+
   private var connectionSettings: some View {
     Form {
       if let doc = desk.doc {
@@ -583,6 +615,9 @@ struct DeskHome: View {
               PermissionSettings(desk: desk, me: me)
             }
           }
+        }
+        if desk.canRecoverProduction, let info = doc.productionRecovery {
+          recoverySection(info)
         }
         Section(doc.title) {
           Text(desk.sendIssue ?? desk.indexIssue ?? desk.status)

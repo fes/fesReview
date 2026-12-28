@@ -384,6 +384,16 @@ def validate(doc):
     activity = doc.get("activity", {})
     waiting = {w["item"] for w in doc.get("work", []) if w["state"] == "waiting"}
     assigned = {w["item"] for w in doc.get("work", []) if w["state"] == "action"}
+    if "productionRecovery" in doc:
+        check = doc["productionRecovery"]
+        need(isinstance(check, dict) and set(check) == {"token", "state", "checked", "shows", "failed"}
+             and isinstance(check["token"], str) and re.fullmatch("[a-f0-9]{64}", check["token"])
+             and check["state"] in ("ready", "checked", "attention", "interrupted", "expired")
+             and all(type(check[k]) is int for k in ("checked", "shows", "failed"))
+             and 0 <= check["failed"] <= check["shows"] <= 10000 and 0 <= check["checked"] <= 253402300799
+             and (check["checked"] == 0) == (check["state"] == "ready")
+             and (check["failed"] > 0) == (check["state"] == "attention")
+             and (check["state"] != "checked" or check["shows"] > 0), "Invalid production recovery report")
     stages = doc.get("producerStages", {})
     need(isinstance(stages, dict), "Invalid producer assignments")
     if stages:

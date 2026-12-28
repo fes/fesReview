@@ -489,7 +489,7 @@ struct DeskReview: View {
       } else if work.state == .prepared {
         Text("Preparation finished. Production must verify the result.")
       } else {
-        Text(work.reviewerAction ? "You can start this step here." : "Waiting for a production operator to accept this task.")
+        if !work.reviewerAction { Text("Waiting for a production operator to accept this task.") }
       }
       if let opened = work.openedAt {
         DisclosureGroup("Production history") {
@@ -672,7 +672,12 @@ struct DeskReview: View {
     if let first = checks.first {
       VStack(alignment: .leading, spacing: 10) {
         Text(checks.count == 1 ? "One check needs your decision" : "\(checks.count) checks need your decision").font(.headline)
-        Text("Open each check, compare the cited evidence with the originals and submit your decision. If you can’t verify it, choose hold or request changes.")
+        if let result = desk.storyboardReview(item), let cut = desk.doc?.preview(for: item) {
+          reviewResult(result)
+          storyboard(cut)
+        }
+        Text(first.title).font(.subheadline.bold())
+        Text("Review the scope and evidence before deciding. If you can’t verify a check, choose hold or request changes.")
         Button("Open next check") { Task { await desk.open(first) } }.buttonStyle(.borderedProminent)
         DisclosureGroup("All outstanding checks") {
           ForEach(checks) { row in

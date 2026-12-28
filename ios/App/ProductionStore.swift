@@ -2572,7 +2572,9 @@ extension ProductionDesk {
       if work.state == .queued { return date.timeIntervalSince1970 >= Double(work.due) ? .stale : .queued }
       if let key = work.key, workEvent(item, key: key) != nil { return .sent }
       if work.reviewerAction { return mayDeliver(item) ? .review : .access }
-      if work.kind == .scenes && storyboardReview(item) == nil && doc?.preview(for: item) != nil {
+      if work.kind == .scenes, work.state == .prepared || work.state == .overdue,
+         work.raised == nil, work.acceptedAt == nil, work.overrunCue == nil,
+         storyboardReview(item) == nil, doc?.preview(for: item) != nil {
         return mayDeliver(item) ? .review : .access
       }
       if date.timeIntervalSince1970 >= Double(work.due) { return .stale }

@@ -443,7 +443,7 @@ struct DeskReview: View {
       }
       if let count = work.found { Text("Earlier recordings found for \(count) lines. Selection still required.") }
       let due = Date(timeIntervalSince1970: Double(work.due))
-      if productionPhase == .stale {
+      if due <= Date() {
         Text("Overdue since \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.orange)
       } else {
         Text("Follow-up due \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote)

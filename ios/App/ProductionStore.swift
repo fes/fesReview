@@ -1232,12 +1232,19 @@ struct DeskStore {
     guard blob(file), file.hasSuffix(".mp4") else { throw ReviewError("Invalid storyboard.") }
     let cached = dir.appendingPathComponent(file)
     guard fm.fileExists(atPath: cached.path) else { return false }
+    let original = try fm.attributesOfItem(atPath: cached.path)
     let actual = try Source.identify(Review.regularFile(cached), name: file)
     if actual.sha256 == String(file.prefix(64)) { return true }
     // Preserve one damaged cache entry per movie. Never touch the original in the library.
     try Task.checkCancellation()
     try await validate()
     try Task.checkCancellation()
+    let current = try fm.attributesOfItem(atPath: Review.regularFile(cached).path)
+    guard let inode = original[.systemFileNumber] as? NSNumber,
+          current[.systemFileNumber] as? NSNumber == inode,
+          current[.modificationDate] as? Date == original[.modificationDate] as? Date,
+          current[.size] as? NSNumber == original[.size] as? NSNumber
+    else { throw ReviewError("Storyboard changed. Try opening it again.") }
     let backup = dir.appendingPathComponent(".damaged-" + file)
     if fm.fileExists(atPath: backup.path) { try fm.removeItem(at: Review.regularFile(backup)) }
     try fm.moveItem(at: cached, to: backup)

@@ -1697,6 +1697,10 @@
                     validate: { throw ReviewError("Task changed.") })) == nil,
                   try Data(contentsOf: movie) == Data("replaced".utf8)
             else { throw ReviewError("Changed another task’s cache.") }
+            guard (try? await DeskStore.cachedBoard(movie.lastPathComponent, in: cache,
+                    validate: { try Data("new file".utf8).write(to: movie, options: .atomic) })) == nil,
+                  try Data(contentsOf: movie) == Data("new file".utf8)
+            else { throw ReviewError("Moved a concurrent replacement.") }
             doc = beforeDispatch
             let editToken = String(repeating: "e", count: 64)
             let editorOffer = AudioDeskOffer(token: editToken, sha256: listening.sha256, lines: [],

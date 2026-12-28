@@ -441,18 +441,21 @@ struct DeskReview: View {
 
   @ViewBuilder private func workControls(_ work: ProductionWork) -> some View {
     VStack(alignment: .leading, spacing: 7) {
-      if let id = work.shotCard, let card = desk.doc?.items.first(where: { $0.id == id }) {
-        Text("Shot instructions ready").font(.headline)
+      if let id = work.reviewCard, let card = desk.doc?.items.first(where: { $0.id == id }) {
+        Text(work.dispatchStage == .references ? "Shot instructions passed · Reference plan ready" :
+             work.dispatchStage == .editorial ? "Script checks need an edit" : "Shot instructions ready").font(.headline)
         if let status = desk.decisionStatus(card) {
           Text(status)
+        } else if desk.decisionRestricted(card) {
+          Text("An authorized producer on a paired device needs to review this plan.")
         } else {
-          Button("Review shot instructions") { Task { await desk.open(card) } }.buttonStyle(.borderedProminent)
+          Button(work.productionTask) { Task { await desk.open(card) } }.buttonStyle(.borderedProminent)
         }
       } else if work.isArchive {
         Text(work.archiveDetail)
       } else {
-        Text(work.kind == .inspect ? "Next for production" : work.productionTask).font(.headline)
-        if work.kind == .inspect, let reason = desk.doc?.requests[item.id]?.label {
+        Text(work.kind == .inspect && work.dispatchStage == nil ? "Next for production" : work.productionTask).font(.headline)
+        if work.kind == .inspect, work.dispatchStage == nil, let reason = desk.doc?.requests[item.id]?.label {
           Text(reason)
         }
       }
@@ -477,7 +480,11 @@ struct DeskReview: View {
         case .inspect, nil: Text("Production needs to check the recording and timing before rebuilding.")
         }
       }
-      if work.shotStage == .review {
+      if work.dispatchCard != nil {
+        Text("This decision covers private planning only. No production edits, artwork approval or spending.").font(.footnote)
+      } else if work.dispatchStage != nil {
+        Text("Production will check the result. No repeat submission is needed.").font(.footnote)
+      } else if work.shotStage == .review {
         Text("Reference preparation follows a confirmed pass.").font(.footnote)
       } else if work.raised != nil {
         Text("Request received. No operator has accepted it yet.")
@@ -507,7 +514,7 @@ struct DeskReview: View {
       } else {
         if !work.reviewerAction { Text("Waiting for a production operator to accept this task.") }
       }
-      if let opened = work.openedAt, work.shotStage != .review {
+      if let opened = work.openedAt, work.reviewCard == nil {
         DisclosureGroup("Production history") {
           Text("Task opened · " + Date(timeIntervalSince1970: Double(opened)).formatted(date: .abbreviated, time: .shortened))
           if let raised = work.requestedAt ?? work.raised {
@@ -522,7 +529,7 @@ struct DeskReview: View {
         }.font(.subheadline)
       }
       let due = Date(timeIntervalSince1970: Double(work.due))
-      if work.shotStage != .review {
+      if work.reviewCard == nil {
         if due <= Date() {
           Text("Production follow-up overdue since \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.orange)
         } else {

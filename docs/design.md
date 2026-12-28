@@ -182,3 +182,9 @@ Notes stays a cross-production inbox. Its links carry the episode and selected e
 A shot review is a separate decision. The receiver can link the current assignment through shotCard while shotStage is review. Show its local save and receipt while awaiting the result. Omit the earlier production deadline and repeat preparation control. The references, changes and verify stages belong to production. They identify the next task explicitly, independent of animation prompt counts. A follow-up is a message to the production queue. It grants no generation or spending authority.
 
 A private listening request can require a second, owner-only decision. A valid deliveryKey places that approval in My Work for the eligible owner. A matching local approval displays as sent while the receiver checks it. A missing key, transfer or repair state cannot authorize delivery.
+
+### Production plans
+
+The studio can link a waiting episode to one current stage decision through dispatchCard. Its dispatchStage identifies the question as references or editorial. The manifest checks the episode, revision, permission list, role of the form and uniqueness of the link. The library, episode and detail views use the same decision. A saved response takes precedence over a cached form. Only the studio can publish the outcome. Briefs, revision work, returned feedback, verification and missing access are separate production states.
+
+The studio publishes the effective follow-up deadline as due. Ignore that compatibility date while a decision belongs to the reviewer. A planning pass permits private preparation only. Keep source files, AI review records, authority checks and editing on the production host.

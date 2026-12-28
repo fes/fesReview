@@ -971,6 +971,31 @@ struct ProductionWork: Codable, Equatable {
   enum ShotStage: String, Codable { case review, references, changes, verify }
   var shotStage: ShotStage?
   var shotCard: String?
+  enum DispatchStage: String, Codable {
+    case references, editorial, briefs, revision, feedback, verify, access
+    var title: String {
+      switch self {
+      case .references: "Review reference plan"
+      case .editorial: "Review script repair plan"
+      case .briefs: "Reference briefs ready · Art director to select artwork"
+      case .revision: "Repair draft ready · Editor to revise the script"
+      case .feedback: "Plan changes requested · Editor to review feedback"
+      case .verify: "Production lead to verify the work plan"
+      case .access: "Owner to check producer permissions"
+      }
+    }
+  }
+  var dispatchStage: DispatchStage?
+  var dispatchCard: String?
+  var reviewCard: String? { dispatchCard ?? shotCard }
+  var validDispatch: Bool {
+    guard let stage = dispatchStage else { return dispatchCard == nil }
+    guard shotCard == nil, (kind == .inspect || shotStage == .references),
+          (stage == .references || stage == .editorial) == (dispatchCard != nil) else { return false }
+    if stage == .references || stage == .briefs { guard shotStage == .references else { return false } }
+    if stage == .editorial || stage == .revision { guard kind == .inspect else { return false } }
+    return dispatchCard == nil || (state == .prepared && key == nil && raised == nil && acceptedAt == nil)
+  }
   var validShotStage: Bool {
     guard let shotStage else { return shotCard == nil }
     guard kind == .scenes, boardReview == .pass, let motion, motion.briefs == sceneCount,
@@ -1014,13 +1039,14 @@ struct ProductionWork: Codable, Equatable {
   }
   // A production deadline is independent of a reviewer's available decision.
   var reviewerAction: Bool {
-    guard shotStage == nil, key != nil, acceptedAt == nil, raised == nil, state != .claimed, state != .failed, state != .queued,
+    guard dispatchStage == nil, shotStage == nil, key != nil, acceptedAt == nil, raised == nil, state != .claimed, state != .failed, state != .queued,
           overrunCue == nil else { return false }
     if isArchive { return state == .open || found != nil }
     if kind == .scenes { return state != .open && boardReview != nil }
     return (kind == .preview || kind == .mix) && state == .open
   }
   var productionTask: String {
+    if let dispatchStage { return dispatchStage.title }
     switch shotStage {
     case .review: return "Review shot instructions"
     case .references: return "Shot instructions passed · Prepare references"
@@ -1136,7 +1162,7 @@ struct DeskManifest: Codable {
       return DeskActivity(state: state == "running" ? .running : .queued, since: report.since,
                           checked: report.checked).expires
     }
-    let due = (productionWork ?? [:]).values.map { Date(timeIntervalSince1970: Double($0.due)) }
+    let due = (productionWork ?? [:]).values.filter { $0.reviewCard == nil }.map { Date(timeIntervalSince1970: Double($0.due)) }
     return Set(dates + due).sorted()
   }
   var requests: [String: DeskRequest] {
@@ -1319,7 +1345,7 @@ struct DeskStore {
             row.kind == "direction", row.decisionMode == nil, (1..<100_000_000_000).contains(work.due),
             work.key.map({ DeskStore.blob($0 + ".wav") }) ?? true,
             work.validInventory,
-            work.validHistory, work.validShotStage,
+            work.validHistory, work.validShotStage, work.validDispatch,
             work.motion.map({ work.boardReview == .pass && $0.valid(work.sceneCount, doc.pictureDispatch?[item]?.shots) }) ?? true,
             work.sceneCount.map({ work.preview != nil && (1...5000).contains($0) }) ?? true,
             work.timingCheck == nil || work.overrunCue != nil,
@@ -1329,11 +1355,14 @@ struct DeskStore {
             work.preview == nil || (work.kind == .scenes && doc.preview(for: row) != nil)
       else { throw bad }
     }
+    var linkedReviews = Set<String>()
     for (parent, work) in doc.productionWork ?? [:] {
-      guard let id = work.shotCard else { continue }
+      guard let id = work.reviewCard else { continue }
+      guard linkedReviews.insert(id).inserted else { throw bad }
+      let question = work.dispatchStage?.rawValue ?? "shots"
       guard let row = doc.items.first(where: { $0.id == parent }),
             let card = doc.items.first(where: { $0.id == id }), card.decisionMode == .stage,
-            card.kind == "direction", card.questions?.map(\.id) == ["shots"], card.show == row.show, card.season == row.season,
+            card.kind == "direction", card.questions?.map(\.id) == [question], card.show == row.show, card.season == row.season,
             card.episode == row.episode, card.revision == row.revision,
             requests[id]?.state == .action, doc.producerStages?[id]?.isEmpty == false else { throw bad }
     }
@@ -2614,7 +2643,7 @@ extension ProductionDesk {
 
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
     if let work = currentWork(item) {
-      if let id = work.shotCard, let card = doc?.items.first(where: { $0.id == id }) {
+      if let id = work.reviewCard, let card = doc?.items.first(where: { $0.id == id }) {
         if notes.contains(where: { $0.library == doc?.id && $0.item == id && $0.revision == card.revision &&
           $0.author == Self.author && $0.action == "decision" }) { return .sent }
         return decisionRestricted(card) ? .access : .review

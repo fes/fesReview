@@ -829,6 +829,36 @@
       }
       notes.append(event(item,"decision",["decision":"pass","reviewed":"stage-v1"]))
       guard phase() == .sent else { throw ReviewError("Repeated saved review.") }
+      for stage in ["editorial","references"] {
+        var packet = try JSONSerialization.jsonObject(with: JSONEncoder().encode(linked)) as! [String:Any]
+        var rows = packet["items"] as! [[String:Any]]
+        rows[rows.count-1]["questions"] = [["id":stage,"text":"Plan only"]]
+        packet["items"] = rows
+        var task = (packet["productionWork"] as! [String:[String:Any]])[parent.id]!
+        task["shotCard"] = nil
+        if stage == "editorial" {
+          task = ["kind":"inspect","due":1,"state":"prepared"]
+          packet["pictureDispatch"] = nil
+        } else { task["shotStage"] = "references" }
+        task["dispatchStage"] = stage
+        task["dispatchCard"] = item.id
+        packet["productionWork"] = [parent.id:task]
+        let wire = try JSONSerialization.data(withJSONObject: packet)
+        notes = events
+        doc = try DeskStore.manifest(wire)
+        guard phase() == .review else { throw ReviewError("Production plan is unreachable.") }
+        notes.append(event(item,"decision",["decision":"pass","reviewed":"stage-v1"]))
+        doc = try DeskStore.manifest(wire)
+        guard phase() == .sent else { throw ReviewError("Plan repeated after sync.") }
+        doc?.processingDevices = []
+        notes = events
+        guard phase() == .access else { throw ReviewError("Plan offered without permission.") }
+        task["key"] = key
+        packet["productionWork"] = [parent.id:task]
+        guard (try? DeskStore.manifest(JSONSerialization.data(withJSONObject: packet))) == nil
+        else { throw ReviewError("Plan also allowed an escalation.") }
+      }
+      doc = linked
       doc?.productionWork = nil
       doc?.pictureDispatch = nil
       doc?.activity = [parent.id:DeskActivity(state:.stalled, since:900, checked:1000)]

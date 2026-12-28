@@ -377,3 +377,9 @@ After a storyboard pass, open **Shot readiness** for scene briefs, approved refe
 Open My Work and select the episode. Choose **Review shot instructions** once. Sync to see the confirmed result. A pass moves the work to reference preparation. Feedback returns the instructions to production for changes. Animation prompts and selected clips are separate measures. A deadline on the new task belongs to production.
 
 After requesting a private listen, sync again. If **Approve private copy** appears, an eligible owner can confirm this specific mix for everyone with access to the private library. This is a separate decision from requesting a copy. Once sent, sync for the offer. If access is missing, ask the owner to check the episode permissions.
+
+### Review a production plan
+
+Sync and open the episode from My Work. Open **Review reference plan** to check the coverage of proposed storyboard sources, or **Review script repair plan** to see what the editor needs to revisit. Pass to request the described private planning work or send a concern. Neither choice approves artwork, a script, a recording order or spending. After saving, sync for the verified result. A saved response and a production result are separate. A role restriction needs an authorized producer on a paired device.
+
+The studio accepts only a single linked producer form for the same episode and revision. Keep the prior snapshot on a partial refresh. Reopening a plan after saving must show the pending return. A changed plan requires its own decision.

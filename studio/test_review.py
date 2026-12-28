@@ -618,6 +618,17 @@ class WorkListTests(unittest.TestCase):
             stage["questions"][0]["id"]="timing"
             with self.assertRaises(ValueError):
                 r.validate(preview)
+            for plan in ("references", "editorial"):
+                stage["questions"][0]["id"] = plan
+                job = dict(task,shotStage="references") if plan == "references" else dict(kind="inspect",state="prepared",due=1)
+                job.pop("key",None)
+                job.update(dispatchStage=plan,dispatchCard="shots")
+                preview["productionWork"][parent]=job
+                r.validate(preview)
+                for bad in (dict(dispatchCard="missing"),dict(key="a"*64),dict(dispatchStage="feedback")):
+                    preview["productionWork"][parent]=dict(job,**bad)
+                    with self.assertRaises(ValueError):
+                        r.validate(preview)
             del task["shotStage"]
             del task["motion"]
             task.update(sceneCount=8)

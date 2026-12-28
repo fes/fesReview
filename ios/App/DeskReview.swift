@@ -79,7 +79,7 @@ struct DeskReview: View {
     }
     return switch choice {
     case "pass": item.decisionMode?.approval ?? "Pass"
-    case "notes": "Approve with notes"
+    case "notes": item.decisionMode == .stage ? "Add notes and hold" : "Approve with notes"
     case "check": "Check in draft"
     case "rework": "Request changes"
     default: "Hold for review"
@@ -1221,7 +1221,7 @@ struct DeskReview: View {
     }
   }
   func start(_ kind: String = "note", _ initial: String = "", _ reply: String? = nil) {
-    if item.isEvidence && kind == "decision" { block = "" }
+    if item.decisionMode == .stage && kind == "decision" { block = "" }
     prepare(kind, initial, reply)
     compose = true
   }
@@ -1330,11 +1330,14 @@ struct DeskReview: View {
         {
           Text("Proposed AI review · " + level.label + ". Enter your reason below.")
         }
-        if scoped && item.isEvidence {
+        if scoped && item.decisionMode == .stage {
           if decision != "pass" {
             Section("What should production check?") {
               TextField(notePrompt, text: $comment, axis: .vertical).lineLimit(3...12)
+              Text("Type or dictate a note. Send recordings separately with Annotate.").font(.footnote)
             }
+          } else if !item.isEvidence {
+            Text("Approval covers the whole stage. To hold for feedback, choose Add notes and hold.")
           }
         } else {
           Section(scoped ? "Notes" : (action == "decision" ? decision.capitalized : action.capitalized)) {

@@ -172,6 +172,31 @@ class ReviewTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.validate(dict(doc, applications={"evt": dict(result, **bad)}))
 
+    def test_producer_stage_requires_current_form_and_active_owner(self):
+        spec = self.folder / "example.json"
+        raw = r.read(spec)
+        raw["items"].append(dict(id="stage", title="Timing", kind="direction",
+             questions=[dict(id="point", text="Reviewed?")], blocks=[dict(id="line", text="Timing")],
+             decisionMode="stage-v1"))
+        spec.write_bytes(r.encode(raw))
+        doc = r.publish(self.root, spec)
+        doc.update(work=[dict(item="stage", state="action", label="Review")],
+                   administration=dict(admins=["device"], members=[dict(id="device", enabled=True, owner=True)]),
+                   producerStages={"stage":["device"]})
+        r.validate(doc)
+        for devices in (["other"], ["device","device"], "device"):
+            with self.assertRaises(ValueError):
+                r.validate(dict(doc, producerStages={"stage":devices}))
+        for field, value in (("enabled",False), ("owner",False)):
+            member = doc["administration"]["members"][0]
+            member[field] = value
+            with self.assertRaises(ValueError):
+                r.validate(doc)
+            member[field] = True
+        doc["items"][-1]["blocks"][0]["id"] = "claim"
+        with self.assertRaises(ValueError):
+            r.validate(doc)
+
     def test_scoped_decisions_and_legacy_forms(self):
         spec = self.folder / "example.json"
         raw = r.read(spec)

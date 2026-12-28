@@ -1719,6 +1719,25 @@
             doc?.administration = DeskAdministration(token: check, admins: [link.identifier], scopes: [],
               members: [.init(id: link.identifier, user: "Tester", label: "Device", enabled: true,
                               owner: true, rules: [:], research: [])], limits: [:], history: [])
+            let producer = DeskItem(id: "technical", subject: "technical", title: "Review timing", kind: "direction",
+              show: reference.show, season: reference.season, episode: reference.episode, details: "", revision: reference.revision,
+              refs: [], blocks: [.init(id: "line", text: "Check timing")], questions: [.init(id: "check", text: "Reviewed?")],
+              decisionMode: .stage, media: [], reviewAccess: nil)
+            var assigned = DeskManifest(administration: doc?.administration, producerStages: [producer.id: [link.identifier]],
+              work: [.init(item: producer.id, label: "Review", state: .action)], acknowledgments: nil,
+              version: d.version, id: d.id, title: d.title, items: [producer])
+            let previousDoc = doc
+            doc = try DeskStore.manifest(JSONEncoder().encode(assigned))
+            let clean = try DeskItem.DecisionMode.stage.submission("pass", reviewed: true, comment: "",
+              anchor: ["block":"line", "quote":"Check timing"])
+            guard decisionStatus(producer) == nil, clean.anchor == ["reviewed":"stage-v1", "decision":"pass"],
+              (try? add(producer, action: "decision", text: clean.text, anchor: clean.anchor, attachments: [check + ".m4a"])) == nil
+            else { throw ReviewError("The assigned producer must be able to decide without research access.") }
+            doc?.producerStages = [producer.id: []]
+            guard decisionRestricted(producer) else { throw ReviewError("Unassigned producer could decide.") }
+            assigned.producerStages = [producer.id: ["unknown"]]
+            guard (try? DeskStore.manifest(JSONEncoder().encode(assigned))) == nil else { throw ReviewError("Unknown producer.") }
+            doc = previousDoc
             guard (try? dispatchPicture(reference, key: priority)) == nil else { throw ReviewError("Stale dispatch.") }
             try dispatchPicture(reference, key: pictureKey)
             guard pictureEvent(reference, key: pictureKey)?.anchor == ["pictureDispatchV1":pictureKey],

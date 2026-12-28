@@ -91,7 +91,8 @@ extension DeskItem.DecisionMode {
     guard let result = choice(requested, reviewed: reviewed, note: note) else {
       throw ReviewError("Confirm your review and complete the required note.")
     }
-    var fields = anchor
+    // An incidental reading position cannot qualify a whole-stage approval.
+    var fields = self == .stage && result == "pass" ? Self.removingPassage(anchor) : anchor
     fields["decision"] = result
     fields["reviewed"] = rawValue
     fields["note"] = note.isEmpty ? nil : note
@@ -1042,6 +1043,8 @@ struct DeskManifest: Codable {
   var pictureDispatch: [String: PictureDispatch]? = nil
   var applications: [String: ApplicationResult]? = nil
   var administration: DeskAdministration? = nil
+  // The receiver assigns production decisions to exact paired devices. Other stages keep their own roles.
+  var producerStages: [String: [String]]? = nil
   let work: [DeskRequest]?
   let acknowledgments: [String: String]?
   var processingDevices: [String]? = nil
@@ -1148,6 +1151,14 @@ struct DeskStore {
     let doc = try JSONDecoder().decode(DeskManifest.self, from: data)
     let bad = ReviewError("Invalid production index. Check revision IDs, media and dependencies.")
     guard doc.version == 1, valid(doc.id), !doc.title.isEmpty else { throw bad }
+    for (id, devices) in doc.producerStages ?? [:] {
+      guard let row = doc.items.first(where: { $0.id == id }), row.decisionMode == .stage,
+        row.kind == "direction", !row.isEvidence, doc.requests[id]?.state == .action,
+        Set(devices).count == devices.count, devices.allSatisfy({ device in
+          doc.administration?.admins.contains(device) == true &&
+            doc.administration?.members.contains { $0.id == device && $0.enabled && $0.owner } == true
+        }) else { throw bad }
+    }
     for (id, result) in doc.applications ?? [:] {
       guard valid(id), result.sha256.count == 64, result.sha256.allSatisfy({ $0.isHexDigit }),
             doc.acknowledgments?[id] == result.sha256 else { throw bad }
@@ -2103,6 +2114,10 @@ final class ProductionDesk: ObservableObject {
     if action == "decision", let reason = decisionStatus(row) {
       throw ReviewError(reason)
     }
+    if action == "decision", row.decisionMode == .stage,
+      parent != nil || !attachments.isEmpty || (anchor["decision"] == "pass" && Set(anchor.keys) != ["reviewed", "decision"]) {
+      throw ReviewError("Send annotations separately. A stage approval covers the whole assignment.")
+    }
     let e = DeskEvent(
       version: 1, library: doc.id, id: UUID().uuidString, author: Self.author, item: row.id,
       action: action, text: text,
@@ -2482,6 +2497,10 @@ extension ProductionDesk {
   }
   func decisionRestricted(_ item: DeskItem) -> Bool {
     guard let mode = item.decisionMode else { return false }
+    if mode == .stage, !item.isEvidence, let devices = doc?.producerStages?[item.id] {
+      guard let id = autoLink?.identifier, devices.contains(id) else { return true }
+      return !mayDeliver(item)
+    }
     return restricted(item, mode == .stage ? "research" : "creative")
   }
 

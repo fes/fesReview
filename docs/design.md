@@ -156,3 +156,9 @@ A visible poll with scheduled refresh off follows the foreground scene lifetime.
 A current mobile assignment or script hold supersedes an archive ticket. Render one handoff in the episode and use the same result on Home. The optional unmatched count complements found on completed archive and casting checks. Older results without totals stay readable. Use explicit zero as an empty search. Distinguish a missing voice, partial inventory and full candidate set. Keep the signed productionWorkV1 follow-up separate from generationV1 cost approval.
 
 For a passed storyboard the optional motion counts belong to its exact preview and verified shot count. Show only aggregate readiness. The operator keeps the detailed scene breakdown. A completed scene plan still needs an actionable next step. A new ticket key invalidates obsolete commands when prerequisites change.
+
+### Producer decisions
+
+An optional producerStages map on the private index assigns an active stage ID to opaque device IDs. These assignments require pairing, enabled owner membership and producer and audio access. They apply only to the exact direction card. Evidence checks retain the research role. The receiver authenticates each return independently and checks current authority before applying an edit. Existing clients without this routing support may show Access needed.
+
+A whole-stage pass sends only the confirmed mode, pass and standard text. Reading position is incidental. Stage feedback needs a written or dictated explanation and holds the check. Attach voice or passage annotations separately. An upload receipt confirms transport only.

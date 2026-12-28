@@ -384,6 +384,18 @@ def validate(doc):
     activity = doc.get("activity", {})
     waiting = {w["item"] for w in doc.get("work", []) if w["state"] == "waiting"}
     assigned = {w["item"] for w in doc.get("work", []) if w["state"] == "action"}
+    stages = doc.get("producerStages", {})
+    need(isinstance(stages, dict), "Invalid producer assignments")
+    if stages:
+        panel = doc.get("administration", {})
+        active_owners = {m["id"] for m in panel.get("members", [])
+                         if m["enabled"] is True and m["owner"] is True and m["id"] in panel.get("admins", [])}
+        for item, devices in stages.items():
+            row = next((i for i in doc["items"] if i["id"] == item), None)
+            need(item in assigned and row and row["kind"] == "direction"
+                 and row.get("decisionMode") == "stage-v1" and row["blocks"][0]["id"] != "claim"
+                 and isinstance(devices, list) and all(code(d) and d in active_owners for d in devices)
+                 and len(set(devices)) == len(devices), "Check producer stage and assigned devices")
     parents = set()
     for row in doc["items"]:
         if (row["id"] in assigned and row["kind"] == "audio" and row["blocks"]

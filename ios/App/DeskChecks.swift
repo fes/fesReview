@@ -1850,6 +1850,7 @@
                   productionPhase(reference, at: Date(timeIntervalSince1970: 1999)) == .review,
                   productionPhase(reference, at: Date(timeIntervalSince1970: 2001)) == .review,
                   currentWork(reference)?.productionTask == "Check references and prepare shot instructions",
+                  !ProductionWork(kind: .inspect, state: .claimed, due: 2000, raised: 100).validHistory,
                   !ProductionWork(kind: .inspect, state: .open, due: 2000, key: pictureKey).reviewerAction,
                   ProductionWork(kind: .inspect, state: .claimed, due: 2000, openedAt: 35, acceptedAt: 36, requestedAt: 35).validHistory,
                   !ProductionWork(kind: .inspect, state: .claimed, due: 2000, openedAt: 35, acceptedAt: 36, requestedAt: 37).validHistory,

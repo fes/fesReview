@@ -978,6 +978,7 @@ struct ProductionWork: Codable, Equatable {
   var acceptedAt: Int?
   var requestedAt: Int?
   var validHistory: Bool {
+    if state == .claimed && raised != nil { return false }
     guard [openedAt, requestedAt, acceptedAt, raised].compactMap({ $0 }).allSatisfy({ (1..<100_000_000_000).contains($0) }) else { return false }
     if let requestedAt {
       guard let openedAt, requestedAt >= openedAt,

@@ -749,7 +749,7 @@ struct DeskHome: View {
               let date = Date(timeIntervalSince1970: Double(activity.since))
               let step = desk.doc?.steps?[item.id]
               let work = desk.currentWork(item)
-              let task = work?.reviewerAction == true ? work?.button : work?.productionTask ?? step?.heading
+              let task = state == .review && work?.reviewerAction == true ? work?.button : work?.productionTask ?? step?.heading
               let title = desk.pendingAudio(item) != nil ? "Submission saved" : prepared ? "Ready to submit" : task ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
               let isListen = state == .listener && step?.assignment?.mobile != nil
               let heading = state == .access ? "Access needed" : state == .sent ? "Saved · Sync for status" : title

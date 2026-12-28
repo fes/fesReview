@@ -538,7 +538,7 @@ class WorkListTests(unittest.TestCase):
             for state in ("claimed", "overdue"):
                 doc["productionWork"][row["id"]] = dict(job, state=state, openedAt=10, requestedAt=11, acceptedAt=12)
                 r.validate(doc)
-            for fields in [dict(openedAt=10,requestedAt=12,acceptedAt=11,state="claimed"),dict(openedAt=True),dict(acceptedAt=11),dict(openedAt=11,raised=10),
+            for fields in [dict(raised=10,state="claimed"),dict(openedAt=10,requestedAt=12,acceptedAt=11,state="claimed"),dict(openedAt=True),dict(acceptedAt=11),dict(openedAt=11,raised=10),
                            dict(openedAt=10,acceptedAt=11),dict(openedAt=10,acceptedAt=9,state="claimed"),
                            dict(openedAt=10,acceptedAt=11,raised=12,state="overdue")]:
                 doc["productionWork"][row["id"]] = dict(job, **fields)

@@ -445,6 +445,7 @@ def validate(doc):
              and task.get("kind") in ("preview", "scenes", "mix", "archive", "casting", "verification", "changes", "conflict", "script", "inspect")
              and task.get("state") in ("open", "queued", "prepared", "failed", "claimed", "overdue")
              and type(task.get("due")) is int and 0 < task["due"] < 100000000000
+             and not (task["state"] == "claimed" and "raised" in task)
              and ("raised" not in task or type(task["raised"]) is int and 0 < task["raised"] < 100000000000)
              and ("found" not in task or type(task["found"]) is int and 0 <= task["found"] <= 5000)
              and ("key" not in task or isinstance(task["key"], str) and re.fullmatch("[a-f0-9]{64}", task["key"])),

@@ -80,7 +80,7 @@ extension ProductionDesk {
     guard let id = doc?.id, !enable || connected else { return }
     UserDefaults.standard.set(enable, forKey: DeskRefresh.key(id))
     refreshIssue = nil
-    if !enable { DriveTransfers.shared.cancel(library: id, keepEpisodes: true) }
+    if !enable { DriveTransfers.shared.cancel(library: id, scheduledOnly: true) }
     DeskRefresh.schedule(self)
   }
 
@@ -88,7 +88,7 @@ extension ProductionDesk {
     guard backgroundEnabled, !busy, !deviceDisabled, !Task.isCancelled,
       let id = doc?.id, id == UserDefaults.standard.string(forKey: "desk.library")
     else { return false }
-    await sync(quiet: true)
+    await DriveTransfers.$scheduled.withValue(true) { await sync(quiet: true) }
     return !Task.isCancelled && doc?.id == id && backgroundEnabled &&
       indexIssue == nil && sendIssue == nil && status != "Offline · retry sync"
   }

@@ -106,6 +106,22 @@ A scene transition checkpoints listener progress without pausing audio. The draf
 For a web port, test the Media Session API and browser background restrictions on each device. Keep listening progress separate from signed decisions. Never infer playback completion from elapsed wall time, a hidden tab or a lock event. Preserve generic metadata, interruption behavior and protected draft storage.
 
 
+### Background transfers and recovery
+
+All Drive file traffic goes through DriveTransfers and one persistent background URLSession. This includes discovery, paginated listings, version checks, first connection, the index, review files, attachments, receipts, signed returns and legacy exchange uploads. Only OAuth uses the ephemeral client. Credential exchange gets finite execution time and never stages a refresh token in an upload file. User interaction for sign-in and file selection requires the foreground.
+
+| Operation | On interruption or relaunch |
+|---|---|
+| Lookup or version check | Reissue a fresh lookup. Never use an orphaned metadata response to authorize a write. |
+| Download | Reattach to an outstanding task or recover a quarantined copy. Explicit requests use a marker bound to the task number and a key derived from library, URL and checksum. Check the latest listing, byte count and digest again before installing. |
+| Signed return | Download and verify the current packet, merge authorized feedback, recheck device and version, then upload from a file with If-Match. Preserve the outbox until the corresponding receipts arrive. |
+| Legacy return | Create a resumable session from file-backed metadata, validate the session endpoint and upload each immutable attachment before its event. Relist before retry. Compare digests and reject collisions. |
+| Local package or provider | Keep the app eligible for finite background execution during preparation, import, copy and verification. Files and share extensions control their own lifecycle. Retry from the working review after a provider interruption. |
+
+An explicit transfer can run when periodic refresh is disabled. The scheduling flag follows the task through asynchronous calls. Disabling scheduled work cancels those tasks without dropping requested files. Stop Auto-Send invalidates the current send and cancels upload tasks. Disconnect cancels both directions and clears matching staging files. If iOS expires a refresh, outstanding background tasks may finish. Independently of transport success, only receiver evidence confirms receipt. Force quitting can stop transfers until the next launch.
+
+For a web client, keep checksums, conditional writes, authorization, outbox and receipt reconciliation independent of the browser’s background capabilities. Persist pending operations and support explicit resume after the tab closes.
+
 ### Episode downloads and background refresh
 
 A connected library with no saved preference starts with Background Sync enabled. Read an existing value before applying the default, including false. The selected library, device state and connection still gate periodic refresh. Existing manual and signed return channels keep their separate authorization. iOS determines periodic scheduling.

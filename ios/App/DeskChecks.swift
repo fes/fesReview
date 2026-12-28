@@ -10,6 +10,8 @@
     private var files: [String: Data] = [:]
     private var conflict = false
     private(set) var updates = 0
+    private(set) var creations = 0
+    private var creating: String?
     func set(_ values: [String: Data], conflict: Bool = false) {
       files = values
       self.conflict = conflict
@@ -49,7 +51,7 @@
     }
     func download(for request: URLRequest) async throws -> (URL, URLResponse) {
       let url = request.url!
-      guard let match = files.first(where: { DeskStore.hash(Data($0.key.utf8)) == url.lastPathComponent })
+      guard let match = files.first(where: { ($0.key == "phone-feedback.json" ? "slot" : DeskStore.hash(Data($0.key.utf8))) == url.lastPathComponent })
         else { throw ReviewError("Missing synthetic media.") }
       let output = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       try match.value.write(to: output)
@@ -57,6 +59,22 @@
     }
     func upload(for request: URLRequest, from: Data) async throws -> (Data, URLResponse) {
       let url = request.url!
+      if url.path == "/upload/drive/v3/files" {
+        if request.httpMethod == "POST" {
+          let header = try JSONSerialization.jsonObject(with: from) as? [String:Any]
+          guard header?["parents"] as? [String] == ["selected"], let name = header?["name"] as? String
+          else { throw ReviewError("Wrong legacy upload metadata.") }
+          creating = name
+          let location = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fixture"
+          return (Data(),HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Location":location])!)
+        }
+        guard request.httpMethod == "PUT", let name = creating, DriveTransfers.resumable(url)
+        else { throw ReviewError("No upload session.") }
+        creating = nil
+        creations += 1
+        files[name] = from
+        return (try JSONSerialization.data(withJSONObject: ["name":name,"id":"new","sha256Checksum":DeskStore.hash(from)]),reply(url))
+      }
       guard url.path == "/upload/drive/v2/files/slot", request.httpMethod == "PUT",
         request.value(forHTTPHeaderField: "If-Match") == "exact" else { throw ReviewError("Unbound Drive write.") }
       if conflict { return (Data(), reply(url, 412)) }
@@ -70,6 +88,64 @@
   }
 
   extension ProductionDesk {
+    private func checkTransferScope(_ library: String, binding: DriveLibrary, bytes: Data) async throws {
+      let transport = DriveTransfers.shared
+      let network = DeskDrive.network
+      let api = try await binding.session()
+      let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try LocalReviews.ensureDirectory(folder)
+      defer { try? FileManager.default.removeItem(at: folder) }
+      let name = "production.json"
+      let checksum = DeskStore.hash(bytes)
+      let file = DeskDrive.File(name: name, id: "index", sha256Checksum: checksum, size: String(bytes.count))
+      let url = URL(string: DeskDrive.api + "/index?alt=media&supportsAllDrives=true")!
+      let key = transport.downloadKey(url, library: library, checksum: checksum) + ".manual"
+      let marker = URL.cachesDirectory.appendingPathComponent("DriveTransfers").appendingPathComponent(key + ".request")
+      let orphan = folder.appendingPathComponent("orphan")
+      try bytes.write(to: orphan)
+      try Data("75".utf8).write(to: marker)
+      transport.cancel(library: library, scheduledOnly: true)
+      guard !DeskRefresh.enabled(library), (try? transport.quarantine(orphan,key:key,taskID:74)) == nil,
+        FileManager.default.fileExists(atPath: marker.path) else { throw ReviewError("Lost manual transfer.") }
+      try transport.quarantine(orphan,key:key,taskID:75)
+      // Only the matching explicit request can adopt the completed index.
+      try await DriveTransfers.$scheduled.withValue(true) {
+        guard (try? await api.fetch(file, to: folder, library: library)) == nil else {
+          throw ReviewError("Opted-out scheduled download ran.")
+        }
+      }
+      try await api.fetch(file, to: folder, library: library)
+      guard try Data(contentsOf: folder.appendingPathComponent(name)) == bytes else {
+        throw ReviewError("Manual index failed to recover.")
+      }
+      for raw in ["https://oauth2.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fixture",
+                  DriveTransfers.createEndpoint, DriveTransfers.createEndpoint + "&upload_id=a&upload_id=b"] {
+        guard !DriveTransfers.resumable(URL(string:raw)!) else { throw ReviewError("Unbound upload URL.") }
+      }
+      let event = folder.appendingPathComponent("event-background.json")
+      try bytes.write(to: event)
+      try await api.send(event, known: [:], library: library)
+      let listing = try await api.list(library: library)
+      try await api.send(event, known: listing, library: library)
+      guard await network.creations == 1 else { throw ReviewError("Duplicate legacy upload.") }
+      let endpoint = URL(string: "https://www.googleapis.com/upload/drive/v2/files/slot?uploadType=media&supportsAllDrives=true&fields=id,title,sha256Checksum,parents(id),etag")!
+      var put = try api.request(endpoint)
+      put.httpMethod = "PUT"
+      guard (try? await transport.upload(put,file:event,library:library)) == nil
+      else { throw ReviewError("Unconditional write accepted.") }
+      put.setValue("exact", forHTTPHeaderField: "If-Match")
+      let before = await network.updates
+      guard (try? await transport.upload(put,file:event,library:library,authorize:{ throw CancellationError() })) == nil,
+        await network.updates == before else { throw ReviewError("Cancelled upload sent.") }
+      let conditional = put
+      try await DriveTransfers.$scheduled.withValue(true) {
+        guard (try? await transport.upload(conditional,file:event,library:library)) == nil
+        else { throw ReviewError("Scheduled upload ignored opt-out.") }
+      }
+      _ = try await transport.upload(put,file:event,library:library)
+      guard await network.updates == before + 1 else { throw ReviewError("Manual return lost.") }
+    }
+
     private func checkOpeningRecovery() async throws {
       let attempt = EpisodeOpening()
       var successes = 0
@@ -1594,6 +1670,7 @@
               try Data(contentsOf: clip) == audioFixture else {
               throw ReviewError("Requested episode depended on periodic refresh or lost progress.")
             }
+            try await checkTransferScope(d.id, binding: binding, bytes: second)
             let blob = DeskStore.hash(second) + ".wav"
             let sound = DeskItem(id: "sound", subject: "sound", title: "Sample", kind: "audio",
               show: "", season: "", episode: "", details: "", revision: 1, refs: [], blocks: [],

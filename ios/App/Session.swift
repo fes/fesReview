@@ -513,6 +513,8 @@ final class Session: NSObject, ObservableObject, AVAudioRecorderDelegate {
         if let link = cut.zipLink {
             busy = "Finding linked review…"
             Task {
+                let transfer = BackgroundTransfer.hold("Resolve review files")
+                defer { transfer.finish() }
                 do {
                     let file = try await Task.detached { try link.resolve() }.value
                     busy = nil
@@ -528,6 +530,8 @@ final class Session: NSObject, ObservableObject, AVAudioRecorderDelegate {
         let movie = movieName
         busy = "Checking video folder…"
         Task {
+            let transfer = BackgroundTransfer.hold("Resolve video folder")
+            defer { transfer.finish() }
             let resolved = await Task.detached { () -> VideoFolder? in
                 let saved = try? cut.folderLink?.resolve()
                 guard !copiedMovie, let imported else { return saved }

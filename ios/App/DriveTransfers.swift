@@ -1,10 +1,21 @@
 import Foundation
 
-// Only fixed Drive media endpoints go to the system transfer service. Sign-in,
-// token refresh, discovery and setup still use the ephemeral foreground client.
+// Use the system service for Drive reads and file-backed writes. OAuth stays
+// ephemeral. Scheduled refresh is a separate permission from completing a tap.
 @MainActor
 final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate, @preconcurrency URLSessionDataDelegate {
   static let shared = DriveTransfers()
+  @TaskLocal static var scheduled = false
+
+  private func permitted(_ library: String) throws {
+    try Task.checkCancellation()
+    if Self.scheduled && !DeskRefresh.enabled(library) { throw CancellationError() }
+  }
+
+  // Never serialize a Drive URL, account, bearer token or upload session in a task name.
+  private func transferKey(_ library: String, _ identity: String) -> String {
+    prefix(library) + DeskStore.hash(Data(identity.utf8)) + (Self.scheduled ? "" : ".manual")
+  }
   static let identifier = (Bundle.main.bundleIdentifier ?? "fesReview") + ".drive"
   var finishEvents: (() -> Void)?
 
@@ -42,19 +53,24 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
     }
   }
 
-  func cancel(library: String, uploadsOnly: Bool = false, keepEpisodes: Bool = false) {
+  func cancel(library: String, uploadsOnly: Bool = false, scheduledOnly: Bool = false) {
     let scope = prefix(library)
     #if !REVIEW_SMOKE
     session.getAllTasks { tasks in
       for task in tasks where task.taskDescription?.hasPrefix(scope) == true
-        && (!keepEpisodes || task.taskDescription?.hasSuffix(".episode") != true)
+        && (!scheduledOnly || !Self.explicit(task.taskDescription ?? ""))
         && (!uploadsOnly || task is URLSessionUploadTask) { task.cancel() }
     }
     #endif
     if !uploadsOnly {
       for url in (try? FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)) ?? []
-        where url.lastPathComponent.hasPrefix(scope) && (!keepEpisodes || !url.lastPathComponent.contains(".episode")) { try? FileManager.default.removeItem(at: url) }
+        where url.lastPathComponent.hasPrefix(scope) && (!scheduledOnly || !Self.explicit(url.lastPathComponent)) { try? FileManager.default.removeItem(at: url) }
     }
+  }
+
+  nonisolated static func explicit(_ key: String) -> Bool {
+    let name = key.hasSuffix(".request") ? String(key.dropLast(8)) : key
+    return name.hasSuffix(".episode") || name.hasSuffix(".manual")
   }
 
   func downloadKey(_ url: URL, library: String, checksum: String) -> String {
@@ -64,12 +80,13 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
   // A request marker is scoped to one library, Drive file ID and digest.
   // It never authorizes scheduling a refresh or sending a feedback packet.
   func quarantine(_ location: URL, key: String, taskID: Int? = nil) throws {
-    let episode = key.hasSuffix(".episode")
-    let base = episode ? String(key.dropLast(".episode".count)) : key
+    let requested = Self.explicit(key)
+    let base = requested ? String(key.prefix(129)) : key
+    guard !requested || key == base + ".episode" || key == base + ".manual" else { throw CancellationError() }
     guard base.range(of: #"^[a-f0-9]{64}\.[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
-      episode || UserDefaults.standard.bool(forKey: "desk.background." + key.prefix(64))
+      requested || UserDefaults.standard.bool(forKey: "desk.background." + key.prefix(64))
     else { throw CancellationError() }
-    if episode {
+    if requested {
       let marker = cache.appendingPathComponent(key + ".request")
       guard let taskID, (try? Data(contentsOf: marker)) == Data(String(taskID).utf8)
       else { throw CancellationError() }
@@ -84,13 +101,12 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
       DriveLibrary.validID(url.lastPathComponent), request.httpMethod == "GET"
     else { throw ReviewError("Unexpected Drive download.") }
     let base = downloadKey(url, library: library, checksum: checksum)
-    let key = base + (episode == nil ? "" : ".episode")
+    let key = base + (episode != nil ? ".episode" : Self.scheduled ? "" : ".manual")
     let cached = cache.appendingPathComponent(key)
     #if !REVIEW_SMOKE || !targetEnvironment(simulator)
     let tasks = await session.allTasks
     #endif
-    try Task.checkCancellation()
-    guard episode != nil || DeskRefresh.enabled(library) else { throw CancellationError() }
+    try permitted(library)
     #if !REVIEW_SMOKE || !targetEnvironment(simulator)
     let existing = tasks.first { $0.taskDescription == key && $0.state == .running }
     if let existing, pending[existing.taskIdentifier] != nil {
@@ -106,7 +122,7 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
     }
     defer { if episode != nil { activeEpisodes.remove(key) } }
     let prior = cache.appendingPathComponent(base)
-    let use = episode != nil && !FileManager.default.fileExists(atPath: cached.path) ? prior : cached
+    let use = Self.explicit(key) && !FileManager.default.fileExists(atPath: cached.path) ? prior : cached
     if FileManager.default.fileExists(atPath: use.path) {
       let temp = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       try FileManager.default.moveItem(at: use, to: temp)
@@ -118,18 +134,20 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
     return result
     #else
     let marker = cache.appendingPathComponent(key + ".request")
-    if episode != nil { try LocalReviews.ensureDirectory(cache) }
+    if Self.explicit(key) { try LocalReviews.ensureDirectory(cache) }
     let task = existing ?? session.downloadTask(with: request)
-    if let episode {
+    if Self.explicit(key) {
       do { try Data(String(task.taskIdentifier).utf8).write(to: marker, options: .atomic) }
       catch { task.cancel(); throw error }
       task.priority = URLSessionTask.highPriority
+    }
+    if let episode {
       episodes[task.taskIdentifier] = episode.report
       episode.report(.bytes(task.countOfBytesReceived))
     }
     defer {
       episodes.removeValue(forKey: task.taskIdentifier)
-      if episode != nil { try? FileManager.default.removeItem(at: marker) }
+      if Self.explicit(key) { try? FileManager.default.removeItem(at: marker) }
     }
     let (file, _, response) = try await run(task, key: key)
     guard let file else { throw ReviewError("Drive download interrupted. Retry Sync.") }
@@ -137,23 +155,75 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
     #endif
   }
 
-  func upload(_ request: URLRequest, file: URL, library: String) async throws -> (Data, URLResponse) {
-    guard let url = request.url, DriveLibrary.validID(url.lastPathComponent),
-      url.absoluteString.hasPrefix("https://www.googleapis.com/upload/drive/v2/files/" + url.lastPathComponent + "?uploadType=media&"),
-      request.httpMethod == "PUT", let tag = request.value(forHTTPHeaderField: "If-Match"), !tag.isEmpty, tag != "*"
-    else { throw ReviewError("Unexpected Drive upload.") }
-    try Task.checkCancellation()
-    guard DeskRefresh.enabled(library) else { throw CancellationError() }
+  // Listings and version checks must be fresh. Never adopt an orphaned
+  // metadata response as authority to send feedback or select a folder.
+  func metadata(_ request: URLRequest, library: String) async throws -> (Data, URLResponse) {
+    guard let url = request.url, request.httpMethod == "GET", url.scheme == "https",
+      url.host == "www.googleapis.com", url.user == nil, url.password == nil, url.port == nil,
+      url.fragment == nil, url.path.range(of: #"^/drive/v[23]/files(/[A-Za-z0-9_-]{1,256})?\z"#,
+                                          options: .regularExpression) != nil,
+      URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "alt" }) != true
+    else { throw ReviewError("Unexpected Drive lookup.") }
+    try permitted(library)
     #if REVIEW_SMOKE && targetEnvironment(simulator)
+    return try await DeskDrive.network.data(for: request)
+    #else
+    let key = transferKey(library, UUID().uuidString + url.absoluteString)
+    let (file, _, response) = try await run(session.downloadTask(with: request), key: key)
+    guard let file else { return (Data(), response) }
+    defer { try? FileManager.default.removeItem(at: file) }
+    guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 16_000_000
+    else { throw ReviewError("Drive metadata is too large.") }
+    return (try Data(contentsOf: file), response)
+    #endif
+  }
+
+  // The old exchange creates immutable attachments and events. The newer
+  // per-device exchange may only replace an existing file with its exact ETag.
+  nonisolated static let createEndpoint =
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,sha256Checksum"
+
+  nonisolated static func resumable(_ url: URL) -> Bool {
+    guard url.absoluteString.hasPrefix("https://www.googleapis.com/upload/drive/v3/files?"),
+      url.fragment == nil, let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+    else { return false }
+    let ids = query.filter { $0.name == "upload_id" }
+    return ids.count == 1 && ids[0].value?.isEmpty == false &&
+      query.filter { $0.name == "uploadType" }.map(\.value) == ["resumable"]
+  }
+
+  func upload(_ request: URLRequest, file: URL, library: String,
+              creating name: String? = nil,
+              authorize: @MainActor @Sendable () throws -> Void = {}) async throws -> (Data, URLResponse) {
+    guard let url = request.url else { throw ReviewError("Missing Drive destination.") }
+    let identity: String
+    if let name {
+      guard DeskStore.blob(name) || name.range(of: #"^event-[a-zA-Z0-9_-]{1,96}\.json\z"#, options: .regularExpression) != nil,
+        (request.httpMethod == "POST" && url.absoluteString == Self.createEndpoint) ||
+        (request.httpMethod == "PUT" && Self.resumable(url) && file.lastPathComponent == name)
+      else { throw ReviewError("Unexpected Drive creation request.") }
+      identity = "create:" + name
+    } else {
+      guard DriveLibrary.validID(url.lastPathComponent),
+        url.absoluteString == "https://www.googleapis.com/upload/drive/v2/files/" + url.lastPathComponent +
+          "?uploadType=media&supportsAllDrives=true&fields=id,title,sha256Checksum,parents(id),etag",
+        request.httpMethod == "PUT", let tag = request.value(forHTTPHeaderField: "If-Match"), !tag.isEmpty, tag != "*"
+      else { throw ReviewError("Unexpected Drive upload.") }
+      identity = url.absoluteString
+    }
+    try permitted(library)
+    #if REVIEW_SMOKE && targetEnvironment(simulator)
+    try authorize()
     return try await DeskDrive.network.upload(for: request, fromFile: file)
     #else
-    let key = prefix(library) + DeskStore.hash(Data(url.absoluteString.utf8))
+    let key = transferKey(library, identity)
+    let base = prefix(library) + DeskStore.hash(Data(identity.utf8))
     let tasks = await session.allTasks
-    guard !tasks.contains(where: { $0.taskDescription == key }) else {
+    guard !tasks.contains(where: { $0.taskDescription == base || $0.taskDescription == base + ".manual" }) else {
       throw ReviewError("A feedback upload is already running. Sync again after it finishes.")
     }
-    try Task.checkCancellation()
-    guard DeskRefresh.enabled(library) else { throw CancellationError() }
+    try permitted(library)
+    try authorize()
     let (_, bytes, response) = try await run(session.uploadTask(with: request, fromFile: file), key: key)
     return (bytes, response)
     #endif
@@ -162,18 +232,21 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
   private func run(_ task: URLSessionTask, key: String) async throws -> (URL?, Data, URLResponse) {
     guard pending[task.taskIdentifier] == nil else { throw ReviewError("This transfer is already running.") }
     task.taskDescription = key
+    let scheduled = Self.scheduled
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { result in
         pending[task.taskIdentifier] = Pending(result)
         task.resume()
       }
     } onCancel: {
-      task.cancel()
+      // Expiration of a scheduled refresh ends the Swift waiter. iOS may
+      // finish the file. Disconnect and explicit cancellation still stop it.
+      if !scheduled { task.cancel() }
       // The daemon can take time to acknowledge cancellation. Release this
       // waiter once so the retry does not have to wait for that callback.
       Task { @MainActor in
         let id = task.taskIdentifier
-        guard self.episodes[id] != nil, let job = self.pending.removeValue(forKey: id) else { return }
+        guard let job = self.pending.removeValue(forKey: id) else { return }
         if let file = job.file { try? FileManager.default.removeItem(at: file) }
         try? FileManager.default.removeItem(at: self.cache.appendingPathComponent(key + ".request"))
         job.result.resume(throwing: CancellationError())
@@ -198,7 +271,7 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
       } catch {
         pending.removeValue(forKey: task.taskIdentifier)?.result.resume(throwing: error)
       }
-    } else if let key = task.taskDescription {
+    } else if let key = task.taskDescription, task.originalRequest?.url?.query == "alt=media&supportsAllDrives=true" {
       try? quarantine(location, key: key, taskID: task.taskIdentifier)
     }
   }

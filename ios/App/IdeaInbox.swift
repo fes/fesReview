@@ -97,11 +97,11 @@ struct IdeaInbox: View {
         Task {
           defer { busy = false }
           do {
-            try await Task.detached {
+            try await BackgroundTransfer.run("Import idea attachments") {
               let batch = try CaptureBatch(queue, origin: "Files")
               for url in urls { try coordinatedRead(url) { try batch.add($0, name: url.lastPathComponent) } }
               try batch.commit()
-            }.value
+            }
             try store.receive(queue)
           } catch { store.problem = error.localizedDescription }
         }
@@ -109,7 +109,17 @@ struct IdeaInbox: View {
     }
     .background {
       Color.clear.fileImporter(isPresented: $reply, allowedContentTypes: [.json]) { result in
-        store.attempt { try store.reply(coordinatedRead(result.get()) { try DeskStore.bytes($0) }) }
+        store.attempt {
+          let url = try result.get()
+          Task {
+            do {
+              let bytes = try await BackgroundTransfer.run("Import idea reply") {
+                try coordinatedRead(url) { try DeskStore.bytes($0) }
+              }
+              try store.reply(bytes)
+            } catch { store.problem = error.localizedDescription }
+          }
+        }
       }
     }
     .alert("Ideas", isPresented: .constant(store.problem != nil)) {
@@ -377,7 +387,7 @@ struct IdeaHandoff: View {
               let original = idea
               let packet = try store.exchange(original, include: selected, history: history)
               let files = store.files
-              let url = try await Task.detached { try Self.package(packet, files: files) }.value
+              let url = try await BackgroundTransfer.run("Prepare idea ZIP") { try Self.package(packet, files: files) }
               defer { try? FileManager.default.removeItem(at: url) }
               try store.prepared(packet, for: original, zip: url)
             } catch { store.problem = error.localizedDescription }

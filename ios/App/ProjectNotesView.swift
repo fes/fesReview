@@ -90,7 +90,7 @@ struct ProjectNotesView: View {
             loading = true
             do {
                 let project = p.project
-                notes = try await Task.detached { try project.feedback() }.value
+                notes = try await BackgroundTransfer.run("Read project feedback") { try project.feedback() }
             } catch { self.error = error.localizedDescription }
             loading = false
         }

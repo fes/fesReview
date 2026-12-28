@@ -619,8 +619,8 @@ struct DeskHome: View {
             }
           } footer: {
             Text(desk.indexOnly && desk.autoLink == nil
-              ? "On by default. iOS schedules refreshes. Feedback still requires manual export. Episode downloads can continue with this off."
-              : "On by default. iOS schedules refreshes and authorized feedback transfers. Episode downloads can continue with this off.")
+              ? "On by default. iOS schedules refreshes. Feedback still requires manual export. Transfers you start can continue with this off."
+              : "On by default. iOS schedules refreshes and authorized feedback transfers. Transfers you start can continue with this off.")
           }
         }
         if let link = desk.autoLink {

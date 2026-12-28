@@ -132,7 +132,7 @@ struct DeskDrive: Codable {
     configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
   #endif
   static let api = "https://www.googleapis.com/drive/v3/files"
-  static func token(_ values: [String: String]) async throws -> OTObject {
+  @MainActor static func token(_ values: [String: String]) async throws -> OTObject {
     var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
     request.httpMethod = "POST"
     request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -140,6 +140,9 @@ struct DeskDrive: Codable {
     body.queryItems = values.map(URLQueryItem.init)
     request.httpBody = body.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(
       using: .utf8)
+    // OAuth credentials must never be serialized into a staged upload.
+    let transfer = BackgroundTransfer.hold("Authorize Drive transfer")
+    defer { transfer.finish() }
     let (data, response) = try await network.data(for: request)
     guard (response as? HTTPURLResponse)?.statusCode == 200,
       let result = try JSONSerialization.jsonObject(with: data) as? OTObject
@@ -173,7 +176,9 @@ struct DeskDrive: Codable {
       r.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
       return r
     }
-    func list(native: Bool = false, episodeName: String? = nil) async throws -> [String: File] {
+    // Before the first index is verified, scope only to the selected folder.
+    var setupScope: String { "setup:" + folder }
+    func list(native: Bool = false, episodeName: String? = nil, library: String? = nil) async throws -> [String: File] {
       guard DriveLibrary.validID(folder) else { throw ReviewError("Invalid Drive folder.") }
       var query = "'\(folder)' in parents and trashed = false"
       if let episodeName {
@@ -192,7 +197,7 @@ struct DeskDrive: Codable {
           "supportsAllDrives": "true", "includeItemsFromAllDrives": "true",
         ].map(URLQueryItem.init)
         if let cursor { parts.queryItems?.append(URLQueryItem(name: "pageToken", value: cursor)) }
-        let (data, response) = try await network.data(for: request(parts.url!))
+        let (data, response) = try await DriveTransfers.shared.metadata(request(parts.url!), library: library ?? setupScope)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
           throw ReviewError("Drive folder not accessible.")
         }
@@ -237,13 +242,9 @@ struct DeskDrive: Codable {
         throw ReviewError("Unexpected Drive file size.")
       }
       let url = URL(string: DeskDrive.api + "/" + f.id + "?alt=media&supportsAllDrives=true")!
-      let (tmp, res): (URL, URLResponse)
-      if let library, episode != nil || DeskRefresh.enabled(library) {
-        if let episode { await episode.report(.download(Int64(size))) }
-        (tmp, res) = try await DriveTransfers.shared.download(request(url), library: library, checksum: sha, episode: episode)
-      } else {
-        (tmp, res) = try await network.download(for: request(url))
-      }
+      if let episode { await episode.report(.download(Int64(size))) }
+      let (tmp, res) = try await DriveTransfers.shared.download(request(url), library: library ?? setupScope,
+                                                               checksum: sha, episode: episode)
       defer { try? FileManager.default.removeItem(at: tmp) }
       try Task.checkCancellation()
       if let episode { await episode.report(.checking) }
@@ -256,7 +257,7 @@ struct DeskDrive: Codable {
         try FileManager.default.moveItem(at: tmp, to: target)
       }
     }
-    func send(_ file: URL, known: [String: File]) async throws {
+    func send(_ file: URL, known: [String: File], library: String) async throws {
       let name = file.lastPathComponent
       let info = try Source.identify(Review.regularFile(file), name: name)
       if let remote = known[name] {
@@ -265,23 +266,22 @@ struct DeskDrive: Codable {
         }
         return
       }
-      var initReq = try request(
-        URL(
-          string:
-            "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,sha256Checksum"
-        )!)
+      var initReq = try request(URL(string: DriveTransfers.createEndpoint)!)
       initReq.httpMethod = "POST"
       initReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
       initReq.setValue(String(info.size_bytes), forHTTPHeaderField: "X-Upload-Content-Length")
-      initReq.httpBody = try JSONSerialization.data(
-        withJSONObject: ["name": name, "parents": [folder]] as OTObject)
-      let (_, res) = try await network.data(for: initReq)
+      let metadata = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: metadata) }
+      try JSONSerialization.data(withJSONObject: ["name": name, "parents": [folder]] as OTObject)
+        .write(to: metadata, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
+      let (_, res) = try await DriveTransfers.shared.upload(initReq, file: metadata, library: library, creating: name)
       guard let http = res as? HTTPURLResponse, http.statusCode == 200,
-        let raw = http.value(forHTTPHeaderField: "Location"), let url = URL(string: raw)
+        let raw = http.value(forHTTPHeaderField: "Location"), let url = URL(string: raw),
+        DriveTransfers.resumable(url)
       else { throw ReviewError("Drive refused the upload.") }
       var req = try request(url)
       req.httpMethod = "PUT"
-      let (data, done) = try await network.upload(for: req, fromFile: file)
+      let (data, done) = try await DriveTransfers.shared.upload(req, file: file, library: library, creating: name)
       guard let code = (done as? HTTPURLResponse)?.statusCode, (200...201).contains(code),
         let f = try? JSONDecoder().decode(File.self, from: data), f.name == name,
         f.sha256Checksum == info.sha256
@@ -298,7 +298,7 @@ struct DeskDrive: Codable {
       throw ReviewError("Sign in again.")
     }
     let session = Session(access: access, folder: folder)
-    let remote = try await session.list()
+    let remote = try await session.list(library: expected)
     guard let manifest = remote["production.json"] else {
       throw ReviewError("No accessible production index in this Drive folder.")
     }
@@ -318,7 +318,7 @@ struct DeskDrive: Codable {
     let root = DeskStore.base.appendingPathComponent(doc.id, isDirectory: true)
     var blobs = Set(doc.items.first(where: { $0.id == request })?.media.map(\.file) ?? [])
     for (name, f) in remote where name.hasPrefix("event-") || name.hasPrefix("receipt-") {
-      try await session.fetch(f, to: mirror, library: expected)
+      try await session.fetch(f, to: mirror, library: doc.id)
       if name.hasPrefix("event-") {
         let e = try DeskStore.event(DeskStore.bytes(mirror.appendingPathComponent(name)), doc)
         blobs.formUnion(e.attachments)
@@ -326,7 +326,7 @@ struct DeskDrive: Codable {
     }
     for name in blobs {
       guard let f = remote[name] else { throw ReviewError("Waiting for a Drive attachment.") }
-      try await session.fetch(f, to: mirror, library: expected)
+      try await session.fetch(f, to: mirror, library: doc.id)
     }
     _ = try DeskStore.refresh(mirror, local: root, expected: doc.id, request: request)
     var sent = Set<String>()
@@ -334,7 +334,7 @@ struct DeskDrive: Codable {
       if DeskStore.received(e.id, in: root) { continue }
       for name in e.attachments + ["event-\(e.id).json"] where sent.insert(name).inserted {
         try Task.checkCancellation()
-        try await session.send(root.appendingPathComponent(name), known: remote)
+        try await session.send(root.appendingPathComponent(name), known: remote, library: doc.id)
       }
     }
     return doc
@@ -390,7 +390,7 @@ struct DriveLibrary: Codable {
         "orderBy": "modifiedTime desc", "pageSize": "100", "spaces": "drive",
         "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"].map(URLQueryItem.init)
       if let cursor { url.queryItems?.append(URLQueryItem(name: "pageToken", value: cursor)) }
-      let (data, response) = try await DeskDrive.network.data(for: api.request(url.url!))
+      let (data, response) = try await DriveTransfers.shared.metadata(api.request(url.url!), library: api.setupScope)
       guard (response as? HTTPURLResponse)?.statusCode == 200 else {
         throw ReviewError("Google couldn’t list review libraries. Check the account and Drive API access.")
       }
@@ -401,7 +401,7 @@ struct DriveLibrary: Codable {
       for file in page.files where file.name == "production.json" {
         guard let parent = file.parents?.first, Self.validID(parent), seen.insert(parent).inserted else { continue }
         let meta = URL(string: DeskDrive.api + "/" + parent + "?fields=id,name,trashed,mimeType&supportsAllDrives=true")!
-        let (bytes, reply) = try await DeskDrive.network.data(for: api.request(meta))
+        let (bytes, reply) = try await DriveTransfers.shared.metadata(api.request(meta), library: api.setupScope)
         guard (reply as? HTTPURLResponse)?.statusCode == 200,
           let folder = try? JSONDecoder().decode(DeskDrive.File.self, from: bytes), folder.id == parent,
           folder.trashed == false, folder.mimeType == "application/vnd.google-apps.folder" else { continue }
@@ -430,7 +430,7 @@ struct DriveLibrary: Codable {
     await report(.finding)
     let api = try await session()
     try Task.checkCancellation()
-    let listing = try await api.list(native: true, episodeName: offer.filename)
+    let listing = try await api.list(native: true, episodeName: offer.filename, library: root.lastPathComponent)
     guard let file = listing[offer.filename], file.sha256Checksum == offer.sha256 else {
       throw ReviewError("This recording isn’t current in Drive. Tap Sync and reopen the episode.")
     }
@@ -451,7 +451,7 @@ struct DriveLibrary: Codable {
   }
   func media(_ item: DeskItem, root: URL, episode: EpisodeDownload? = nil) async throws {
     let api = try await session()
-    let listing = try await api.list(native: true)
+    let listing = try await api.list(native: true, library: root.lastPathComponent)
     for blob in item.media {
       guard let remote = listing[blob.file], DeskStore.blob(blob.file) else {
         throw ReviewError("This item is missing from the connected Drive folder. Refresh the library.")
@@ -483,23 +483,19 @@ extension DriveLibrary {
   // The signed packet is exactly the one the mounted-folder receiver understands.
   // Never create another return file or write unpaired, loose events to Drive.
   func send(_ doc: DeskManifest, root: URL, author: String, link: FeedbackLink?,
-            selecting: Bool = false) async throws -> FeedbackLink {
+            selecting: Bool = false, authorize: @escaping @MainActor @Sendable () throws -> Void = {}) async throws -> FeedbackLink {
     guard writable, let replyID, selecting || link != nil else { throw ReviewError("Select this device’s feedback file.") }
     let api = try await session()
-    let listing = try await api.list(native: true)
+    let listing = try await api.list(native: true, library: doc.id)
     guard let file = listing.values.first(where: { $0.id == replyID && Self.feedbackName($0.name) }),
       let size = Int(file.size ?? ""), (1...64_000_000).contains(size)
     else { throw ReviewError("Reconnect this device’s Drive feedback file.") }
-    let url = URL(string: DeskDrive.api + "/" + file.id + "?alt=media&supportsAllDrives=true")!
-    let (bytes, response) = try await DeskDrive.network.data(for: api.request(url))
-    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-      bytes.count == size, DeskStore.hash(bytes) == file.sha256Checksum
-    else { throw ReviewError("Unable to verify the current feedback file. Sync again or use Files Auto-Send.") }
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try LocalReviews.ensureDirectory(dir)
     defer { try? FileManager.default.removeItem(at: dir) }
+    try await api.fetch(file, to: dir, library: doc.id)
     let path = dir.appendingPathComponent(file.name)
-    try bytes.write(to: path, options: .withoutOverwriting)
+    let bytes = try Data(contentsOf: path)
     let result = try FeedbackLink.send(doc, from: root, author: author, link: link, staged: path)
     let payload = try Data(contentsOf: path)
     if payload != bytes {
@@ -516,7 +512,7 @@ extension DriveLibrary {
       }
       let fields = "supportsAllDrives=true&fields=id,title,sha256Checksum,parents(id),etag"
       let meta = URL(string: "https://www.googleapis.com/drive/v2/files/" + file.id + "?" + fields)!
-      let (info, state) = try await DeskDrive.network.data(for: api.request(meta))
+      let (info, state) = try await DriveTransfers.shared.metadata(api.request(meta), library: doc.id)
       guard (state as? HTTPURLResponse)?.statusCode == 200,
         let current = try? JSONDecoder().decode(Metadata.self, from: info),
         current.matches(file, folder: drive.folder, checksum: DeskStore.hash(bytes)), let tag = current.etag, !tag.isEmpty, tag != "*"
@@ -527,12 +523,8 @@ extension DriveLibrary {
       req.setValue(tag, forHTTPHeaderField: "If-Match")
       req.setValue("application/json", forHTTPHeaderField: "Content-Type")
       try Task.checkCancellation()
-      let (data, reply): (Data, URLResponse)
-      if !selecting && DeskRefresh.enabled(doc.id) {
-        (data, reply) = try await DriveTransfers.shared.upload(req, file: path, library: doc.id)
-      } else {
-        (data, reply) = try await DeskDrive.network.upload(for: req, fromFile: path)
-      }
+      let (data, reply) = try await DriveTransfers.shared.upload(req, file: path, library: doc.id,
+                                                                  authorize: authorize)
       guard (reply as? HTTPURLResponse)?.statusCode == 200,
         let written = try? JSONDecoder().decode(Metadata.self, from: data),
         written.matches(file, folder: drive.folder, checksum: DeskStore.hash(payload))
@@ -557,6 +549,8 @@ extension ProductionDesk {
     guard !busy else { throw ReviewError("Wait for Sync to finish.") }
     busy = true
     defer { busy = false }
+    let transfer = BackgroundTransfer.hold("Connect review library")
+    defer { transfer.finish() }
     try await refreshDrive(binding, connecting: true, quiet: false)
   }
 }
@@ -567,10 +561,13 @@ extension DriveLibrary {
     guard let size = Int(file.size ?? ""), (1...64_000_000).contains(size) else {
       throw ReviewError("Unexpected feedback file size.")
     }
-    let url = URL(string: DeskDrive.api + "/" + file.id + "?alt=media&supportsAllDrives=true")!
-    let (bytes, reply) = try await DeskDrive.network.data(for: api.request(url))
-    guard (reply as? HTTPURLResponse)?.statusCode == 200, bytes.count == size,
-      DeskStore.hash(bytes) == file.sha256Checksum, let packet = try? JSONDecoder().decode(Header.self, from: bytes),
+    guard Self.feedbackName(file.name) else { throw ReviewError("Invalid return file.") }
+    let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try LocalReviews.ensureDirectory(dir)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try await api.fetch(file, to: dir, library: doc.id)
+    let bytes = try Data(contentsOf: dir.appendingPathComponent(file.name))
+    guard let packet = try? JSONDecoder().decode(Header.self, from: bytes),
       packet.format == "feedback-v1", packet.library == doc.id, UUID(uuidString: packet.slot) != nil,
       packet.key == nil || packet.key == (try? FeedbackLink.key(doc.id).publicKey.derRepresentation)
     else { throw ReviewError("The feedback file belongs to another device or library.") }

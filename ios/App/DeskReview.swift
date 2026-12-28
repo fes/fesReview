@@ -1452,6 +1452,8 @@ struct DeskReview: View {
     let local = desk.root
     let selection = item
     Task {
+      let transfer = BackgroundTransfer.hold("Open review project")
+      defer { transfer.finish() }
       do {
         let project = try await Task.detached {
           if ["mov", "mp4"].contains(url.pathExtension) {
@@ -1503,6 +1505,8 @@ struct DeskReview: View {
 extension ProductionDesk {
   func queueFeedback(_ project: EditTimeline, for item: DeskItem, library: String) async throws {
     guard library == doc?.id, doc?.items.contains(item) == true else { throw ReviewError("Reopen this edition.") }
+    let transfer = BackgroundTransfer.hold("Queue project feedback")
+    defer { transfer.finish() }
     let export = try await Task.detached { try project.exportFeedback() }.value
     defer { try? FileManager.default.removeItem(at: export.url) }
     #if REVIEW_SMOKE && targetEnvironment(simulator)
@@ -2190,9 +2194,9 @@ extension ProductionDesk {
     audioImportMessage = nil
     defer { importingAudio = false }
     do {
-      let count = try await Task.detached {
+      let count = try await BackgroundTransfer.run("Import review recordings") {
         try ReviewAudioFiles.unpackLibrary(nil, from: url, root: dir)
-      }.value
+      }
       if doc?.id == id {
         audioImportMessage = "Audio saved on this device for " + String(count) +
           (count == 1 ? " assignment." : " assignments.") + " Open a task in My Work to listen."

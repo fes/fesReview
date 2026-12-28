@@ -224,6 +224,19 @@ class Contracts(unittest.TestCase):
         self.assertEqual(result["comprehension"], "partial")
         self.assertEqual(result["release"], "blocked")
 
+    def test_drive_has_no_foreground_file_transport(self):
+        # Keep OAuth ephemeral. All Drive payloads must pass through the
+        # delegate that can resume after suspension, even during setup.
+        path = cr.ROOT/"ios/App"
+        source = (path/"DeskDrive.swift").read_text()
+        token, files = source.split("  struct File: Decodable", 1)
+        self.assertEqual(token.count("network.data(for:"), 1)
+        self.assertNotRegex(files, r"(?:network|URLSession\.shared)\.(?:data|download|upload)\(")
+        service = (path/"DriveTransfers.swift").read_text()
+        self.assertIn("URLSessionConfiguration.background(", service)
+        self.assertIn("session.uploadTask(with: request, fromFile: file)", service)
+        self.assertIn("session.downloadTask(with: request)", service)
+
     def test_no_checkout_evidence(self):
         with self.assertRaises(ValueError):
             cr.external(cr.DOC)

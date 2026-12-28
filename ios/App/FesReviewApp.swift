@@ -526,6 +526,8 @@ struct LibraryView: View {
     func findMovie(_ incoming: ReviewPackage, url: URL, existing: Cut? = nil) {
         loading = true
         Task {
+            let transfer = BackgroundTransfer.hold("Match review movie")
+            defer { transfer.finish() }
             do {
                 let candidate = try await incoming.match(url, existing: existing)
                 if candidate.needsConfirmation {
@@ -596,6 +598,8 @@ struct LibraryView: View {
         openingTimeline = true
         loading = true
         Task {
+            let transfer = BackgroundTransfer.hold("Read project folder")
+            defer { transfer.finish() }
             do {
                 let (movies, projects) = try await Task.detached {
                     let movies = try VideoFolder.movies(in: directory)
@@ -643,6 +647,8 @@ struct LibraryView: View {
         loading = true
         let scoped = directory.startAccessingSecurityScopedResource()
         Task {
+            let transfer = BackgroundTransfer.hold("Open project media")
+            defer { transfer.finish() }
             defer {
                 loading = false
                 if player == nil { openingTimeline = false }
@@ -688,6 +694,8 @@ struct LibraryView: View {
         guard !loading else { return }
         loading = true
         Task {
+            let transfer = BackgroundTransfer.hold("Open review movie")
+            defer { transfer.finish() }
             let scoped = directory?.startAccessingSecurityScopedResource() == true
             defer {
                 if scoped { directory?.stopAccessingSecurityScopedResource() }

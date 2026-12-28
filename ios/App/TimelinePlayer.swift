@@ -384,6 +384,8 @@ final class TimelinePlayer: ObservableObject {
         pause()
         working = true
         Task {
+            let transfer = BackgroundTransfer.hold("Import project media")
+            defer { transfer.finish() }
             defer { working = false }
             do {
                 let m = try await ProjectMedia.load(path, in: project.directory)
@@ -419,6 +421,8 @@ final class TimelinePlayer: ObservableObject {
         working = true
         saving = true
         Task {
+            let transfer = BackgroundTransfer.hold("Save project revision")
+            defer { transfer.finish() }
             defer { working = false; saving = false }
             do {
                 project = try await Task.detached { [project] in try project.saved(newRevision: newRevision) }.value
@@ -442,6 +446,8 @@ extension TimelinePlayer {
         let start = item.start + (seconds ?? Double(relative) / project.rate)
         let clipID = clip.id
         Task {
+            let transfer = BackgroundTransfer.hold("Open take for review")
+            defer { transfer.finish() }
             defer { working = false }
             do {
                 let (cut, review, times) = try await Task.detached { [project] in

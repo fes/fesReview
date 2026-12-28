@@ -310,7 +310,7 @@ struct CastingView: View {
         .task {
             do {
                 let project = p.project
-                let saved = try await Task.detached { try CastingBallot.read(project) }.value
+                let saved = try await BackgroundTransfer.run("Read casting ballot") { try CastingBallot.read(project) }
                 ballot = saved
                 #if REVIEW_SMOKE && targetEnvironment(simulator)
                     if ProcessInfo.processInfo.environment["REVIEW_CHAR_COMPARE"] == "1", round.characters.count > 1 {
@@ -383,6 +383,8 @@ struct CastingView: View {
             next.update(id, vote: vote, reason: reason)
         }
         do {
+            let transfer = BackgroundTransfer.hold("Save casting ballot")
+            defer { transfer.finish() }
             try next.save(p.project, replacing: old)
             ballot = next
             return true

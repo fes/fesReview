@@ -217,7 +217,9 @@ assignment, reviewer identity and scope before recording any decision.
 
 Background Sync starts on for connected libraries. Upgrading keeps an existing off setting. Tap the status beside **Sync** to change it for this library on this device. Only the selected library gets periodic checks. iOS chooses when to run them. The app uses the same access and sending settings as a manual sync. An index with manual export stays manual. A writable exchange can send pending events. Disconnecting turns background sync off for that library.
 
-A requested episode download uses the iOS background transfer service even if periodic sync is off. With a direct Google Drive connection and Background Sync on, iOS can also continue other media downloads and signed Auto-Send uploads after you switch apps. Setup and sign-in need the app open. Files controls transfers through its providers and may need you to reopen the app. If you force quit, lose access or miss an update, reopen fesReview and tap **Sync**. Confirm delivery with the matching receipt before removing any pending copies.
+You can lock the screen or switch apps after starting a Drive transfer. Library updates, recordings, storyboards, other media, attachments, receipts, pairing and feedback files all use the iOS background transfer service. Turning off **Background Sync** stops scheduled refreshes. You can still complete transfers you start. To stop authorized feedback delivery, use **Stop Auto-Send**. Disconnecting cancels transfers for the library. Neither action recalls data already delivered.
+
+Sign in and choose a destination on screen. Files, share sheets and other apps control the transfers they receive. iOS may pause work or end the time available for local preparation. After a force quit or interruption, reopen fesReview and tap **Sync**, or reopen the item. A fresh listing and integrity check are required before reusing downloaded data. Check for the matching receipt before removing pending copies.
 
 ### Auto-Send with an individual file
 

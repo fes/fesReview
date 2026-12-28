@@ -1452,12 +1452,11 @@ final class ProductionDesk: ObservableObject {
   func pollWhileActive() async {
     unchangedChecks = 0
     while !Task.isCancelled {
-      if backgroundEnabled {
-        // Changing scene phase cancels this polling loop, not an in-flight transfer.
-        await Task { await sync(quiet: true) }.value
-      } else {
-        await sync(quiet: true)
-      }
+      // Leaving the scene stops polling. Work already started keeps its own lifetime.
+      let scheduled = backgroundEnabled
+      await Task {
+        await DriveTransfers.$scheduled.withValue(scheduled) { await sync(quiet: true) }
+      }.value
       // Wake sooner when a save, reconnect or manual refresh resets the interval.
       let start = ContinuousClock.now
       while !Task.isCancelled {
@@ -1548,7 +1547,7 @@ final class ProductionDesk: ObservableObject {
     defer { busy = false }
     do {
       let dir = root
-      try await Task.detached {
+      try await BackgroundTransfer.run("Import review media") {
         for url in urls {
           try VideoFolder.scoped(url) {
             try coordinatedRead(url) { input in
@@ -1570,7 +1569,7 @@ final class ProductionDesk: ObservableObject {
             }
           }
         }
-      }.value
+      }
       if available(row) { path.append(row.id) } else { missing = row }
     } catch { self.error = error.localizedDescription }
   }
@@ -1647,7 +1646,7 @@ final class ProductionDesk: ObservableObject {
     row.media.allSatisfy { FileManager.default.fileExists(atPath: file($0.file).path) }
   }
   func open(_ item: DeskItem, navigate: Bool = true) async {
-    let transfer = !available(item) && backgroundEnabled ? BackgroundTransfer.hold("Download review") : nil
+    let transfer = !available(item) ? BackgroundTransfer.hold("Download review") : nil
     defer { transfer?.finish() }
     if !available(item), usesDrive, let id = doc?.id {
       guard !busy, doc?.items.contains(item) == true else { return }
@@ -1763,7 +1762,7 @@ final class ProductionDesk: ObservableObject {
 
   func refreshDrive(_ binding: DriveLibrary, connecting: Bool, quiet: Bool) async throws {
     let api = try await binding.session()
-    let files = try await api.list(native: true)
+    let files = try await api.list(native: true, library: connecting ? nil : doc?.id)
     guard let manifest = files["production.json"] else { throw ReviewError("No accessible production.json in this Drive folder.") }
     let mirror = DeskStore.base.appendingPathComponent(".drive-" + DeskStore.hash(Data(binding.drive.folder.utf8)), isDirectory: true)
     try LocalReviews.ensureDirectory(mirror)
@@ -1809,9 +1808,9 @@ final class ProductionDesk: ObservableObject {
     }
     guard !busy, folder != nil || index != nil || libraryFolder != nil || doc != nil || drive != nil else { return }
     busy = true
-    let transfer = backgroundEnabled ? BackgroundTransfer.hold("Sync reviews") : nil
+    let transfer = BackgroundTransfer.hold("Sync reviews")
     defer { defaultBackgroundIfConnected() }
-    defer { transfer?.finish(); busy = false }
+    defer { transfer.finish(); busy = false }
     do {
       let existing = doc?.id
       if !quiet || index != nil || folder != nil || drive != nil { unchangedChecks = 0 }
@@ -2708,6 +2707,8 @@ extension ProductionDesk {
     guard indexOnly, let d = doc else { return }
     let link = autoLink
     guard selected != nil || link != nil || enrollDrive else { return }
+    let transfer = BackgroundTransfer.hold("Return feedback")
+    defer { transfer.finish() }
     let generation = sendingGeneration
     let dir = root, author = Self.author
     var saved = try await retryProvider {
@@ -2724,7 +2725,10 @@ extension ProductionDesk {
       if usesDrive && selected == nil {
         let binding = try DriveLibrary.load(d.id)
         if binding.replyID != nil {
-          return try await binding.send(d, root: dir, author: author, link: link, selecting: enrollDrive)
+          return try await binding.send(d, root: dir, author: author, link: link, selecting: enrollDrive) { [weak self] in
+            guard let self, self.sendingGeneration == generation, self.doc?.id == d.id,
+              self.usesDrive, !self.deviceDisabled else { throw CancellationError() }
+          }
         }
         if link?.bookmark.isEmpty == true { throw ReviewError("Reconnect your feedback file to resume Auto-Send.") }
       }

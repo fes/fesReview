@@ -222,6 +222,48 @@ def validate_mobile(job):
          else data.get("sha256") == "", "Missing take package")
 
 
+def validate_artwork(doc, items, waiting):
+    """Allow only panels already in this library and linked to the approved cut."""
+    reviews = doc.get("artworkReviews", {})
+    need(isinstance(reviews, dict), "Check artwork assignments")
+    states = {w["item"]: w["state"] for w in doc.get("work", [])}
+    for parent, art in reviews.items():
+        work = doc.get("productionWork", {}).get(parent, {})
+        need(parent in waiting and work.get("dispatchStage") == "briefs"
+             and work.get("boardReview") == "pass" and work.get("preview")
+             and isinstance(art, dict) and set(art) == {"key","owners","rows"}
+             and isinstance(art["key"], str) and re.fullmatch("[a-f0-9]{64}", art["key"])
+             and isinstance(art["rows"], list) and 0 < len(art["rows"]) <= 500
+             and len(art["rows"]) == work["motion"]["shots"], "Check artwork assignment")
+        owners = art["owners"]
+        panel = doc.get("administration", {})
+        need(isinstance(owners, list) and owners and all(isinstance(k,str) and k in panel.get("admins",[])
+             and k in doc.get("processingDevices",[]) and any(m.get("id") == k and m.get("enabled") is True
+             and m.get("owner") is True for m in panel.get("members",[])) for k in owners)
+             and len(set(owners)) == len(owners), "Check artwork authority")
+        groups, shots = {}, set()
+        for row in art["rows"]:
+            need(isinstance(row, dict) and set(row) - {"flagged","choice"} ==
+                 {"shot","scene","file","gallery","suggestion"}
+                 and all(isinstance(row[k],str) for k in ("shot","scene","file","gallery"))
+                 and re.fullmatch("[A-Za-z0-9_.-]{1,96}", row["shot"]) and row["shot"] not in shots
+                 and re.fullmatch("[A-Za-z0-9_.-]{1,32}", row["scene"])
+                 and re.fullmatch(r"[a-f0-9]{64}\.jpg", row["file"])
+                 and row["suggestion"] in ("keep","replace","check") and type(row.get("flagged",False)) is bool
+                 and ("choice" not in row or row["choice"] in ("keep","replace","conflict")), "Check artwork panel")
+            shots.add(row["shot"])
+            groups.setdefault(row["gallery"], []).append(row)
+        need(len(groups) == work["sceneCount"], "Check artwork coverage")
+        for key, rows in groups.items():
+            card = items.get(key)
+            need(card and states.get(key) == "library" and card["kind"] == "direction"
+                 and card["refs"] == [parent, work["preview"]]
+                 and all(card[k] == items[parent][k] for k in ("show","season","episode","revision"))
+                 and len({r["scene"] for r in rows}) == 1
+                 and [m["file"] for m in card["media"]] == [r["file"] for r in rows],
+                 "Check artwork edition and media")
+
+
 def validate(doc):
     need(
         doc["version"] == 1 and code(doc["id"]) and doc["title"].strip(),
@@ -618,6 +660,7 @@ def validate(doc):
         and result["state"] in ("applied", "held", "pending", "superseded", "rejected")
         for event, result in applications.items()
     ), "Invalid application summary")
+    validate_artwork(doc, items, waiting)
     done = set()
     for key, parents in links.items():
         need(set(parents) <= done, "Unknown, cyclic or forward asset dependency")

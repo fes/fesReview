@@ -807,6 +807,44 @@
         show: parent.show, season: parent.season, episode: parent.episode, details: "", revision: parent.revision,
         refs: [], blocks: [.init(id: "line", text: "Move")], questions: [.init(id: "shots", text: "Checked?")],
         decisionMode: .stage, media: [], reviewAccess: nil)
+      var ready = source.productionWork![parent.id]!
+      ready.shotStage = .references
+      ready.dispatchStage = .briefs
+      let checks = [0,1].map { scene in
+        DeskItem(id: "art\(scene)", subject: "art\(scene)", title: "Scene \(scene)", kind: "direction",
+          show: parent.show, season: parent.season, episode: parent.episode, details: "", revision: parent.revision,
+          refs: [parent.id,ready.preview!], blocks: [.init(id: "line", text: "Pose")], questions: nil,
+          decisionMode: nil, media: (0..<(scene == 0 ? 3 : 4)).map {
+            .init(file: String(repeating: String($0+scene*3), count: 64) + ".jpg", label: "Pose \($0)")
+          }, reviewAccess: nil)
+      }
+      let panels = checks.flatMap { card in
+        card.media.enumerated().map { index, media in
+          ArtworkReview.Panel(shot: card.id + String(index), scene: card.id, gallery: card.id,
+                              file: media.file, suggestion: .keep)
+        }
+      }
+      let offer = ArtworkReview(key: key, owners: [device], rows: panels)
+      var gallery = DeskManifest(artworkReviews: [parent.id:offer], productionWork: [parent.id: ready],
+        pictureDispatch: source.pictureDispatch, administration: source.administration,
+        work: (source.work ?? []) + checks.map { .init(item: $0.id, label: "Scene", state: .library) },
+        acknowledgments: nil, processingDevices: [device], version: 1, id: source.id,
+        title: source.title, items: source.items + checks)
+      doc = try DeskStore.manifest(JSONEncoder().encode(gallery))
+      let selection = try offer.payload(["art00":"keep","art12":"replace"])
+      guard productionPhase(parent, at: Date()) == .review, selection.contains(panels[0].file),
+            selection.contains(panels[5].file), (try? offer.payload([:])) == nil,
+            (try? offer.payload(["unseen":"keep"])) == nil, (try? offer.payload(["art00":"spend"])) == nil
+      else { throw ReviewError("Artwork selection scope failed.") }
+      gallery.processingDevices = []
+      guard (try? DeskStore.manifest(JSONEncoder().encode(gallery))) == nil else {
+        throw ReviewError("Artwork survived revoked processing access.")
+      }
+      gallery.processingDevices = [device]
+      gallery.artworkReviews?[parent.id] = ArtworkReview(key: key, owners: [device], rows: panels.reversed())
+      guard (try? DeskStore.manifest(JSONEncoder().encode(gallery))) == nil else {
+        throw ReviewError("Artwork accepted reordered panel files.")
+      }
       var work = source.productionWork![parent.id]!
       work.shotStage = .review
       work.shotCard = item.id

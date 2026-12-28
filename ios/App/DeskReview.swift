@@ -45,6 +45,7 @@ enum VoiceReplacement {
 struct DeskReview: View {
   @ObservedObject var desk: ProductionDesk
   @State private var previewConfirmation: String?
+  @State private var artwork: ArtworkReview?
   @StateObject private var boardOpening = EpisodeOpening()
   let item: DeskItem
   let connectionView: () -> AnyView
@@ -440,6 +441,27 @@ struct DeskReview: View {
   }
 
   @ViewBuilder private func workControls(_ work: ProductionWork) -> some View {
+    if let art = desk.doc?.artworkReviews?[item.id] {
+      if art.conflicted {
+        Text(art.title).bold()
+        Text("Two devices disagree. Production must check the signed choices before using this artwork.")
+        addProductionDetails
+      } else if let event = desk.artworkEvent(item, art) {
+        Text(event.text).bold()
+        Text(desk.transferStatus(event))
+      } else if art.remaining == 0 {
+        Text("Artwork choices received").bold()
+        Text(art.title)
+      } else if desk.artworkAccess(item, art) {
+        Button(art.title, systemImage: "photo.on.rectangle") { artwork = art }.buttonStyle(.borderedProminent)
+        Text("Compare each image with the shot direction. Choose individually or use scene suggestions.")
+          .font(.footnote)
+      } else { Text("A paired producer with artwork access needs to review these panels.") }
+      Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
+    } else { standardWorkControls(work) }
+  }
+
+  @ViewBuilder private func standardWorkControls(_ work: ProductionWork) -> some View {
     VStack(alignment: .leading, spacing: 7) {
       if let id = work.reviewCard, let card = desk.doc?.items.first(where: { $0.id == id }) {
         Text(work.dispatchStage == .references ? "Shot instructions passed · Reference plan ready" :
@@ -882,6 +904,9 @@ struct DeskReview: View {
           ProgressView("Preparing…").padding().background(
             .regularMaterial, in: RoundedRectangle(cornerRadius: 14))
         }
+      }
+      .sheet(item: $artwork) { review in
+        ArtworkSheet(desk: desk, item: item, art: review)
       }
       .sheet(item: $confirmListener) { offer in
         NavigationStack {
@@ -4066,6 +4091,151 @@ struct SoundNotesReview: View {
       Button(pick == .keep ? "Keep as is" : "Request changes",
              systemImage: selected ? "checkmark.circle.fill" : "circle") { draft.picks[key] = pick }
         .buttonStyle(.bordered).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+  }
+}
+
+private struct ArtworkSheet: View {
+  @ObservedObject var desk: ProductionDesk
+  let item: DeskItem
+  let art: ArtworkReview
+  @Environment(\.dismiss) private var dismiss
+  @State private var gallery = ""
+  @State private var images: [String:UIImage] = [:]
+  @State private var picks: [String:String] = [:]
+  @State private var message = ""
+  @State private var confirming = false
+  @State private var loading = false
+  @State private var exceptions = false
+
+  private var scenes: [String] {
+    art.rows.reduce(into: [String]()) { if !$0.contains($1.gallery) { $0.append($1.gallery) } }
+  }
+  private var panels: [ArtworkReview.Panel] { art.rows.filter { $0.gallery == gallery } }
+  private var shown: [ArtworkReview.Panel] {
+    panels.filter { !exceptions || $0.suggestion != .keep || $0.flagged == true }
+  }
+  private var suggested: [ArtworkReview.Panel] {
+    shown.filter { $0.choice == nil && picks[$0.shot] == nil && $0.suggestion != .check &&
+      $0.flagged != true && images[$0.file] != nil }
+  }
+  private var draftKey: String { "artwork." + art.key }
+  private var saved: Int { art.rows.count - art.remaining }
+  private var keepCount: Int { picks.values.filter { $0 == "keep" }.count }
+  private func change(_ panel: ArtworkReview.Panel, _ value: String?) {
+    picks[panel.shot] = value
+    UserDefaults.standard.set(picks, forKey: draftKey)
+  }
+  private func load() async {
+    let id = gallery
+    guard let card = desk.doc?.items.first(where: { $0.id == id }) else { return }
+    images = [:]
+    loading = true
+    message = ""
+    await desk.open(card, navigate: false)
+    let dir = desk.root
+    let files = panels.map(\.file)
+    let checked = await Task.detached {
+      files.compactMap { name -> (String,Data)? in
+        guard let data = try? DeskStore.bytes(dir.appendingPathComponent(name)),
+          DeskStore.hash(data) + ".jpg" == name else { return nil }
+        return (name, data)
+      }
+    }.value
+    guard gallery == id else { return }
+    for (name, data) in checked { images[name] = UIImage(data: data) }
+    if images.count != Set(files).count { message = "Some panels couldn’t load. Check your connection and retry." }
+    loading = false
+  }
+  @ViewBuilder private func panel(_ row: ArtworkReview.Panel) -> some View {
+    VStack(alignment: .leading, spacing: 9) {
+      Text(row.shot).font(.headline)
+      if let image = images[row.file] {
+        Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Reference and draft notes for " + row.shot)
+        if let choice = row.choice {
+          Text(choice == .keep ? "Production received · Use image" :
+               choice == .replace ? "Replacement requested" : "Conflicting choices").bold()
+        } else {
+          Text(row.flagged == true ? "Check the draft note against the shot direction." :
+                row.suggestion == .keep ? "Suggested · Use this image" :
+                row.suggestion == .replace ? "Suggested · Request a redraw" : "Check the staging before choosing.")
+          ViewThatFits(in: .horizontal) {
+            HStack { choices(row) }
+            VStack(alignment: .leading) { choices(row) }
+          }
+          if picks[row.shot] != nil { Button("Undo") { change(row, nil) }.buttonStyle(.borderless) }
+        }
+      } else if !loading { Text("Panel unavailable") }
+    }.padding(.vertical, 6)
+  }
+  @ViewBuilder private func choices(_ row: ArtworkReview.Panel) -> some View {
+    ForEach(["keep","replace"], id: \.self) { value in
+      Button {
+        change(row, value)
+      } label: {
+        Label(value == "keep" ? "Use image" : "Request redraw",
+              systemImage: picks[row.shot] == value ? "checkmark.circle.fill" : "circle")
+      }.buttonStyle(.bordered).tint(picks[row.shot] == value ? Color.accent : Color.secondary)
+    }
+  }
+  var body: some View {
+    NavigationStack {
+      List {
+        Section {
+          Text("Choose the artwork to use as a reference. Redraws come back for review. No generation or spending.")
+          Text("\(saved) received · \(picks.count) saved here · \(art.remaining - picks.count) left").font(.subheadline.bold())
+          Picker("Scene", selection: $gallery) {
+            ForEach(scenes, id: \.self) { id in
+              let group = art.rows.filter { $0.gallery == id }
+              let left = group.filter { $0.choice == nil && picks[$0.shot] == nil }.count
+              Text("\(group.first?.scene ?? "") · \(left) left").tag(id)
+            }
+          }.disabled(loading)
+          Toggle("Only exceptions", isOn: $exceptions)
+          if loading { ProgressView("Loading panels…") }
+          if !message.isEmpty {
+            Text(message).foregroundStyle(.orange)
+            Button("Retry panels") { Task { await load() } }.disabled(loading)
+          }
+        }
+        ForEach(shown) { row in panel(row) }
+        if shown.isEmpty && !loading { Text("No exceptions in this scene. Turn off the filter to see all panels.") }
+        if !suggested.isEmpty {
+          let group = suggested
+          let keeps = group.filter { $0.suggestion == .keep }.count
+          Button("Use scene suggestions · \(keeps) keep, \(group.count - keeps) redraw") {
+            for row in group { change(row, row.suggestion.rawValue) }
+          }
+          Text("Only shown, undecided suggestions. Staging checks still need your choice.").font(.footnote)
+        }
+        if let i = scenes.firstIndex(of: gallery), i + 1 < scenes.count {
+          Button("Next scene") { gallery = scenes[i+1] }.disabled(loading)
+        }
+      }
+      .safeAreaInset(edge: .bottom) {
+        Button("Review and send \(picks.count) choices") { confirming = true }
+          .buttonStyle(.borderedProminent).disabled(picks.isEmpty || loading || desk.busy)
+          .padding().frame(maxWidth: .infinity).background(.regularMaterial)
+      }
+      .navigationTitle("Review artwork").navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+      .onAppear {
+        picks = (UserDefaults.standard.dictionary(forKey: draftKey) as? [String:String] ?? [:]).filter { k,v in
+          art.rows.contains { $0.shot == k && $0.choice == nil } && ["keep","replace"].contains(v)
+        }
+        gallery = art.rows.first { $0.choice == nil && picks[$0.shot] == nil }?.gallery ?? scenes.first ?? ""
+      }
+      .task(id: gallery) { await load() }
+      .confirmationDialog("All scenes · Use \(keepCount) images and request \(picks.count - keepCount) redraws?",
+                          isPresented: $confirming, titleVisibility: .visible) {
+        Button("Send artwork choices") {
+          do {
+            try desk.submitArtwork(item, art, picks: picks)
+            UserDefaults.standard.removeObject(forKey: draftKey)
+            dismiss()
+          } catch { message = error.localizedDescription }
+        }
+      } message: { Text("Only selected shots will be submitted. Rights and animation orders stay separate.") }
     }
   }
 }

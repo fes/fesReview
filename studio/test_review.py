@@ -726,3 +726,26 @@ class WorkListTests(unittest.TestCase):
             spec["work"] = []
             r.put(path, r.encode(spec), replace=True)
             self.assertEqual(r.publish(lib, path)["work"], [])
+
+
+class ArtworkChecks(unittest.TestCase):
+    def test_artwork_gallery_scope(self):
+        device = "a"*64
+        image = "c"*64 + ".jpg"
+        parent = dict(show="Demo",season="",episode="E1",revision=2)
+        gallery = dict(parent,kind="direction",refs=["base","movie"],media=[dict(file=image)])
+        items = dict(base=parent, gallery=gallery)
+        panel = dict(shot="S1",scene="1",file=image,gallery="gallery",suggestion="check")
+        doc = dict(artworkReviews=dict(base=dict(key="b"*64,owners=[device],rows=[panel])),
+                   processingDevices=[device],work=[dict(item="gallery",state="library")],
+                   administration=dict(admins=[device],members=[dict(id=device,enabled=True,owner=True)]),
+                   productionWork=dict(base=dict(dispatchStage="briefs",boardReview="pass",
+                       preview="movie",sceneCount=1,motion=dict(shots=1))))
+        r.validate_artwork(doc, items, {"base"})
+        for target,key,value in [(gallery,"revision",1),(panel,"file","d"*64+".jpg"),
+                                  (panel,"suggestion","generate"),(doc,"processingDevices",[])]:
+            old = target[key]
+            target[key] = value
+            with self.assertRaises(ValueError):
+                r.validate_artwork(doc,items,{"base"})
+            target[key] = old

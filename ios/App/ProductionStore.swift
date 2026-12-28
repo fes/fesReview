@@ -1128,7 +1128,60 @@ struct DeskRecovery: Codable {
   }
 }
 
+struct ArtworkReview: Codable, Equatable, Identifiable {
+  struct Panel: Codable, Equatable, Identifiable {
+    enum Suggestion: String, Codable { case keep, check, replace }
+    enum Choice: String, Codable { case keep, replace, conflict }
+    let shot, scene, gallery, file: String
+    let suggestion: Suggestion
+    var flagged: Bool? = nil
+    var choice: Choice? = nil
+    var id: String { shot }
+  }
+  let key: String
+  let owners: [String]
+  let rows: [Panel]
+  var id: String { key }
+  var remaining: Int { rows.filter { $0.choice == nil }.count }
+  var conflicted: Bool { rows.contains { $0.choice == .conflict } }
+  var title: String {
+    if conflicted { return "Conflicting artwork choices · Production to reconcile" }
+    if remaining > 0 { return "Review artwork · \(remaining) left" }
+    let count = rows.filter { $0.choice == .replace }.count
+    return count > 0 ? "Production to replace \(count) images" : "Production to check rights and continuity"
+  }
+  func valid(_ doc: DeskManifest, parent: String) -> Bool {
+    guard let work = doc.productionWork?[parent], work.dispatchStage == .briefs,
+      work.boardReview == .pass, let preview = work.preview,
+      let item = doc.items.first(where: { $0.id == parent }), work.motion?.shots == rows.count,
+      (1...500).contains(rows.count), Set(rows.map(\.shot)).count == rows.count,
+      DeskStore.blob(key + ".jpg"), !owners.isEmpty, Set(owners).count == owners.count,
+      owners.allSatisfy({ doc.processingDevices?.contains($0) == true && doc.administration?.admins.contains($0) == true })
+      else { return false }
+    let groups = Dictionary(grouping: rows, by: \.gallery)
+    return groups.count == work.sceneCount && groups.allSatisfy { id, group in
+      guard let card = doc.items.first(where: { $0.id == id }), card.refs == [parent, preview],
+        doc.requests[id]?.state == .library, card.show == item.show, card.season == item.season,
+        card.episode == item.episode, card.revision == item.revision, card.kind == "direction",
+        card.media.map(\.file) == group.map(\.file), Set(group.map(\.scene)).count == 1 else { return false }
+      return group.allSatisfy { panel in
+        DeskStore.blob(panel.file) && panel.file.hasSuffix(".jpg") &&
+        panel.shot.range(of: #"^[A-Za-z0-9_.-]{1,96}\z"#, options: .regularExpression) != nil &&
+        panel.scene.range(of: #"^[A-Za-z0-9_.-]{1,32}\z"#, options: .regularExpression) != nil
+      }
+    }
+  }
+  func payload(_ picks: [String:String]) throws -> String {
+    let selected = rows.filter { picks[$0.shot] != nil }
+    guard !conflicted, !selected.isEmpty, selected.count == picks.count,
+      selected.allSatisfy({ $0.choice == nil && ["keep","replace"].contains(picks[$0.shot] ?? "") })
+    else { throw ReviewError("Sync and check the remaining artwork choices.") }
+    return String(decoding: try JSONEncoder().encode(selected.map { [$0.shot, $0.file, picks[$0.shot]!] }), as: UTF8.self)
+  }
+}
+
 struct DeskManifest: Codable {
+  var artworkReviews: [String: ArtworkReview]? = nil
   var productionWork: [String: ProductionWork]? = nil
   func preview(for row: DeskItem) -> DeskItem? {
     guard let id = productionWork?[row.id]?.preview, pictureDispatch?[row.id]?.state == .complete,
@@ -1354,6 +1407,9 @@ struct DeskStore {
             work.boardReview == nil || work.preview != nil,
             work.preview == nil || (work.kind == .scenes && doc.preview(for: row) != nil)
       else { throw bad }
+    }
+    for (parent, art) in doc.artworkReviews ?? [:] {
+      guard art.valid(doc, parent: parent) else { throw bad }
     }
     var linkedReviews = Set<String>()
     for (parent, work) in doc.productionWork ?? [:] {
@@ -2642,6 +2698,12 @@ extension ProductionDesk {
   }
 
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
+    if let art = doc?.artworkReviews?[item.id] {
+      if art.conflicted { return .stalled }
+      if art.remaining == 0 { return .production }
+      if artworkEvent(item, art) != nil { return .sent }
+      return artworkAccess(item, art) ? .review : .access
+    }
     if let work = currentWork(item) {
       if let id = work.reviewCard, let card = doc?.items.first(where: { $0.id == id }) {
         if notes.contains(where: { $0.library == doc?.id && $0.item == id && $0.revision == card.revision &&
@@ -2862,6 +2924,29 @@ extension ProductionDesk {
       return state != .rejected && state != .superseded
     }) else { throw ReviewError("This feedback is already saved.") }
     try add(row, action: "note", text: text, anchor: anchor, attachments: attachments)
+  }
+
+  func artworkAccess(_ item: DeskItem, _ art: ArtworkReview) -> Bool {
+    guard let id = autoLink?.identifier, art.owners.contains(id),
+      doc?.artworkReviews?[item.id] == art, doc?.items.contains(item) == true else { return false }
+    return mayDeliver(item) && !scriptHeld(item)
+  }
+  func artworkEvent(_ item: DeskItem, _ art: ArtworkReview) -> DeskEvent? {
+    notes.first { event in
+      guard event.library == doc?.id, event.item == item.id, event.revision == item.revision,
+        event.action == "note", event.author == Self.author, event.anchor["artworkV1"] == art.key,
+        let raw = event.anchor["picks"],
+        let entries = try? JSONDecoder().decode([[String]].self, from: Data(raw.utf8)) else { return false }
+      return entries.contains { p in p.count == 3 && art.rows.contains { $0.shot == p[0] && $0.choice == nil } }
+    }
+  }
+  func submitArtwork(_ item: DeskItem, _ art: ArtworkReview, picks: [String:String]) throws {
+    guard artworkAccess(item, art), artworkEvent(item, art) == nil else {
+      throw ReviewError("Sync and check the current assignment and producer access.")
+    }
+    let keep = picks.values.filter { $0 == "keep" }.count
+    try add(item, action: "note", text: "Artwork · Use \(keep) · Replace \(picks.count - keep)",
+            anchor: ["artworkV1": art.key, "picks": try art.payload(picks)])
   }
 
   func workEvent(_ row: DeskItem, key: String) -> DeskEvent? {

@@ -168,7 +168,9 @@ struct DeskHome: View {
                 let row = waiting.first(where: { phasesByID[$0.id] == state }) {
         lane = state
         let task = desk.currentWork(row)
-        if let task, task.shotStage != nil || task.dispatchStage != nil, state == .production || state == .stale {
+        if let art = doc.artworkReviews?[row.id] {
+          status = state == .sent ? "Artwork sent · Check production receipt" : state == .access ? "Producer access required" : art.title
+        } else if let task, task.shotStage != nil || task.dispatchStage != nil, state == .production || state == .stale {
           status = (state == .stale ? "Overdue · " : "") + task.productionTask
         } else if state == .review, let task, task.reviewerAction {
           status = task.button
@@ -859,7 +861,7 @@ struct DeskHome: View {
               let actor = lane == .review ? "Next" : lane == .sent ? "Saved" :
                 lane == .access ? "Access needed" : lane == .stale ? "Production overdue" : "With production"
               let detail = ticket.reviewCard != nil && lane == .sent ? "Decision saved · Sync for status" :
-                actor + " · " + (lane == .review && ticket.reviewerAction ? ticket.button : ticket.productionTask)
+                actor + " · " + (desk.doc?.artworkReviews?[item.id]?.title ?? (lane == .review && ticket.reviewerAction ? ticket.button : ticket.productionTask))
               Text(detail)
                 .font(.caption.bold()).foregroundStyle(lane == .stale ? Color.orange : Color.primary)
             }

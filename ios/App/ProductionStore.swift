@@ -974,7 +974,6 @@ struct ProductionWork: Codable, Equatable {
   var validShotStage: Bool {
     guard let shotStage else { return shotCard == nil }
     guard kind == .scenes, boardReview == .pass, let motion, motion.briefs == sceneCount,
-          min(motion.references, motion.prompts) < motion.shots,
           [.prepared, .claimed, .overdue].contains(state) else { return false }
     if shotStage == .review {
       return shotCard != nil && key == nil && state == .prepared && acceptedAt == nil && raised == nil
@@ -1334,7 +1333,7 @@ struct DeskStore {
       guard let id = work.shotCard else { continue }
       guard let row = doc.items.first(where: { $0.id == parent }),
             let card = doc.items.first(where: { $0.id == id }), card.decisionMode == .stage,
-            card.kind == "direction", card.show == row.show, card.season == row.season,
+            card.kind == "direction", card.questions?.map(\.id) == ["shots"], card.show == row.show, card.season == row.season,
             card.episode == row.episode, card.revision == row.revision,
             requests[id]?.state == .action, doc.producerStages?[id]?.isEmpty == false else { throw bad }
     }

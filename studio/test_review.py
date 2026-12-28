@@ -607,6 +607,17 @@ class WorkListTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     r.validate(doc)
             doc["productionWork"][parent] = task
+            stage = dict(row,id="shots",subject="shots",decisionMode="stage-v1",
+                         questions=[dict(id="shots",text="Checked?")])
+            preview = dict(doc,items=doc["items"]+[stage],
+                work=doc["work"]+[dict(item="shots",state="action",label="Review")],
+                administration=dict(admins=["device"],members=[dict(id="device",enabled=True,owner=True)]),
+                processingDevices=["device"],producerStages={"shots":["device"]},
+                productionWork={parent:dict(task,shotStage="review",shotCard="shots")})
+            r.validate(preview)
+            stage["questions"][0]["id"]="timing"
+            with self.assertRaises(ValueError):
+                r.validate(preview)
             del task["shotStage"]
             del task["motion"]
             task.update(sceneCount=8)

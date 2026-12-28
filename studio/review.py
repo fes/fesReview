@@ -494,11 +494,11 @@ def validate(doc):
             need(stage in ("review", "references", "changes", "verify") and "motion" in task
                  and task["kind"] == "scenes" and task["state"] in ("prepared", "claimed", "overdue")
                  and task["motion"]["briefs"] == task["sceneCount"]
-                 and min(task["motion"]["references"],task["motion"]["prompts"]) < task["motion"]["shots"]
                  and ("shotCard" in task) == (stage == "review"), "Invalid shot stage")
             if stage == "review":
                 uid = task["shotCard"]
                 need(code(uid) and stages.get(uid) and task["state"] == "prepared"
+                     and [q["id"] for q in items[uid].get("questions",[])] == ["shots"]
                      and not {"key","acceptedAt","raised"} & task.keys()
                      and all(items[uid][k] == items[item][k] for k in ("show","season","episode","revision")),
                      "Check current shot assignment")

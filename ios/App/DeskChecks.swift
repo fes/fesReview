@@ -799,6 +799,50 @@
       else { throw ReviewError("Earlier feedback was applied to a replacement form.") }
     }
 
+    private func checkShotLink(_ source: DeskManifest, _ parent: DeskItem, _ device: String,
+                               _ grant: DeskStep, _ key: String) throws {
+      let prior = doc, events = notes
+      defer { doc = prior; notes = events }
+      let item = DeskItem(id: "shotCard", subject: "shotCard", title: "Review", kind: "direction",
+        show: parent.show, season: parent.season, episode: parent.episode, details: "", revision: parent.revision,
+        refs: [], blocks: [.init(id: "line", text: "Move")], questions: [.init(id: "shots", text: "Checked?")],
+        decisionMode: .stage, media: [], reviewAccess: nil)
+      var work = source.productionWork![parent.id]!
+      work.shotStage = .review
+      work.shotCard = item.id
+      work.key = nil
+      let linked = DeskManifest(productionWork: [parent.id: work], pictureDispatch: source.pictureDispatch,
+        administration: source.administration, producerStages: [item.id:[device]],
+        work: (source.work ?? []) + [.init(item: item.id, label: "Review", state: .action)],
+        acknowledgments: nil, processingDevices: [device], version: 1, id: source.id,
+        title: source.title, items: source.items + [item])
+      doc = try DeskStore.manifest(JSONEncoder().encode(linked))
+      func phase() -> DeskActivity.Display { productionPhase(parent, at: Date()) }
+      guard phase() == .review else { throw ReviewError("Shot form lost to an expired ticket.") }
+      doc?.processingDevices = []
+      guard phase() == .access else { throw ReviewError("Missing owner permission.") }
+      doc = linked
+      func event(_ item: DeskItem, _ action: String, _ anchor: [String:String]) -> DeskEvent {
+        .init(version: 1, library: source.id, id: "synthetic", author: Self.author, item: item.id,
+              action: action, text: "Review", revision: item.revision, parent: nil, created: 100,
+              anchor: anchor, attachments: [])
+      }
+      notes.append(event(item,"decision",["decision":"pass","reviewed":"stage-v1"]))
+      guard phase() == .sent else { throw ReviewError("Repeated saved review.") }
+      doc?.productionWork = nil
+      doc?.pictureDispatch = nil
+      doc?.activity = [parent.id:DeskActivity(state:.stalled, since:900, checked:1000)]
+      doc?.steps = [parent.id:grant]
+      guard phase() == .review else { throw ReviewError("Private listening approval hidden.") }
+      doc?.administration = nil
+      guard phase() == .access else { throw ReviewError("Non-owner offered listening approval.") }
+      doc?.administration = source.administration
+      notes.append(event(parent,"note",["releaseListenV1":"prior"]))
+      guard phase() == .review else { throw ReviewError("Prior approval suppressed a new copy.") }
+      notes.append(event(parent,"note",["releaseListenV1":key]))
+      guard phase() == .sent else { throw ReviewError("Repeated copy approval.") }
+    }
+
     func checkDesk(_ step: String) async {
       let docs = URL.documentsDirectory
       let source = docs.appendingPathComponent("Exchange")
@@ -1890,6 +1934,7 @@
               ProductionWork.Motion(shots: 7, briefs: 2, references: 7, prompts: 7, clips: 7).request(2) == "Request scene review"
             else { throw ReviewError("Wrong motion prerequisite.") }
             doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
+            try checkShotLink(withBoard, reference, link.identifier, grantStep, priority)
             var references = withBoard
             references.productionWork?[reference.id]?.shotStage = .references
             doc = try DeskStore.manifest(JSONEncoder().encode(references))

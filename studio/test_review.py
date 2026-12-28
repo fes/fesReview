@@ -182,8 +182,10 @@ class ReviewTest(unittest.TestCase):
         doc = r.publish(self.root, spec)
         doc.update(work=[dict(item="stage", state="action", label="Review")],
                    administration=dict(admins=["device"], members=[dict(id="device", enabled=True, owner=True)]),
-                   producerStages={"stage":["device"]})
+                   processingDevices=["device"], producerStages={"stage":["device"]})
         r.validate(doc)
+        with self.assertRaises(ValueError):
+            r.validate(dict(doc, processingDevices=[]))
         for devices in (["other"], ["device","device"], "device"):
             with self.assertRaises(ValueError):
                 r.validate(dict(doc, producerStages={"stage":devices}))

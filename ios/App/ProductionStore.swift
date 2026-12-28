@@ -1151,11 +1151,12 @@ struct DeskStore {
     let doc = try JSONDecoder().decode(DeskManifest.self, from: data)
     let bad = ReviewError("Invalid production index. Check revision IDs, media and dependencies.")
     guard doc.version == 1, valid(doc.id), !doc.title.isEmpty else { throw bad }
+    let actionable = Set((doc.work ?? []).filter { $0.state == .action }.map(\.item))
     for (id, devices) in doc.producerStages ?? [:] {
       guard let row = doc.items.first(where: { $0.id == id }), row.decisionMode == .stage,
-        row.kind == "direction", !row.isEvidence, doc.requests[id]?.state == .action,
+        row.kind == "direction", !row.isEvidence, actionable.contains(id),
         Set(devices).count == devices.count, devices.allSatisfy({ device in
-          doc.administration?.admins.contains(device) == true &&
+          doc.processingDevices?.contains(device) == true && doc.administration?.admins.contains(device) == true &&
             doc.administration?.members.contains { $0.id == device && $0.enabled && $0.owner } == true
         }) else { throw bad }
     }

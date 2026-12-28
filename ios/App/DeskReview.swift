@@ -65,6 +65,7 @@ struct DeskReview: View {
   @State private var jump = 0
   @State private var comment = ""
   @State private var suggestion = ""
+  @State private var stageAssignment: [String]?
   @State private var action = "note"
   @State private var decision = ""
   @State private var reviewed = false
@@ -1198,6 +1199,7 @@ struct DeskReview: View {
     stage.close()
     playback?.stop()
     decision = kind == "decision" ? initial.lowercased() : ""
+    stageAssignment = desk.doc?.producerStages?[item.id]
     answers = [:]
     setup = block
     action = kind
@@ -1466,6 +1468,9 @@ struct DeskReview: View {
       }
       var text = comment.isEmpty ? "Voice feedback" : comment
       if scoped, let mode = item.decisionMode {
+        guard stageAssignment == desk.doc?.producerStages?[item.id] else {
+          throw ReviewError("This assignment changed. Reopen the current check before deciding.")
+        }
         (text, submission) = try mode.submission(
           decision, reviewed: reviewed, comment: comment, anchor: draftAnchor)
       } else if action == "decision" {

@@ -1725,14 +1725,29 @@
               decisionMode: .stage, media: [], reviewAccess: nil)
             var assigned = DeskManifest(administration: doc?.administration, producerStages: [producer.id: [link.identifier]],
               work: [.init(item: producer.id, label: "Review", state: .action)], acknowledgments: nil,
-              version: d.version, id: d.id, title: d.title, items: [producer])
+              processingDevices: [link.identifier], version: d.version, id: d.id, title: d.title, items: [producer])
             let previousDoc = doc
+            assigned.administration = DeskAdministration(token: check, admins: [link.identifier],
+              scopes: [.init(id:"series", title: producer.show)],
+              members: [.init(id: link.identifier, user: "Tester", label: "Device", enabled: true,
+                owner: true, rules: ["series":["producer":true]], research: [])], limits: [:], history: [])
             doc = try DeskStore.manifest(JSONEncoder().encode(assigned))
+            doc?.producerStages = nil
+            guard decisionRestricted(producer) else { throw ReviewError("Research access was inferred.") }
+            doc = assigned
+            doc?.processingDevices = []
+            guard decisionRestricted(producer) else { throw ReviewError("Missing pairing allowed a decision.") }
+            doc = assigned
             let clean = try DeskItem.DecisionMode.stage.submission("pass", reviewed: true, comment: "",
               anchor: ["block":"line", "quote":"Check timing"])
             guard decisionStatus(producer) == nil, clean.anchor == ["reviewed":"stage-v1", "decision":"pass"],
               (try? add(producer, action: "decision", text: clean.text, anchor: clean.anchor, attachments: [check + ".m4a"])) == nil
             else { throw ReviewError("The assigned producer must be able to decide without research access.") }
+            try add(producer, action: "decision", text: clean.text, anchor: clean.anchor)
+            guard let vote = notes.first, vote.item == producer.id, decisionStatus(producer) != nil
+            else { throw ReviewError("Producer save did not retire the action.") }
+            try FileManager.default.removeItem(at: file("event-"+vote.id+".json"))
+            notes.removeFirst()
             doc?.producerStages = [producer.id: []]
             guard decisionRestricted(producer) else { throw ReviewError("Unassigned producer could decide.") }
             assigned.producerStages = [producer.id: ["unknown"]]

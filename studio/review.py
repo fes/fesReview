@@ -388,8 +388,12 @@ def validate(doc):
     need(isinstance(stages, dict), "Invalid producer assignments")
     if stages:
         panel = doc.get("administration", {})
-        active_owners = {m["id"] for m in panel.get("members", [])
-                         if m["enabled"] is True and m["owner"] is True and m["id"] in panel.get("admins", [])}
+        need(isinstance(panel, dict) and isinstance(panel.get("members"), list)
+             and isinstance(panel.get("admins"), list), "Missing producer directory")
+        active_owners = {m["id"] for m in panel["members"]
+                         if isinstance(m, dict) and code(m.get("id")) and m.get("enabled") is True
+                         and m.get("owner") is True and m["id"] in panel["admins"]
+                         and m["id"] in doc.get("processingDevices", [])}
         for item, devices in stages.items():
             row = next((i for i in doc["items"] if i["id"] == item), None)
             need(item in assigned and row and row["kind"] == "direction"

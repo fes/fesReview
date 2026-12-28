@@ -775,6 +775,13 @@
       guard episode.count == 1, episode[0].current == [current], episode[0].history == [old],
             episode[0].events.first?.id == prior.id, episode[0].route(note: prior.id) != episode[0].route()
       else { throw ReviewError("Earlier notes lost their original episode or revision.") }
+      let focused = episode[0].route(note: prior.id)
+      guard episode[0].selectedNote(focused)?.item == old.id,
+            episode[0].selectedNote(episode[0].route()) == nil,
+            episode[0].promoted([current.id, old.id]).isEmpty,
+            episode[0].promoted([old.id, "missing"]) == [old.id],
+            DeskEpisode.collect(updated, []).first?.selectedNote(focused) == nil
+      else { throw ReviewError("Note selection or filtered results leaked across a refresh.") }
       func fixture(_ id: String, _ show: String, _ season: String, _ number: String) -> DeskItem {
         DeskItem(id: id, subject: id, title: "Repeat", kind: "story", show: show, season: season,
           episode: number, details: "", revision: 1, refs: [], blocks: [], questions: nil,
@@ -783,8 +790,8 @@
       let copies = [fixture("one","Show","S1","E01"),fixture("two","Show","S2","E01"),
                     fixture("three","Other","S1","E01"),fixture("shared","Show","S1",""),
                     fixture("global","","",""),fixture("four","Show","S1","E01")]
-      let library = DeskManifest(work: nil, acknowledgments: nil, version: 1, id: "test", title: "Test", items: copies)
-      let distinct = DeskEpisode.collect(library,[prior])
+      let testLibrary = DeskManifest(work: nil, acknowledgments: nil, version: 1, id: "test", title: "Test", items: copies)
+      let distinct = DeskEpisode.collect(testLibrary,[prior])
       guard Set(distinct.map { $0.route() }).count == 5, distinct.allSatisfy({ $0.events.isEmpty }),
             distinct.first(where: { $0.scope == DeskScope(copies[0]) })?.current.count == 2
       else { throw ReviewError("Episodes or shared assets crossed production boundaries.") }

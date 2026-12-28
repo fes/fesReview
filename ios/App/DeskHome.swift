@@ -147,6 +147,7 @@ struct DeskHome: View {
     return DeskEpisode.collect(doc, desk.notes).compactMap { episode -> DeskOverview? in
       if filtered && !show.isEmpty && episode.scope.show != show { return nil }
       let rows = episode.current
+      if episode.all.isEmpty { return nil }
       let applicable = rows.filter { active.contains($0.id) }
       let denied = rows.filter { assigned.contains($0.id) && !active.contains($0.id) }
       let waiting = rows.filter { phasesByID[$0.id] != nil }
@@ -418,6 +419,12 @@ struct DeskHome: View {
             tab = (0...2).contains(selected) ? selected : 0
             connection = ProcessInfo.processInfo.environment["REVIEW_CONNECTION"] != nil
             arranging = ProcessInfo.processInfo.environment["REVIEW_REORDER"] != nil
+            if let itemID = ProcessInfo.processInfo.environment["REVIEW_EPISODE"],
+               let doc = desk.doc, let episode = DeskEpisode.collect(doc, desk.notes).first(where: {
+                 $0.all.contains(where: { $0.id == itemID })
+               }) {
+              desk.path = [episode.route(note: ProcessInfo.processInfo.environment["REVIEW_NOTE"] ?? "")]
+            }
           }
           if ProcessInfo.processInfo.environment["REVIEW_IDEAS"] != nil { showingIdeas = true }
           #endif
@@ -721,19 +728,24 @@ struct DeskHome: View {
     let parts = route.split(separator: ":", omittingEmptySubsequences: false)
     let episodes = DeskEpisode.collect(doc, desk.notes)
     if parts.count == 3, let group = episodes.first(where: { $0.scope.token == parts[1] }) {
-      let focus = group.events.first { $0.id == parts[2] }
+      let focus = group.selectedNote(route)
       let selected = tab == 1 ? overviews(doc, workOnly: false, filtered: true).first { $0.id == group.id }?.matches ?? [] : Set<String>()
-      let promoted = selected.count < group.all.count ? selected : Set<String>()
+      let promoted = group.promoted(selected)
       let remaining = group.current.filter { !promoted.contains($0.id) }
       let history = group.history.filter { !promoted.contains($0.id) }
       let notes = group.events.filter { $0.id != focus?.id }
       let lookup = doc.requests
-      let work = remaining.filter { lookup[$0.id]?.state == .action || lookup[$0.id]?.state == .waiting || doc.work == nil }
       let assigned = Set(due.map(\.id))
+      let decisions = Set(group.events.filter { $0.action == "decision" && $0.author == ProductionDesk.author }.map(\.item))
+      let work = remaining.filter {
+        if doc.work == nil { return assigned.contains($0.id) || decisions.contains($0.id) || $0.soundNotes }
+        return lookup[$0.id]?.state == .action || lookup[$0.id]?.state == .waiting
+      }
       let actions = work.filter { assigned.contains($0.id) }
       let next = work.filter { lookup[$0.id]?.state == .waiting }
       let saved = work.filter { !assigned.contains($0.id) && lookup[$0.id]?.state != .waiting }
-      let assets = remaining.filter { lookup[$0.id]?.state == .library }
+      let inWork = Set(work.map(\.id))
+      let assets = remaining.filter { !inWork.contains($0.id) }
       let related = episodes.filter { other in
         !group.scope.episode.isEmpty && other.scope.episode.isEmpty &&
           (other.scope.show.isEmpty || other.scope.show == group.scope.show) &&
@@ -757,6 +769,13 @@ struct DeskHome: View {
         episodeItems("Reviews", actions, group)
         episodeItems("Production", next, group)
         episodeItems("Submissions", saved, group)
+        if desk.indexOnly && desk.autoLink == nil && desk.pending > 0 && !group.events.isEmpty {
+          Section("Pending feedback") {
+            Text("Sync checks for updates. Export pending feedback or set up Auto-Send to return it.")
+            Button("Export pending feedback") { exporting = true }
+            NavigationLink("Set up Auto-Send") { connectionSettings }
+          }
+        }
         episodeItems("Assets", assets, group)
         if !notes.isEmpty {
           DeskSection(libraryID, "episode.notes." + group.scope.token, "Notes · \(notes.count)") {
@@ -814,7 +833,9 @@ struct DeskHome: View {
         VStack(alignment: .leading, spacing: 5) {
           Text("\(item.title) · R\(e.revision) · " + e.action.capitalized).font(.caption.bold())
           Text(e.text).foregroundStyle(.primary).lineLimit(fromInbox ? 3 : nil)
-          Text(desk.transferStatus(e)).font(.caption).foregroundStyle(.secondary)
+          if e.author == ProductionDesk.author {
+            Text(desk.transferStatus(e)).font(.caption).foregroundStyle(.secondary)
+          }
           if !fromInbox { Label("Open original item", systemImage: "arrow.up.right").font(.caption.bold()) }
         }
       }

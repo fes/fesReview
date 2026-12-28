@@ -29,6 +29,14 @@ struct DeskEpisode: Identifiable {
   }
   func route(note: String = "") -> String { "episode:" + scope.token + ":" + note }
 
+  func selectedNote(_ route: String) -> DeskEvent? {
+    events.first { self.route(note: $0.id) == route }
+  }
+  func promoted(_ selected: Set<String>) -> Set<String> {
+    let matches = selected.intersection(all.map(\.id))
+    return matches.count == all.count ? [] : matches
+  }
+
   static func collect(_ doc: DeskManifest, _ events: [DeskEvent]) -> [DeskEpisode] {
     let requests = doc.requests
     let latest = Set(doc.latest.map(\.id))
@@ -45,7 +53,8 @@ struct DeskEpisode: Identifiable {
         guard latest.contains(item.id) else { return false }
         return doc.work == nil || (requests[item.id]?.state ?? .history) != .history
       }
-      return DeskEpisode(scope: scope, current: ordered.filter(current), history: ordered.filter { !current($0) },
+      return DeskEpisode(scope: scope, current: ordered.filter(current),
+        history: ordered.filter { !current($0) && ($0.kind != "classification" || latest.contains($0.id)) },
         events: (byScope[scope] ?? []).sorted { $0.created > $1.created })
     }.sorted { a,b in
       if a.scope.episode.isEmpty != b.scope.episode.isEmpty { return !a.scope.episode.isEmpty }

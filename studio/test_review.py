@@ -625,6 +625,24 @@ class WorkListTests(unittest.TestCase):
                 job.update(dispatchStage=plan,dispatchCard="shots")
                 preview["productionWork"][parent]=job
                 r.validate(preview)
+                for field, value in (("episode","E88"),("revision",row["revision"]+1),("decisionMode","draft-v1")):
+                    before=stage[field]
+                    stage[field]=value
+                    with self.assertRaises(ValueError):
+                        r.validate(preview)
+                    stage[field]=before
+                if plan == "editorial":
+                    twin=dict(row,id="twin",subject="twin")
+                    duplicate=dict(preview,items=preview["items"]+[twin],
+                        work=preview["work"]+[dict(item="twin",state="waiting",label="Check")],
+                        productionWork={parent:job,"twin":job})
+                    with self.assertRaises(ValueError):
+                        r.validate(duplicate)
+                for outcome in ("access","verify","feedback","briefs" if plan=="references" else "revision"):
+                    projected=dict(job,dispatchStage=outcome)
+                    del projected["dispatchCard"]
+                    preview["productionWork"][parent]=projected
+                    r.validate(preview)
                 for bad in (dict(dispatchCard="missing"),dict(key="a"*64),dict(dispatchStage="feedback")):
                     preview["productionWork"][parent]=dict(job,**bad)
                     with self.assertRaises(ValueError):

@@ -482,8 +482,12 @@ struct DeskReview: View {
       }
       if work.dispatchCard != nil {
         Text("This decision covers private planning only. No production edits, artwork approval or spending.").font(.footnote)
+      } else if work.dispatchStage == .access {
+        Text("An owner must enable a paired producer in Users & Permissions, then sync.").font(.footnote)
+      } else if work.dispatchStage == .verify {
+        Text("The production lead must check the original files and signed return before work continues.").font(.footnote)
       } else if work.dispatchStage != nil {
-        Text("Production will check the result. No repeat submission is needed.").font(.footnote)
+        Text("The editor has the private work packet. No repeat submission is needed.").font(.footnote)
       } else if work.shotStage == .review {
         Text("Reference preparation follows a confirmed pass.").font(.footnote)
       } else if work.raised != nil {

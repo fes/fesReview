@@ -4230,7 +4230,10 @@ private struct ArtworkSheet: View {
           let group = suggested
           let keeps = group.filter { $0.suggestion == .keep }.count
           Button("Use scene suggestions · \(keeps) keep, \(group.count - keeps) redraw") {
-            for row in group { change(row, row.suggestion.rawValue) }
+            var updated = picks
+            for row in group { updated[row.shot] = row.suggestion.rawValue }
+            picks = updated
+            UserDefaults.standard.set(art.draft(updated), forKey: draftKey)
           }
           Text("Only shown, undecided suggestions. Staging checks still need your choice.").font(.footnote)
         }
@@ -4249,6 +4252,11 @@ private struct ArtworkSheet: View {
       .onAppear {
         picks = art.restore(UserDefaults.standard.dictionary(forKey: draftKey) as? [String:[String]] ?? [:])
         gallery = art.rows.first { $0.choice == nil && picks[$0.shot] == nil }?.gallery ?? scenes.first ?? ""
+      }
+      .onChange(of: desk.doc?.artworkReviews?[item.id], initial: true) { _, current in
+        // Return to the current episode controls if another device made a choice.
+        // Reopening restores only unaffected picks bound to this offer.
+        if current != art { dismiss() }
       }
       .task(id: gallery) { await load() }
       .confirmationDialog("All scenes · Use \(keepCount) images and request \(batch.count - keepCount) redraws?",

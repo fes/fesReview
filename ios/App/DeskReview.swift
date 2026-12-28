@@ -267,7 +267,7 @@ struct DeskReview: View {
         catch { self.error = error.localizedDescription }
       }.buttonStyle(.borderedProminent)
       Text(listen
-        ? "Ask production for a private player here. Choose a listener who hasn’t heard the episode."
+        ? "Ask production for a private player here. Choose an independent listener who hasn’t heard this mix."
         : "Ask production for a private copy here. This won’t select takes or spend credits.")
         .font(.subheadline)
     } else { pairingHelp }
@@ -288,7 +288,7 @@ struct DeskReview: View {
           options: [.expirationDate: Date().addingTimeInterval(600)])
       }.buttonStyle(.bordered)
       Text(listen
-        ? "Open only the player for a new listener. After full playback they complete the form and download the review for production to import."
+        ? "Give the player to an independent listener who hasn’t heard this mix. After playback they complete the form and download their review."
         : "Compare takes in the playback list. Production must confirm the selections before the mix can advance.")
         .font(.subheadline)
     } else if desk.requestedAssignment(item, job) {
@@ -3246,7 +3246,7 @@ private struct DeskAudioRoom: View {
         Button {
           firstTime.toggle()
         } label: {
-          Label("I’m an independent listener hearing this episode for the first time.",
+          Label("I’m an independent listener hearing this mix for the first time.",
                 systemImage: firstTime ? "checkmark.square.fill" : "square")
             .foregroundStyle(.primary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         }.buttonStyle(.borderless).accessibilityValue(firstTime ? "Checked" : "Unchecked")
@@ -3346,8 +3346,8 @@ private struct DeskAudioRoom: View {
         }
         Button("Enter an existing ID") { customID = true; reviewerID.wrappedValue = "" }
       }
-      Text("Use your usual private ID. For a first review, agree on an unused ID with the editor.").font(.footnote)
-      Toggle("This is my ID. I heard the whole episode from sound alone for the first time, without a briefing or production role.", isOn: $episodeConfirmed)
+      Text("Heard an earlier mix? Use the same ID and mention what improved or still needs work. New listeners should choose an unused ID with the editor.").font(.footnote)
+      Toggle("This is my ID. I heard this entire mix for the first time, without a briefing or production role.", isOn: $episodeConfirmed)
       if !episodeIssue.isEmpty { Text(episodeIssue).foregroundStyle(.orange) }
       if listen.ratings?.count != 5 {
         Text("Choose all five answers to submit.").font(.footnote)

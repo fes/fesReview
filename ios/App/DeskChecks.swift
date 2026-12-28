@@ -276,8 +276,8 @@
     private func checkOrder(_ library: String, firstRun: Bool) throws {
       let defaults = UserDefaults.standard
       let key = DeskOrder.key(library, tab: 0)
-      let standard = [DeskCategory("work.due", "Due", .due), DeskCategory("work.saved", "Saved", .saved([])),
-                      DeskCategory("work.history", "Previous", .history)]
+      let standard = [DeskCategory("work.due", "Due", .due), DeskCategory("work.saved", "Saved", .episodes([])),
+                      DeskCategory("work.history", "Previous", .episodes([]))]
       var draft = standard
       draft.move(fromOffsets: IndexSet(integer: 2), toOffset: 0)
       let current = DeskOrder(defaults.string(forKey: key) ?? "")
@@ -771,6 +771,23 @@
         action: "decision", text: "Earlier review", revision: old.revision, parent: nil,
         created: 1, anchor: ["decision": "pass"], attachments: [])
       let prior = try DeskStore.event(JSONEncoder().encode(queued), updated)
+      let episode = DeskEpisode.collect(updated, [prior])
+      guard episode.count == 1, episode[0].current == [current], episode[0].history == [old],
+            episode[0].events.first?.id == prior.id, episode[0].route(note: prior.id) != episode[0].route()
+      else { throw ReviewError("Earlier notes lost their original episode or revision.") }
+      func fixture(_ id: String, _ show: String, _ season: String, _ number: String) -> DeskItem {
+        DeskItem(id: id, subject: id, title: "Repeat", kind: "story", show: show, season: season,
+          episode: number, details: "", revision: 1, refs: [], blocks: [], questions: nil,
+          decisionMode: nil, media: [], reviewAccess: nil)
+      }
+      let copies = [fixture("one","Show","S1","E01"),fixture("two","Show","S2","E01"),
+                    fixture("three","Other","S1","E01"),fixture("shared","Show","S1",""),
+                    fixture("global","","",""),fixture("four","Show","S1","E01")]
+      let library = DeskManifest(work: nil, acknowledgments: nil, version: 1, id: "test", title: "Test", items: copies)
+      let distinct = DeskEpisode.collect(library,[prior])
+      guard Set(distinct.map { $0.route() }).count == 5, distinct.allSatisfy({ $0.events.isEmpty }),
+            distinct.first(where: { $0.scope == DeskScope(copies[0]) })?.current.count == 2
+      else { throw ReviewError("Episodes or shared assets crossed production boundaries.") }
       guard prior.item == old.id, updated.assigned([prior], author: "reader") == [current]
       else { throw ReviewError("Earlier feedback was applied to a replacement form.") }
     }
@@ -788,6 +805,11 @@
             let reference = d.items.first(where: { $0.id == "reference" }),
             decisionStatus(reference) == "No decision requested"
           else { throw ReviewError(error ?? "Missing reference or decision.") }
+          let grouped = DeskEpisode.collect(d, notes)
+          guard grouped.count == 1, Set(grouped[0].current.map(\.id)) == [row.id, reference.id],
+            grouped[0].history.isEmpty, grouped[0].route().hasPrefix("episode:"),
+            !DeskStore.valid(grouped[0].route()), grouped[0].events.count == notes.filter({ $0.library == d.id }).count
+          else { throw ReviewError("Episode grouping lost work, assets or notes.") }
           // The two steps run in separate launches. Counts, titles and filters are not identities.
           let saved = DeskSection(d.id, "work.saved", "Saved decisions · \(notes.count)") { EmptyView() }
           let group = DeskSection(d.id, "browse.path." + row.path, row.path) { EmptyView() }

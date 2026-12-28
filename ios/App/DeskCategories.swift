@@ -1,10 +1,72 @@
 import SwiftUI
 
+// Group by fields, never by a rendered path or a mutable title.
+struct DeskScope: Hashable {
+  let show, season, episode: String
+  init(_ item: DeskItem) {
+    show = item.show
+    season = item.season
+    episode = item.episode
+  }
+  var series: String { [show, season].filter { !$0.isEmpty }.joined(separator: " · ") }
+  var caption: String { [series, episode].filter { !$0.isEmpty }.joined(separator: " · ") }
+  var token: String {
+    DeskStore.hash(Data([show, season, episode].map { "\($0.utf8.count):\($0)" }.joined().utf8))
+  }
+}
+
+struct DeskEpisode: Identifiable {
+  let scope: DeskScope
+  let current, history: [DeskItem]
+  let events: [DeskEvent]
+  var id: DeskScope { scope }
+  var all: [DeskItem] { current + history }
+  var title: String {
+    if scope.episode.isEmpty { return "Shared assets" }
+    let rows = current.isEmpty ? history : current
+    return (rows.first { $0.kind == "direction" && $0.decisionMode == nil && !$0.isEvidence }
+      ?? rows.first { $0.kind == "story" } ?? rows.first)?.title ?? scope.episode
+  }
+  func route(note: String = "") -> String { "episode:" + scope.token + ":" + note }
+
+  static func collect(_ doc: DeskManifest, _ events: [DeskEvent]) -> [DeskEpisode] {
+    let requests = doc.requests
+    let latest = Set(doc.latest.map(\.id))
+    let lookup = Dictionary(uniqueKeysWithValues: doc.items.map { ($0.id, DeskScope($0)) })
+    var byScope = [DeskScope: [DeskEvent]]()
+    for event in events where event.library == doc.id {
+      if let scope = lookup[event.item] { byScope[scope, default: []].append(event) }
+    }
+    return Dictionary(grouping: doc.items, by: DeskScope.init).map { scope, rows in
+      let ordered = rows.sorted { a, b in
+        a.revision == b.revision ? a.id < b.id : a.revision > b.revision
+      }
+      func current(_ item: DeskItem) -> Bool {
+        guard latest.contains(item.id) else { return false }
+        return doc.work == nil || (requests[item.id]?.state ?? .history) != .history
+      }
+      return DeskEpisode(scope: scope, current: ordered.filter(current), history: ordered.filter { !current($0) },
+        events: (byScope[scope] ?? []).sorted { $0.created > $1.created })
+    }.sorted { a,b in
+      if a.scope.episode.isEmpty != b.scope.episode.isEmpty { return !a.scope.episode.isEmpty }
+      return a.scope.caption.localizedStandardCompare(b.scope.caption) == .orderedAscending
+    }
+  }
+}
+
+struct DeskOverview: Identifiable {
+  let episode: DeskEpisode
+  let lane: DeskActivity.Display
+  let status: String
+  let badge: String?
+  let matches: Set<String>
+  var id: DeskScope { episode.scope }
+}
+
 // Keep stable keys separate from changing labels, counts and review rows.
 struct DeskCategory: Identifiable {
   enum Rows {
-    case due, ideas, permissions, activity, history, productions
-    case items([DeskItem]), access([DeskItem]), saved([DeskItem]), events([DeskEvent])
+    case due, ideas, episodes([DeskOverview]), events([DeskEvent])
   }
   let key, title, id: String
   let rows: Rows

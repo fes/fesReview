@@ -170,3 +170,9 @@ A follow-up deadline measures production response time. A current reviewer contr
 ### Production recovery
 
 In Connection, an enabled paired owner on a processing device can request a single local status refresh. The receiver advertises a one-use key and the previous attempt. The signed deskRecoveryV1 note rides an existing library item solely for transport. The receiver checks the receipt, current owner, membership, age and key, consumes the key before work and publishes the result with a new key. The pending view offers sync and an operator fallback. Successful status checks can coexist with creative holds. Older libraries omit the capability. Recovery never requests AI, generation, approvals, role changes or clearance.
+
+### Episode navigation
+
+My Work ranks each episode once by the most relevant current work. Browse groups the same destinations by production. A scope uses the distinct show, season and episode fields inside the current library. Missing episode IDs form shared collections at the matching production, season or library level. Route strings occupy a separate namespace from manifest item IDs. The app resolves the current catalog when displaying the episode. No download is needed to open that screen.
+
+Notes stays a cross-production inbox. Its links carry the episode and selected event. Opening the original item preserves the revision and uses the normal transfer and authorization checks. The episode joins current reviews, production work, received or pending submissions, assets, notes and previous reviews. Selecting an item is the only step that opens its review or downloads its media. Older decisions cannot authorize new revisions. Searches are independent across Browse and Notes.

@@ -843,6 +843,15 @@
       guard offer.restore(draft) == ["art12":"replace"], offer.pending(reply, refused: false),
             !offer.pending(reply, refused: true), !offer.pending([["art00","other.jpg","keep"]], refused: false)
       else { throw ReviewError("Stale artwork or rejected reply blocked a current assignment.") }
+      for outcome in [ArtworkReview.Panel.Choice.keep, .conflict] {
+        var remote = panels
+        remote[0].choice = outcome
+        doc?.artworkReviews?[parent.id] = ArtworkReview(key: key, owners: [device], rows: remote)
+        let count = notes.count
+        guard (try? submitArtwork(parent, offer, picks: ["art00":"replace"])) == nil, notes.count == count
+        else { throw ReviewError("Stale sheet replaced another producer’s choice.") }
+      }
+      doc = gallery
       gallery.processingDevices = []
       guard (try? DeskStore.manifest(JSONEncoder().encode(gallery))) == nil else {
         throw ReviewError("Artwork survived revoked processing access.")

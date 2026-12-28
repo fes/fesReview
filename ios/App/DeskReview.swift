@@ -3372,7 +3372,7 @@ private struct DeskAudioRoom: View {
         Button("Enter an existing ID") { customID = true; reviewerID.wrappedValue = "" }
       }
       Text("Heard an earlier mix? Use the same ID and mention what improved or still needs work. New listeners should choose an unused ID with the editor.").font(.footnote)
-      Toggle("This is my ID. I heard this entire mix for the first time, without a briefing or production role.", isOn: $episodeConfirmed)
+      Toggle("This is my ID. I heard this entire mix for the first time from sound alone, without a briefing or production role.", isOn: $episodeConfirmed)
       if !episodeIssue.isEmpty { Text(episodeIssue).foregroundStyle(.orange) }
       if listen.ratings?.count != 5 {
         Text("Choose all five answers to submit.").font(.footnote)

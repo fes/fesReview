@@ -1785,6 +1785,9 @@
             notes = savedNotes
             withBoard.productionWork?[reference.id]?.boardReview = .pass
             withBoard.productionWork?[reference.id]?.sceneCount = 2
+            let extraMotion = Data(#"{"shots":7,"briefs":2,"references":0,"prompts":0,"clips":0,"other":1}"#.utf8)
+            guard (try? JSONDecoder().decode(ProductionWork.Motion.self, from: extraMotion)) == nil
+            else { throw ReviewError("Accepted unknown motion field.") }
             withBoard.productionWork?[reference.id]?.motion = .init(shots: 7, briefs: 2, references: 0, prompts: 0, clips: 0)
             guard withBoard.productionWork?[reference.id]?.button == "Request shot preparation",
               ProductionWork.Motion(shots: 7, briefs: 1, references: 0, prompts: 0, clips: 7).request(2) == "Request scene briefs",

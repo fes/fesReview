@@ -754,7 +754,7 @@ struct DeskHome: View {
             let pendingUpdate = lane == .sent
             let ticket = desk.currentWork(item)
             let description = lane == .access ? "Ask the owner to check this device’s access." :
-              lane == .stale ? "Open to follow up with production." :
+              lane == .stale ? (ticket == nil ? "Sync to check whether work is still running." : "Open to follow up with production.") :
               ticket?.isArchive == true ? (ticket?.archiveDetail ?? work.label) :
               desk.doc?.steps?[item.id]?.assignment?.remoteHint ?? work.label
             Text(desk.pendingAudio(item) ?? (pendingUpdate ? "Wait for production before submitting again." :

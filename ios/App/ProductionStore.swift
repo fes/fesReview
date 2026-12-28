@@ -888,7 +888,7 @@ struct PictureDispatch: Codable {
 }
 
 extension PictureDispatch {
-  private struct Field: CodingKey {
+  fileprivate struct Field: CodingKey {
     let stringValue: String
     var intValue: Int? { nil }
     init(stringValue: String) { self.stringValue = stringValue }
@@ -2987,5 +2987,21 @@ extension ProductionDesk {
       anchor: ["soundNotesV1": form.id, "device": device, "response": String(decoding: packet, as: UTF8.self)])
     // The immutable event takes precedence over any draft left by an interrupted cleanup.
     try? FileManager.default.removeItem(at: soundDraft(form))
+  }
+}
+
+
+extension ProductionWork.Motion {
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: PictureDispatch.Field.self)
+    guard Set(fields.allKeys.map(\.stringValue)) == ["shots", "briefs", "references", "prompts", "clips"] else {
+      throw ReviewError("Invalid shot preparation fields.")
+    }
+    let data = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(shots: try data.decode(Int.self, forKey: .shots),
+              briefs: try data.decode(Int.self, forKey: .briefs),
+              references: try data.decode(Int.self, forKey: .references),
+              prompts: try data.decode(Int.self, forKey: .prompts),
+              clips: try data.decode(Int.self, forKey: .clips))
   }
 }

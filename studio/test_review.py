@@ -556,7 +556,7 @@ class WorkListTests(unittest.TestCase):
             doc["productionWork"][parent] = task
             task.update(sceneCount=2, boardReview="pass", motion=dict(shots=3,briefs=2,references=1,prompts=0,clips=0))
             r.validate(doc)
-            for field,bad in (("shots",4),("briefs",3),("references",True),("clips",-1),("prompts",4)):
+            for field,bad in (("shots",None),("shots",4),("briefs",3),("references",True),("clips",-1),("prompts",4)):
                 original=task["motion"][field]
                 task["motion"][field]=bad
                 with self.assertRaises(ValueError):

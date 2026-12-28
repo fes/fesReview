@@ -446,6 +446,7 @@ def validate(doc):
             motion = task["motion"]
             need(task.get("boardReview") == "pass" and "sceneCount" in task
                  and isinstance(motion, dict) and set(motion) == {"shots","briefs","references","prompts","clips"}
+                 and type(motion["shots"]) is int
                  and all(type(v) is int and 0 <= v <= motion["shots"] for v in motion.values())
                  and motion["shots"] == pictures.get(item,{}).get("shots")
                  and motion["briefs"] <= task["sceneCount"] <= motion["shots"], "Invalid shot readiness")

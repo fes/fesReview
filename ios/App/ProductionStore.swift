@@ -955,7 +955,7 @@ struct ProductionWork: Codable, Equatable {
   struct Motion: Codable, Equatable {
     let shots, briefs, references, prompts, clips: Int
     func valid(_ scenes: Int?, _ total: Int?) -> Bool {
-      guard let scenes, (1...100000).contains(shots), shots == total, scenes <= shots,
+      guard let scenes, (1...5000).contains(scenes), (1...100000).contains(shots), shots == total, scenes <= shots,
         (0...scenes).contains(briefs) else { return false }
       return [references,prompts,clips].allSatisfy { (0...shots).contains($0) }
     }

@@ -1744,6 +1744,18 @@
                 casting.button == "Request casting review", pending.button == "Escalate to production",
                 missing.validInventory, !ProductionWork(kind: .mix, state: .prepared, due: 2000, found: 0).validInventory
             else { throw ReviewError("Recording handoff misrouted.") }
+            let beforeArchive = doc
+            doc?.productionWork = [reference.id: ProductionWork(kind: .archive, state: .prepared,
+              due: 2000, key: pictureKey, found: 0, unmatched: 7)]
+            doc?.steps = [reference.id:comparison]
+            guard currentWork(reference)?.button == "Request recording estimate",
+              (try? requestWork(reference, key: priority)) == nil,
+              !ProductionWork.Motion(shots: 7, briefs: 0, references: 0, prompts: 0, clips: 0).valid(-1,7)
+            else { throw ReviewError("Accepted invalid recording key or shot totals.") }
+            doc?.steps?[reference.id]?.assignment?.mobile = extra
+            guard currentWork(reference) == nil, (try? requestWork(reference,key:pictureKey)) == nil
+            else { throw ReviewError("A mobile offer must retire the earlier archive action.") }
+            doc = beforeArchive
             let work = ProductionWork(kind: .scenes, state: .prepared, due: 2000, key: pictureKey, preview: board.id)
             var withBoard = DeskManifest(productionWork: [reference.id:work],
               pictureDispatch: doc?.pictureDispatch, administration: doc?.administration,

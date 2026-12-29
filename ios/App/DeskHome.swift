@@ -761,6 +761,7 @@ struct DeskHome: View {
           if let step = doc.executionV1?[row.id] {
             Section("Last reported step") {
               VStack(alignment: .leading, spacing: 6) {
+                Text("\(row.title) · R\(row.revision)").font(.caption).foregroundStyle(.secondary)
                 Text(step.phase.title).font(.headline)
                 Text(verbatim: step.next)
                 let due = Date(timeIntervalSince1970: Double(step.due))

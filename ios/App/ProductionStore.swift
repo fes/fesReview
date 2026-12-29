@@ -66,6 +66,10 @@ struct DeskItem: Codable, Identifiable, Equatable {
 }
 // An omitted mode preserves legacy forms. Explicit null is a malformed scope.
 private extension KeyedDecodingContainer {
+  func decodeIfPresent(_ type: [String: ExecutionSummary].Type, forKey key: Key) throws
+    -> [String: ExecutionSummary]? {
+    contains(key) ? try decode(type, forKey: key) : nil
+  }
   func decodeIfPresent(_ type: [String: ApplicationResult].Type, forKey key: Key) throws
     -> [String: ApplicationResult]? {
     contains(key) ? try decode(type, forKey: key) : nil

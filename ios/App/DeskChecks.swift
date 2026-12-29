@@ -831,6 +831,14 @@
         acknowledgments: nil, processingDevices: [device], version: 1, id: source.id,
         title: source.title, items: source.items + checks)
       doc = try DeskStore.manifest(JSONEncoder().encode(gallery))
+      var disabled = try JSONSerialization.jsonObject(with: JSONEncoder().encode(gallery)) as! [String:Any]
+      var directory = disabled["administration"] as! [String:Any]
+      var members = directory["members"] as! [[String:Any]]
+      for n in members.indices where members[n]["id"] as? String == device { members[n]["enabled"] = false }
+      directory["members"] = members
+      disabled["administration"] = directory
+      guard (try? DeskStore.manifest(JSONSerialization.data(withJSONObject: disabled))) == nil
+      else { throw ReviewError("Disabled artwork owner accepted.") }
       let selection = try offer.payload(["art00":"keep","art12":"replace"])
       guard productionPhase(parent, at: Date()) == .review, selection.contains(panels[0].file),
             selection.contains(panels[5].file), (try? offer.payload([:])) == nil,
@@ -2020,6 +2028,10 @@
             progress.executionV1 = [reference.id: .init(revision: reference.revision, phase: .verify,
               next: "Inspect output", since: 10, due: 20)]
             _ = try DeskStore.manifest(JSONEncoder().encode(progress))
+            var malformed = try JSONSerialization.jsonObject(with: JSONEncoder().encode(progress)) as! [String:Any]
+            malformed["executionV1"] = NSNull()
+            guard (try? DeskStore.manifest(JSONSerialization.data(withJSONObject: malformed))) == nil
+            else { throw ReviewError("Null progress accepted.") }
             progress.executionV1?[reference.id]?.revision += 1
             guard (try? DeskStore.manifest(JSONEncoder().encode(progress))) == nil
             else { throw ReviewError("Progress crossed revisions.") }

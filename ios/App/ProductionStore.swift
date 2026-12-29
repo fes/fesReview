@@ -95,8 +95,16 @@ extension DeskItem.DecisionMode {
     guard let result = choice(requested, reviewed: reviewed, note: note) else {
       throw ReviewError("Confirm your review and complete the required note.")
     }
-    // An incidental reading position cannot qualify a whole-stage approval.
-    var fields = self == .stage && result == "pass" ? Self.removingPassage(anchor) : anchor
+    // A stage pass covers the assignment. Opening a player, model or passage
+    // automatically captures a position, even if the reviewer wrote nothing.
+    var fields = anchor
+    if self == .stage && result == "pass" {
+      let position: Set<String> = [
+        "block", "quote", "file", "seconds", "layer", "opacity", "x", "y",
+        "camera", "object", "point", "hidden",
+      ]
+      fields = anchor.filter { !position.contains($0.key) }
+    }
     fields["decision"] = result
     fields["reviewed"] = rawValue
     fields["note"] = note.isEmpty ? nil : note

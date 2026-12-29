@@ -215,6 +215,8 @@ class ReviewTest(unittest.TestCase):
         doc = r.publish(self.root, spec)
         row = doc["items"][-1]
         self.assertEqual(row["decisionMode"], "draft-v1")
+        r.put(self.root / "production.json", r.encode(dict(doc, acknowledgments={"event":"a"*64})), replace=True)
+        self.assertEqual({"event":"a"*64}, r.publish(self.root, spec)["acknowledgments"])
         managed = dict(doc, acknowledgments={"event":"a"*64},
                        applications={"event":dict(state="held",sha256="a"*64)})
         r.put(self.root / "production.json", r.encode(managed), replace=True)

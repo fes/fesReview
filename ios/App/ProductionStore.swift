@@ -1240,7 +1240,7 @@ extension ExecutionSummary {
     next = try data.decode(String.self, forKey: .next)
     since = try data.decode(Int.self, forKey: .since)
     due = try data.decode(Int.self, forKey: .due)
-    guard since > 0, since < due, due < 100_000_000_000, (1...150).contains(next.utf8.count),
+    guard (1..<100_000_000_000).contains(revision), since > 0, since < due, due < 100_000_000_000, (1...150).contains(next.utf8.count),
           next.utf8.allSatisfy({ (32...126).contains($0) }), !next.allSatisfy(\.isWhitespace)
     else { throw ReviewError("Invalid progress.") }
   }

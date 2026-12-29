@@ -387,7 +387,7 @@ The studio accepts only a single linked producer form for the same episode and r
 ### Checking progress after a decision
 
 Open the episode. **Last reported step** describes the task at the last sync.
-The step follow-up date applies to that task. A production follow-up can
+The step follow-up date applies to production tasks. A reviewer has no automatic deadline. A production follow-up can
 also be due for the episode as a whole. A saved decision remains on this
 device. A receipt confirms delivery. A storyboard pass requires the
 receiver's decision on this edition of this cut. A pass does not certify

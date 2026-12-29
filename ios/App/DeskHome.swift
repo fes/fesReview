@@ -768,7 +768,7 @@ struct DeskHome: View {
                 if step.phase != .review {
                   Text("Step follow-up · \(due.formatted())")
                     .font(.caption).foregroundStyle(due < Date() ? Color.orange : Color.secondary)
-                  Text("No repeat submission needed.").font(.caption)
+                  Text("Check separate review requests below.").font(.caption)
                 }
               }
             }

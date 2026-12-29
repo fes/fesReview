@@ -169,7 +169,8 @@ struct DeskHome: View {
         lane = state
         let task = desk.currentWork(row)
         if let art = doc.artworkReviews?[row.id] {
-          status = state == .sent ? "Artwork sent · Check production receipt" : state == .access ? "Producer access required" : art.title
+          if let event = desk.artworkEvent(row, art) { status = desk.transferStatus(event) }
+          else { status = state == .access ? "Producer access required" : art.title }
         } else if let task, task.shotStage != nil || task.dispatchStage != nil, state == .production || state == .stale {
           status = (state == .stale ? "Overdue · " : "") + task.productionTask
         } else if state == .review, let task, task.reviewerAction {
@@ -756,6 +757,23 @@ struct DeskHome: View {
             Text(group.title).font(.title2.bold())
           }.padding(.vertical, 4)
         }
+        ForEach(group.current) { row in
+          if let step = doc.executionV1?[row.id] {
+            Section("Last reported step") {
+              VStack(alignment: .leading, spacing: 6) {
+                Text("\(row.title) · R\(row.revision)").font(.caption).foregroundStyle(.secondary)
+                Text(step.phase.title).font(.headline)
+                Text(verbatim: step.next)
+                let due = Date(timeIntervalSince1970: Double(step.due))
+                if step.phase != .review {
+                  Text("Step follow-up · \(due.formatted())")
+                    .font(.caption).foregroundStyle(due < Date() ? Color.orange : Color.secondary)
+                  Text("Check separate review requests below.").font(.caption)
+                }
+              }
+            }
+          }
+        }
         if let focus {
           Section("Selected note") { entry(focus, fromInbox: false) }
         }
@@ -868,7 +886,7 @@ struct DeskHome: View {
           } else if item.decisionMode != nil, let status = desk.decisionStatus(item),
             desk.doc?.requests[item.id]?.state == .action
           {
-            Label(status, systemImage: status == "Decision received" ? "checkmark.circle" : "clock").font(.caption.bold())
+            Label(status, systemImage: status == "Decision received" ? "tray" : "clock").font(.caption.bold())
               .foregroundStyle(.secondary)
           } else if let work = desk.doc?.work?.first(where: { $0.item == item.id }) {
             let prepared = desk.currentWork(item)?.isArchive != true && !desk.restricted(item, "audio") && desk.takesReady(item)

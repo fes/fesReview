@@ -215,11 +215,22 @@ class ReviewTest(unittest.TestCase):
         doc = r.publish(self.root, spec)
         row = doc["items"][-1]
         self.assertEqual(row["decisionMode"], "draft-v1")
+        r.put(self.root / "production.json", r.encode(dict(doc, acknowledgments={"event":"a"*64})), replace=True)
+        self.assertEqual({"event":"a"*64}, r.publish(self.root, spec)["acknowledgments"])
+        managed = dict(doc, acknowledgments={"event":"a"*64},
+                       applications={"event":dict(state="held",sha256="a"*64)})
+        r.put(self.root / "production.json", r.encode(managed), replace=True)
+        with self.assertRaisesRegex(ValueError, "original receiver"):
+            r.publish(self.root, spec)
+        self.assertEqual(doc["items"], r.publish(self.root, spec, stage_only=True)["items"])
+        self.assertEqual(managed, r.load(self.root))
         event = dict(self.event, action="decision", item="draft", text="Check pacing")
         anchor = event["anchor"] = dict(decision="pass", reviewed="draft-v1")
         with self.assertRaises(ValueError):
             r.event_check(event, doc)
         r.event_check(dict(event, text="Approve for draft"), doc)
+        with self.assertRaises(ValueError):
+            r.event_check(dict(event, text="Approve for draft", anchor=dict(anchor,block="A",quote="A door opens.")), doc)
         for choice in ("notes", "check", "uncertain", "rework"):
             anchor.update(decision=choice)
             anchor.pop("note", None)
@@ -512,6 +523,12 @@ class WorkListTests(unittest.TestCase):
             row = next(i for i in doc["items"] if i["id"] == "words-2")
             row["kind"] = "direction"
             doc["work"] = [dict(item=row["id"], state="waiting", label="Dispatch")]
+            progress = dict(revision=row["revision"], phase="retry", next="Check the saved output.", since=1, due=120)
+            r.validate(dict(doc, executionV1={row["id"]:progress}))
+            for change in (dict(revision=999), dict(phase="approved"), dict(next=""),
+                           dict(due=1), dict(since=True), dict(grant=True)):
+                with self.assertRaises(ValueError):
+                    r.validate(dict(doc, executionV1={row["id"]:dict(progress, **change)}))
             job = dict(key="f"*64, state="ready", shots=7)
             doc["pictureDispatch"] = {row["id"]:job}
             r.validate(doc)

@@ -383,3 +383,18 @@ After requesting a private listen, sync again. If **Approve private copy** appea
 Sync and open the episode from My Work. Open **Review reference plan** to check the coverage of proposed storyboard sources, or **Review script repair plan** to see what the editor needs to revisit. Pass to request the described private planning work or send a concern. Neither choice approves artwork, a script, a recording order or spending. After saving, sync for the verified result. A saved response and a production result are separate. A role restriction needs an authorized producer on a paired device.
 
 The studio accepts only a single linked producer form for the same episode and revision. Keep the prior snapshot on a partial refresh. Reopening a plan after saving must show the pending return. A changed plan requires its own decision.
+
+### Checking progress after a decision
+
+Open the episode. **Last reported step** describes the task at the last sync.
+The step follow-up date applies to production tasks. A reviewer has no automatic deadline. A production follow-up can
+also be due for the episode as a whole. A saved decision remains on this
+device. A receipt confirms delivery. A storyboard pass requires the
+receiver's decision on this edition of this cut. A pass does not certify
+the next production task. Sync to see a later result without voting again.
+
+The optional executionV1 map is read-only. Each key identifies a waiting
+direction item. Each entry carries its revision, phase, a short next step
+and Unix seconds for since and due. Omit the map on older exchanges.
+Managed libraries must refresh through their receiver, which stages the
+new index and restores verified results before replacing the old index.

@@ -1935,8 +1935,21 @@
             doc?.processingDevices = []
             guard decisionRestricted(producer) else { throw ReviewError("Missing pairing allowed a decision.") }
             doc = assigned
-            let clean = try DeskItem.DecisionMode.stage.submission("pass", reviewed: true, comment: "",
-              anchor: ["block":"line", "quote":"Check timing"])
+            let playback = ["file":"compare.m4a", "seconds":"21", "layer":"0", "opacity":"1", "x":"0", "y":"0"]
+            let mode = DeskItem.DecisionMode.stage
+            for context in [playback, ["file":"clip.mp4"], ["block":"line", "quote":"Check timing"],
+                            ["camera":"1", "object":"2", "point":"3", "hidden":"4", "seconds":"5"]] {
+              let pass = try mode.submission("pass", reviewed: true, comment: "", anchor: context)
+              let hold = try mode.submission("notes", reviewed: true, comment: "Keep the pause", anchor: context)
+              guard pass.anchor == ["reviewed":"stage-v1","decision":"pass"],
+                hold.anchor["note"] == "Keep the pause", hold.anchor["decision"] == "notes",
+                context.allSatisfy({ hold.anchor[$0.key] == $0.value })
+              else { throw ReviewError("Position changed a decision or disappeared from feedback.") }
+            }
+            let marked = try mode.submission("pass", reviewed: true, comment: "", anchor: ["marks":"annotation"])
+            guard (try? add(producer, action: "decision", text: marked.text, anchor: marked.anchor)) == nil
+            else { throw ReviewError("An annotated pass must be rejected.") }
+            let clean = try mode.submission("pass", reviewed: true, comment: "", anchor: playback)
             guard decisionStatus(producer) == nil, clean.anchor == ["reviewed":"stage-v1", "decision":"pass"],
               (try? add(producer, action: "decision", text: clean.text, anchor: clean.anchor, attachments: [check + ".m4a"])) == nil
             else { throw ReviewError("The assigned producer must be able to decide without research access.") }

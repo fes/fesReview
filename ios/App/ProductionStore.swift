@@ -1156,7 +1156,10 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
       let item = doc.items.first(where: { $0.id == parent }), work.motion?.shots == rows.count,
       (1...500).contains(rows.count), Set(rows.map(\.shot)).count == rows.count,
       DeskStore.blob(key + ".jpg"), !owners.isEmpty, Set(owners).count == owners.count,
-      owners.allSatisfy({ doc.processingDevices?.contains($0) == true && doc.administration?.admins.contains($0) == true })
+      owners.allSatisfy({ device in
+        doc.processingDevices?.contains(device) == true && doc.administration?.admins.contains(device) == true &&
+          doc.administration?.members.contains { $0.id == device && $0.enabled && $0.owner } == true
+      })
       else { return false }
     let groups = Dictionary(grouping: rows, by: \.gallery)
     return groups.count == work.sceneCount && Set(rows.map(\.scene)).count == groups.count && groups.allSatisfy { id, group in
@@ -1200,7 +1203,47 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
   }
 }
 
+// A snapshot for the reviewer. It carries no decision, command or capability.
+struct ExecutionSummary: Codable {
+  enum Phase: String, Codable {
+    case review, queued, running, retry, verify, reconcile, operatorWork = "operator"
+    var title: String {
+      switch self {
+      case .review: "Review needed"
+      case .queued: "Queued for automatic work"
+      case .running: "Production working"
+      case .retry: "Automatic retry scheduled"
+      case .verify: "Checking the result"
+      case .reconcile: "Production must confirm the result"
+      case .operatorWork: "Waiting for production"
+      }
+    }
+  }
+  var revision: Int
+  let phase: Phase
+  let next: String
+  let since, due: Int
+}
+extension ExecutionSummary {
+  init(from decoder: Decoder) throws {
+    let keys = try decoder.container(keyedBy: PictureDispatch.Field.self)
+    guard Set(keys.allKeys.map(\.stringValue)) == ["revision","phase","next","since","due"] else {
+      throw ReviewError("Unknown progress fields.")
+    }
+    let data = try decoder.container(keyedBy: CodingKeys.self)
+    revision = try data.decode(Int.self, forKey: .revision)
+    phase = try data.decode(Phase.self, forKey: .phase)
+    next = try data.decode(String.self, forKey: .next)
+    since = try data.decode(Int.self, forKey: .since)
+    due = try data.decode(Int.self, forKey: .due)
+    guard since > 0, since < due, due < 100_000_000_000, (1...150).contains(next.utf8.count),
+          next.utf8.allSatisfy({ (32...126).contains($0) }), !next.allSatisfy(\.isWhitespace)
+    else { throw ReviewError("Invalid progress.") }
+  }
+}
+
 struct DeskManifest: Codable {
+  var executionV1: [String: ExecutionSummary]? = nil
   var artworkReviews: [String: ArtworkReview]? = nil
   var productionWork: [String: ProductionWork]? = nil
   func preview(for row: DeskItem) -> DeskItem? {
@@ -1412,6 +1455,10 @@ struct DeskStore {
               && ids.count <= lines.count && Set(ids).isSubset(of: lines)
           }) else { throw bad }
       }
+    }
+    for (id, step) in doc.executionV1 ?? [:] {
+      guard requests[id]?.state == .waiting, let row = doc.items.first(where: { $0.id == id }),
+            row.kind == "direction", row.decisionMode == nil, step.revision == row.revision else { throw bad }
     }
     for (item, work) in doc.productionWork ?? [:] {
       guard requests[item]?.state == .waiting, let row = doc.items.first(where: { $0.id == item }),
@@ -2251,7 +2298,7 @@ final class ProductionDesk: ObservableObject {
       return .init(choice: .conflict, received: published == .conflict,
                    detail: "Ask production to reconcile the decisions before proceeding.")
     }
-    if published != nil || events.contains(where: { received($0) }) {
+    if published != nil {
       return .init(choice: choice, received: true, detail: "Received by production · R\(cut.revision)")
     }
     guard let event = events.first else { return nil }
@@ -2273,7 +2320,10 @@ final class ProductionDesk: ObservableObject {
           && $0.item == row.id && $0.revision == row.revision
       })
     else { return decisionRestricted(row) ? "Access needed · Ask the owner to check your role." : nil }
-    if received(event) { return "Decision received" }
+    if received(event) {
+      if confirmedResult(event, delivered: true) != nil { return transferStatus(event) }
+      return "Decision received"
+    }
     return indexOnly && autoLink == nil ? "Decision saved · Export feedback" : "Decision saved · Awaiting receipt"
   }
 

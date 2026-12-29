@@ -1038,7 +1038,7 @@
             for (state, label) in outcomes {
               applied.applications = [event.id: ApplicationResult(state: state, sha256: hash)]
               doc = try DeskStore.manifest(JSONEncoder().encode(applied))
-              guard transferStatus(event).contains(label) else { throw ReviewError("Wrong application result.") }
+              guard transferStatus(event).contains(label), decisionStatus(row) == transferStatus(event) else { throw ReviewError("Wrong application result.") }
             }
             applied.applications = nil
             doc = try DeskStore.manifest(JSONEncoder().encode(applied))
@@ -2005,7 +2005,24 @@
             for _ in 0..<2 { notes.append(boardVote(board.media[0].file, board.revision, "pass")) }
             guard storyboardReview(reference)?.choice == .pass, storyboardReview(board)?.received == false,
                   decisionStatus(board) == "Storyboard pass saved" else { throw ReviewError("Missing saved storyboard result.") }
+            let boardSubmission = notes.last!
+            let payload = try JSONEncoder().encode(boardSubmission)
+            let eventURL = file("event-\(boardSubmission.id).json")
+            let proofURL = file("receipt-\(boardSubmission.id).json")
+            try payload.write(to: eventURL)
+            let proof = DeskStore.Receipt(event: boardSubmission.id, sha256: DeskStore.hash(payload))
+            try DeskStore.acceptReceipt(JSONEncoder().encode(proof), id: boardSubmission.id, in: root)
+            guard storyboardReview(board)?.received == false else { throw ReviewError("Receipt became a pass.") }
+            try FileManager.default.removeItem(at: proofURL)
+            try FileManager.default.removeItem(at: eventURL)
             notes = savedNotes
+            var progress = withBoard
+            progress.executionV1 = [reference.id: .init(revision: reference.revision, phase: .verify,
+              next: "Inspect output", since: 10, due: 20)]
+            _ = try DeskStore.manifest(JSONEncoder().encode(progress))
+            progress.executionV1?[reference.id]?.revision += 1
+            guard (try? DeskStore.manifest(JSONEncoder().encode(progress))) == nil
+            else { throw ReviewError("Progress crossed revisions.") }
             withBoard.productionWork?[reference.id]?.boardReview = .pass
             withBoard.productionWork?[reference.id]?.sceneCount = 2
             let extraMotion = Data(#"{"shots":7,"briefs":2,"references":0,"prompts":0,"clips":0,"other":1}"#.utf8)

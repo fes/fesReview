@@ -660,6 +660,19 @@ def validate(doc):
         and result["state"] in ("applied", "held", "pending", "superseded", "rejected")
         for event, result in applications.items()
     ), "Invalid application summary")
+    progress = doc.get("executionV1", {})
+    need(isinstance(progress, dict), "Invalid progress")
+    for key, step in progress.items():
+        row = items.get(key, {})
+        need(key in waiting and row.get("kind") == "direction" and "decisionMode" not in row
+             and isinstance(step, dict)
+             and set(step) == {"revision", "phase", "next", "since", "due"}
+             and all(type(step[k]) is int and 0 < step[k] < 100_000_000_000
+                     for k in ("since", "due", "revision"))
+             and row["revision"] == step["revision"] and step["since"] < step["due"]
+             and step["phase"] in ("review", "queued", "running", "retry", "verify", "reconcile", "operator")
+             and isinstance(step["next"], str) and re.fullmatch(r"[ -~]{1,150}", step["next"])
+             and step["next"].strip(), "Invalid execution summary")
     validate_artwork(doc, items, waiting)
     done = set()
     for key, parents in links.items():
@@ -673,7 +686,7 @@ def load(root):
     return doc
 
 
-def publish(root, spec):
+def publish(root, spec, *, stage_only=False):
     root.mkdir(parents=True, exist_ok=True)
     need(
         root != spec.parent and root not in spec.parents,
@@ -684,6 +697,10 @@ def publish(root, spec):
     doc = dict(version=1, id=raw["id"], title=raw["title"], items=[])
     if old:
         need(old["id"] == doc["id"], "Different library")
+        need(stage_only or not any(k in old for k in (
+            "applications", "productionWork", "artworkReviews", "executionV1", "administration",
+            "producerStages", "productionRecovery", "processingDevices")),
+            "Refresh this managed library through its original receiver")
         doc["items"].extend(old["items"])
     if "work" in raw:
         doc["work"] = raw["work"]
@@ -737,7 +754,8 @@ def publish(root, spec):
     need(len(encode(doc)) <= 16000000, "Split this library into smaller indexes")
     for name, path in copies.items():
         put(root / name, path)
-    put(root / "production.json", encode(doc), replace=True)
+    if not stage_only:
+        put(root / "production.json", encode(doc), replace=True)
     return doc
 
 
@@ -786,7 +804,7 @@ def event_check(event, doc):
                 or (choice == "check" and mode == "draft-v1")
             )
             and (
-                ("note" not in anchor and event["text"] == approval)
+                (set(anchor) == {"reviewed", "decision"} and event["text"] == approval)
                 if choice == "pass"
                 else anchor.get("note") == event["text"]
             )

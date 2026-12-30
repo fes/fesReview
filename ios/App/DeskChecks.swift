@@ -888,6 +888,7 @@
         let payload = try redraw.payload(choices)
         let entries = try JSONDecoder().decode([[String]].self, from: Data(payload.utf8))
         guard entries[0] == ["art00",panels[0].file,pick], redraw.pending(entries, refused: false),
+              !offer.pending([entries[0]], refused: false),
               redraw.restore(redraw.draft(choices)) == choices, offer.restore(redraw.draft(choices)) == ["art12":"replace"],
               (try? redraw.payload(["art01":pick])) == nil else { throw ReviewError("Incorrect artwork revision.") }
       }

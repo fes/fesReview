@@ -1251,7 +1251,7 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
   }
   func pending(_ entries: [[String]], refused: Bool) -> Bool {
     !refused && entries.contains { p in
-      p.count == 3 && rows.contains { $0.shot == p[0] && $0.file == p[1] && $0.choice == nil }
+      p.count == 3 && rows.contains { $0.shot == p[0] && $0.file == p[1] && $0.allows(p[2]) }
     }
   }
   func payload(_ picks: [String:String]) throws -> String {

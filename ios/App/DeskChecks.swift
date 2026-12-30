@@ -799,6 +799,39 @@
       else { throw ReviewError("Earlier feedback was applied to a replacement form.") }
     }
 
+    private func checkArtworkCache() throws {
+      let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: folder) }
+      let renderer = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 8))
+      func jpeg(_ color: UIColor) -> Data {
+        renderer.jpegData(withCompressionQuality: 0.9) { context in
+          color.setFill()
+          context.fill(CGRect(x: 0, y: 0, width: 12, height: 8))
+        }
+      }
+      let current = jpeg(.red), old = jpeg(.blue)
+      let file = DeskStore.hash(current) + ".jpg"
+      let version = ArtworkReview.Panel.Version(gallery: "early", file: DeskStore.hash(old) + ".jpg",
+                                                shot: "a", scene: "1", number: 0, total: 1)
+      let art = ArtworkReview(key: "sample", owners: ["test"], rows: [
+        .init(shot: "a", scene: "1", gallery: "new", file: file, suggestion: .check, previous: [version]),
+        .init(shot: "b", scene: "1", gallery: "new", file: file, suggestion: .check)])
+      let picks = ["a":version.pick, "b":"replace"]
+      let saved = art.draft(picks)
+      try current.write(to: folder.appendingPathComponent(file))
+      let target = folder.appendingPathComponent(version.file)
+      for data in [nil, current, old] {
+        try data?.write(to: target)
+        let available = art.available(art.restore(saved), at: folder)
+        guard available == (data == old ? picks : ["b":"replace"]), art.restore(saved) == picks else {
+          throw ReviewError("Missing or damaged artwork changed the saved batch.")
+        }
+      }
+      try FileManager.default.removeItem(at: folder.appendingPathComponent(file))
+      guard art.available(picks, at: folder).isEmpty else { throw ReviewError("Missing latest image accepted.") }
+    }
+
     private func checkShotLink(_ source: DeskManifest, _ parent: DeskItem, _ device: String,
                                _ grant: DeskStep, _ key: String) throws {
       let prior = doc, events = notes
@@ -831,6 +864,57 @@
         acknowledgments: nil, processingDevices: [device], version: 1, id: source.id,
         title: source.title, items: source.items + checks)
       doc = try DeskStore.manifest(JSONEncoder().encode(gallery))
+      let earlier = ["original","revision"].enumerated().map { i, id in
+        DeskItem(id: id, subject: id, title: id, kind: "direction", show: parent.show, season: parent.season,
+          episode: parent.episode, details: "", revision: parent.revision, refs: [parent.id,ready.preview!],
+          blocks: [.init(id: "line", text: "Pose")], questions: nil, decisionMode: nil,
+          media: [.init(file: String(repeating: String(7+i), count: 64) + ".jpg", label: "Pose 0")] +
+            Array(checks[0].media.dropFirst()), reviewAccess: nil)
+      }
+      var revised = panels
+      revised[0].previous = earlier.enumerated().map { i, card in
+        .init(gallery: card.id, file: card.media[0].file, shot: "art00", scene: "art0", number: i, total: 2)
+      }
+      let redraw = ArtworkReview(key: key, owners: [device], rows: revised)
+      var archive = DeskManifest(artworkReviews: [parent.id:redraw], productionWork: [parent.id: ready],
+        pictureDispatch: source.pictureDispatch, administration: source.administration,
+        work: (gallery.work ?? []) + earlier.map { .init(item: $0.id, label: "Scene", state: .library) },
+        acknowledgments: nil, processingDevices: [device], version: 1, id: source.id,
+        title: source.title, items: gallery.items + earlier)
+      _ = try DeskStore.manifest(JSONEncoder().encode(archive))
+      for card in earlier {
+        let pick = card.id + ":" + card.media[0].file
+        let choices = ["art00":pick, "art12":"replace"]
+        let payload = try redraw.payload(choices)
+        let entries = try JSONDecoder().decode([[String]].self, from: Data(payload.utf8))
+        guard entries[0] == ["art00",panels[0].file,pick], redraw.pending(entries, refused: false),
+              !offer.pending([entries[0]], refused: false),
+              redraw.restore(redraw.draft(choices)) == choices, offer.restore(redraw.draft(choices)) == ["art12":"replace"],
+              (try? redraw.payload(["art01":pick])) == nil else { throw ReviewError("Incorrect artwork revision.") }
+      }
+      var duplicate = panels[0]
+      duplicate.previous = earlier.enumerated().map { i, card in
+        .init(gallery: card.id, file: panels[0].file, shot: "art00", scene: "art0", number: i, total: 2)
+      }
+      let distinct = duplicate.previous!.map(\.pick)
+      guard distinct[0] != distinct[1], duplicate.summary(distinct[1]) == "Use Redraw 1",
+            duplicate.summary(distinct[0]) == "Use Original", duplicate.summary("keep") == "Use latest",
+            !duplicate.allows(panels[0].file) else { throw ReviewError("Repeated artwork lost its version.") }
+      let list = revised[0].previous!
+      for invalid in [Array(list.reversed()), Array(list.prefix(1))] {
+        var bad = revised
+        bad[0].previous = invalid
+        archive.artworkReviews?[parent.id] = ArtworkReview(key: key, owners: [device], rows: bad)
+        guard (try? DeskStore.manifest(JSONEncoder().encode(archive))) == nil else {
+          throw ReviewError("Incorrect artwork history order.")
+        }
+      }
+      try checkArtworkCache()
+      revised[1].previous = revised[0].previous
+      archive.artworkReviews?[parent.id] = ArtworkReview(key: key, owners: [device], rows: revised)
+      guard (try? DeskStore.manifest(JSONEncoder().encode(archive))) == nil else {
+        throw ReviewError("Artwork history crossed panel slots.")
+      }
       var disabled = try JSONSerialization.jsonObject(with: JSONEncoder().encode(gallery)) as! [String:Any]
       var directory = disabled["administration"] as! [String:Any]
       var members = directory["members"] as! [[String:Any]]

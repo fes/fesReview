@@ -1148,6 +1148,23 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
     let suggestion: Suggestion
     var flagged: Bool? = nil
     var choice: Choice? = nil
+    struct Version: Codable, Equatable {
+      let gallery, file, shot, scene: String
+      let number, total: Int
+      var pick: String { gallery + ":" + file }
+    }
+    var previous: [Version]? = nil
+    func allows(_ pick: String) -> Bool {
+      choice == nil && (pick == "keep" || pick == "replace" || previous?.contains { $0.pick == pick } == true)
+    }
+    func name(_ index: Int) -> String {
+      index == 0 ? "Original" : "Redraw \(index)"
+    }
+    func summary(_ pick: String) -> String {
+      if pick == "replace" { return "Request redraw" }
+      if let index = previous?.firstIndex(where: { $0.pick == pick }) { return "Use " + name(index) }
+      return previous == nil ? "Use image" : "Use latest"
+    }
     var id: String { shot }
   }
   let key: String
@@ -1179,8 +1196,22 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
         doc.requests[id]?.state == .library, card.show == item.show, card.season == item.season,
         card.episode == item.episode, card.revision == item.revision, card.kind == "direction",
         card.media.map(\.file) == group.map(\.file), Set(group.map(\.scene)).count == 1 else { return false }
-      return group.allSatisfy { panel in
-        DeskStore.blob(panel.file) && panel.file.hasSuffix(".jpg") &&
+      return group.enumerated().allSatisfy { index, panel in
+        if let versions = panel.previous {
+          var seen = Set([id])
+          guard panel.choice == nil, (1...64).contains(versions.count) else { return false }
+          for (n, version) in versions.enumerated() {
+            guard version.shot == panel.shot, version.scene == panel.scene, version.number == n,
+              version.total == versions.count, seen.insert(version.gallery).inserted, DeskStore.blob(version.file), version.file.hasSuffix(".jpg"),
+              let prior = doc.items.first(where: { $0.id == version.gallery }),
+              doc.requests[prior.id]?.state == .library, prior.kind == card.kind, prior.refs == card.refs,
+              prior.show == card.show, prior.season == card.season, prior.episode == card.episode,
+              prior.revision == card.revision, prior.media.count == group.count,
+              prior.media[index].label == card.media[index].label, prior.media[index].file == version.file
+              else { return false }
+          }
+        }
+        return DeskStore.blob(panel.file) && panel.file.hasSuffix(".jpg") &&
         panel.shot.range(of: #"^[A-Za-z0-9_.-]{1,96}\z"#, options: .regularExpression) != nil &&
         panel.scene.range(of: #"^[A-Za-z0-9_.-]{1,32}\z"#, options: .regularExpression) != nil
       }
@@ -1189,7 +1220,7 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
   func draft(_ picks: [String:String]) -> [String:[String]] {
     var saved = [String:[String]]()
     for panel in rows where panel.choice == nil {
-      if let pick = picks[panel.shot] { saved[panel.shot] = [panel.file, pick] }
+      if let pick = picks[panel.shot], panel.allows(pick) { saved[panel.shot] = [panel.file, pick] }
     }
     return saved
   }
@@ -1197,19 +1228,36 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
     var result = [String:String]()
     for panel in rows where panel.choice == nil {
       if let pair = saved[panel.shot], pair.count == 2, pair[0] == panel.file,
-         ["keep","replace"].contains(pair[1]) { result[panel.shot] = pair[1] }
+         panel.allows(pair[1]) { result[panel.shot] = pair[1] }
     }
     return result
   }
+  static func verifiedImage(_ file: String, at dir: URL) -> Data? {
+    guard DeskStore.blob(file), file.hasSuffix(".jpg"),
+      let data = try? DeskStore.bytes(dir.appendingPathComponent(file)),
+      DeskStore.hash(data) + ".jpg" == file, UIImage(data: data) != nil else { return nil }
+    return data
+  }
+  func available(_ picks: [String:String], at dir: URL) -> [String:String] {
+    var verified = [String:String]()
+    for row in rows {
+      guard let value = picks[row.shot], row.allows(value),
+        Self.verifiedImage(row.file, at: dir) != nil else { continue }
+      if let earlier = row.previous?.first(where: { $0.pick == value }),
+         Self.verifiedImage(earlier.file, at: dir) == nil { continue }
+      verified[row.shot] = value
+    }
+    return verified
+  }
   func pending(_ entries: [[String]], refused: Bool) -> Bool {
     !refused && entries.contains { p in
-      p.count == 3 && rows.contains { $0.shot == p[0] && $0.file == p[1] && $0.choice == nil }
+      p.count == 3 && rows.contains { $0.shot == p[0] && $0.file == p[1] && $0.allows(p[2]) }
     }
   }
   func payload(_ picks: [String:String]) throws -> String {
     let selected = rows.filter { picks[$0.shot] != nil }
     guard !conflicted, !selected.isEmpty, selected.count == picks.count,
-      selected.allSatisfy({ $0.choice == nil && ["keep","replace"].contains(picks[$0.shot] ?? "") })
+      selected.allSatisfy({ $0.allows(picks[$0.shot] ?? "") })
     else { throw ReviewError("Sync and check the remaining artwork choices.") }
     return String(decoding: try JSONEncoder().encode(selected.map { [$0.shot, $0.file, picks[$0.shot]!] }), as: UTF8.self)
   }
@@ -3026,7 +3074,7 @@ extension ProductionDesk {
     guard artworkAccess(item, art), artworkEvent(item, art) == nil else {
       throw ReviewError("Sync and check the current assignment and producer access.")
     }
-    let keep = picks.values.filter { $0 == "keep" }.count
+    let keep = picks.values.filter { $0 != "replace" }.count
     try add(item, action: "note", text: "Artwork · Use \(keep) · Replace \(picks.count - keep)",
             anchor: ["artworkV1": art.key, "picks": try art.payload(picks)])
   }

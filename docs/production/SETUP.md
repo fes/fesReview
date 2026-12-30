@@ -398,3 +398,9 @@ direction item. Each entry carries its revision, phase, a short next step
 and Unix seconds for since and due. Omit the map on older exchanges.
 Managed libraries must refresh through their receiver, which stages the
 new index and restores verified results before replacing the old index.
+
+### Choose a previous illustration
+
+Open **Review artwork** and find the shot. On an open redraw, expand **Previous versions** beneath the latest image. Compare the original or a numbered redraw with the latest. Choose the version to use, or choose **Request redraw**. Browsing leaves your saved choice alone. Use **Undo** to clear it.
+
+**Review and send** includes available choices across scenes. Check the totals, then choose **Send artwork choices**. Missing images stay saved for a retry. Sync for confirmation. A conflicting choice needs production review. The selection covers the reference image only. Generation and spending require separate permission. Earlier versions appear when the production desk supplies a verified history for that shot.

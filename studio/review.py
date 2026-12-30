@@ -243,7 +243,7 @@ def validate_artwork(doc, items, waiting):
              and len(set(owners)) == len(owners), "Check artwork authority")
         groups, shots = {}, set()
         for row in art["rows"]:
-            need(isinstance(row, dict) and set(row) - {"flagged","choice"} ==
+            need(isinstance(row, dict) and set(row) - {"flagged","choice","previous"} ==
                  {"shot","scene","file","gallery","suggestion"}
                  and all(isinstance(row[k],str) for k in ("shot","scene","file","gallery"))
                  and re.fullmatch("[A-Za-z0-9_.-]{1,96}", row["shot"]) and row["shot"] not in shots
@@ -262,6 +262,30 @@ def validate_artwork(doc, items, waiting):
                  and len({r["scene"] for r in rows}) == 1
                  and [m["file"] for m in card["media"]] == [r["file"] for r in rows],
                  "Check artwork edition and media")
+            for index, row in enumerate(rows):
+                if "previous" not in row:
+                    continue
+                versions = row["previous"]
+                need("choice" not in row and isinstance(versions,list) and 0 < len(versions) <= 64,
+                     "Check artwork history")
+                seen = {key}
+                for number, version in enumerate(versions):
+                    need(isinstance(version,dict) and set(version) == {"gallery","file","shot","scene","number","total"}
+                         and version["shot"] == row["shot"] and version["scene"] == row["scene"]
+                         and type(version["number"]) is int and version["number"] == number
+                         and type(version["total"]) is int and version["total"] == len(versions)
+                         and isinstance(version["gallery"],str) and version["gallery"] not in seen
+                         and isinstance(version["file"],str) and re.fullmatch(r"[a-f0-9]{64}\.jpg",version["file"]),
+                         "Check previous panel")
+                    seen.add(version["gallery"])
+                    previous = items.get(version["gallery"])
+                    need(previous and states.get(version["gallery"]) == "library"
+                         and all(previous[k] == card[k] for k in ("kind","refs","show","season","episode","revision"))
+                         and len(previous["media"]) == len(rows)
+                         and previous["media"][index]["file"] == version["file"]
+                         and previous["media"][index]["label"] == card["media"][index]["label"],
+                         "Check previous artwork gallery and slot")
+
 
 
 def validate(doc):

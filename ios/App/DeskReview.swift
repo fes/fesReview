@@ -441,7 +441,27 @@ struct DeskReview: View {
   }
 
   @ViewBuilder private func workControls(_ work: ProductionWork) -> some View {
-    if let art = desk.doc?.artworkReviews?[item.id] {
+    if let step = desk.boardHandoff(item) {
+      Text(step.phase.title).font(.headline)
+      Text(verbatim: step.next)
+      let due = Date(timeIntervalSince1970: Double(step.due))
+      if due <= activityTime {
+        Text("Production follow-up overdue since \(due.formatted())").font(.footnote).foregroundStyle(.orange)
+      } else {
+        Text("Follow-up due \(due.formatted())").font(.footnote)
+      }
+      if let event = desk.boardFollowUp(item) {
+        Text("Follow-up · " + desk.transferStatus(event)).font(.footnote)
+      } else if let key = work.key, step.phase == .operatorWork, desk.mayDeliver(item) {
+        Button("Follow up with production", systemImage: "flag") {
+          do { try desk.requestWork(item, key: key) } catch { self.error = error.localizedDescription }
+        }.buttonStyle(.bordered).disabled(desk.busy)
+        Text("Optional. Flags the delay without changing your review or spending credits.").font(.caption)
+      }
+      Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
+      addProductionDetails
+      handoff
+    } else if let art = desk.doc?.artworkReviews?[item.id] {
       if art.conflicted {
         Text(art.title).bold()
         Text("Two devices disagree. Production must check the signed choices before using this artwork.")
@@ -627,7 +647,9 @@ struct DeskReview: View {
       }
     } else if job.state == .complete {
       if let cut = desk.doc?.preview(for: item) {
-        storyboard(cut)
+        if desk.boardHandoff(item) != nil {
+          DisclosureGroup("Review submitted storyboard") { storyboard(cut) }
+        } else { storyboard(cut) }
         if result == nil { Text("Check the storyboard timing and sound.").font(.footnote) }
         Divider()
       } else {
@@ -679,8 +701,8 @@ struct DeskReview: View {
 
   private var handoff: some View {
     Button("Copy handoff for operator", systemImage: "doc.on.doc") {
-      let route = desk.doc?.steps?[item.id]?.kind == .inspect ? desk.doc?.requests[item.id]?.label ?? DeskStep.Kind.inspect.handoff :
-        desk.doc?.steps?[item.id]?.kind.handoff ?? "Inspect the assignment, returns and production diagnostics."
+      let route = desk.boardHandoff(item)?.next ?? (desk.doc?.steps?[item.id]?.kind == .inspect ? desk.doc?.requests[item.id]?.label ?? DeskStep.Kind.inspect.handoff :
+        desk.doc?.steps?[item.id]?.kind.handoff ?? "Inspect the assignment, returns and production diagnostics.")
       UIPasteboard.general.setItems([["public.utf8-plain-text":
         "\(item.path) · R\(item.revision) · \(route)"]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
       copiedHandoff = true

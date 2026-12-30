@@ -1148,17 +1148,20 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
     let suggestion: Suggestion
     var flagged: Bool? = nil
     var choice: Choice? = nil
-    struct Version: Codable, Equatable { let gallery, file: String }
+    struct Version: Codable, Equatable {
+      let gallery, file: String
+      var pick: String { gallery + ":" + file }
+    }
     var previous: [Version]? = nil
     func allows(_ pick: String) -> Bool {
-      choice == nil && (pick == "keep" || pick == "replace" || previous?.contains { $0.file == pick } == true)
+      choice == nil && (pick == "keep" || pick == "replace" || previous?.contains { $0.pick == pick } == true)
     }
     func name(_ index: Int) -> String {
       index == 0 ? "Original" : "Redraw \(index)"
     }
     func summary(_ pick: String) -> String {
       if pick == "replace" { return "Request redraw" }
-      if let index = previous?.firstIndex(where: { $0.file == pick }) { return "Use " + name(index) }
+      if let index = previous?.firstIndex(where: { $0.pick == pick }) { return "Use " + name(index) }
       return previous == nil ? "Use image" : "Use latest"
     }
     var id: String { shot }

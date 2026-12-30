@@ -848,7 +848,7 @@
         title: source.title, items: gallery.items + earlier)
       _ = try DeskStore.manifest(JSONEncoder().encode(archive))
       for card in earlier {
-        let pick = card.media[0].file
+        let pick = card.id + ":" + card.media[0].file
         let choices = ["art00":pick, "art12":"replace"]
         let payload = try redraw.payload(choices)
         let entries = try JSONDecoder().decode([[String]].self, from: Data(payload.utf8))
@@ -856,6 +856,12 @@
               redraw.restore(redraw.draft(choices)) == choices, offer.restore(redraw.draft(choices)) == ["art12":"replace"],
               (try? redraw.payload(["art01":pick])) == nil else { throw ReviewError("Incorrect artwork revision.") }
       }
+      var duplicate = panels[0]
+      duplicate.previous = earlier.map { .init(gallery: $0.id, file: panels[0].file) }
+      let distinct = duplicate.previous!.map(\.pick)
+      guard distinct[0] != distinct[1], duplicate.summary(distinct[1]) == "Use Redraw 1",
+            duplicate.summary(distinct[0]) == "Use Original", duplicate.summary("keep") == "Use latest",
+            !duplicate.allows(panels[0].file) else { throw ReviewError("Repeated artwork lost its version.") }
       revised[1].previous = revised[0].previous
       archive.artworkReviews?[parent.id] = ArtworkReview(key: key, owners: [device], rows: revised)
       guard (try? DeskStore.manifest(JSONEncoder().encode(archive))) == nil else {

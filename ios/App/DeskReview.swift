@@ -4102,19 +4102,19 @@ private struct PreviousArtwork: View {
   let pick: String?
   let choose: (String) -> Void
   @State private var expanded = false
-  @State private var index = 0
+  @State private var selected = ""
   @State private var preview: UIImage?
   @State private var loaded = ""
   @State private var retry = 0
 
   var body: some View {
     DisclosureGroup("Previous versions (\(versions.count))", isExpanded: $expanded) {
-      if expanded {
-        let version = versions[index]
+      if expanded, let version = versions.first(where: { $0.pick == selected }) ?? versions.first,
+         let index = versions.firstIndex(of: version) {
         VStack(alignment: .leading, spacing: 8) {
           if versions.count > 1 {
-            Picker("Compare", selection: $index) {
-              ForEach(versions.indices, id: \.self) { n in Text(row.name(n)).tag(n) }
+            Picker("Compare", selection: Binding(get: { version.pick }, set: { selected = $0 })) {
+              ForEach(Array(versions.enumerated()), id: \.element.pick) { n, item in Text(row.name(n)).tag(item.pick) }
             }.pickerStyle(.menu)
           } else { Text("Original").bold() }
           if loaded != version.file {
@@ -4122,16 +4122,16 @@ private struct PreviousArtwork: View {
           } else if let image = preview {
             Image(uiImage: image).resizable().scaledToFit().accessibilityLabel(row.name(index) + " for " + row.shot)
             Button {
-              choose(version.file)
+              choose(version.pick)
             } label: {
-              Label(row.summary(version.file), systemImage: pick == version.file ? "checkmark.circle.fill" : "circle")
+              Label(row.summary(version.pick), systemImage: pick == version.pick ? "checkmark.circle.fill" : "circle")
             }.buttonStyle(.bordered)
           } else {
             Text("This version couldn’t load. Check your connection and try again.")
             Button("Retry image") { retry += 1 }.buttonStyle(.bordered).disabled(desk.busy)
           }
         }
-        .task(id: version.gallery + String(retry)) {
+        .task(id: version.pick + String(retry)) {
           loaded = ""
           guard let card = desk.doc?.items.first(where: { $0.id == version.gallery }) else {
             preview = nil
@@ -4150,7 +4150,7 @@ private struct PreviousArtwork: View {
         }
       }
     }.onAppear {
-      index = versions.firstIndex { $0.file == pick } ?? 0
+      selected = pick ?? ""
     }
   }
 }
@@ -4195,10 +4195,12 @@ private struct ArtworkSheet: View {
     defer { checking = false }
     let dir = desk.root
     let saved = art.draft(picks)
+    let historical = Dictionary(art.rows.flatMap { ($0.previous ?? []).map { ($0.pick, $0.file) } },
+                                uniquingKeysWith: { first, _ in first })
     batch = await Task.detached {
       var verified = [String:String]()
       for (shot, pair) in saved {
-        let files = pair[1].hasSuffix(".jpg") ? pair : [pair[0]]
+        let files = [pair[0], historical[pair[1]]].compactMap { $0 }
         guard files.allSatisfy({ name in
           guard let data = try? DeskStore.bytes(dir.appendingPathComponent(name)) else { return false }
           return DeskStore.hash(data) + ".jpg" == name && UIImage(data: data) != nil

@@ -831,6 +831,36 @@
         acknowledgments: nil, processingDevices: [device], version: 1, id: source.id,
         title: source.title, items: source.items + checks)
       doc = try DeskStore.manifest(JSONEncoder().encode(gallery))
+      let earlier = ["original","revision"].enumerated().map { i, id in
+        DeskItem(id: id, subject: id, title: id, kind: "direction", show: parent.show, season: parent.season,
+          episode: parent.episode, details: "", revision: parent.revision, refs: [parent.id,ready.preview!],
+          blocks: [.init(id: "line", text: "Pose")], questions: nil, decisionMode: nil,
+          media: [.init(file: String(repeating: String(7+i), count: 64) + ".jpg", label: "Pose 0")] +
+            Array(checks[0].media.dropFirst()), reviewAccess: nil)
+      }
+      var revised = panels
+      revised[0].previous = earlier.map { .init(gallery: $0.id, file: $0.media[0].file) }
+      let redraw = ArtworkReview(key: key, owners: [device], rows: revised)
+      var archive = DeskManifest(artworkReviews: [parent.id:redraw], productionWork: [parent.id: ready],
+        pictureDispatch: source.pictureDispatch, administration: source.administration,
+        work: (gallery.work ?? []) + earlier.map { .init(item: $0.id, label: "Scene", state: .library) },
+        acknowledgments: nil, processingDevices: [device], version: 1, id: source.id,
+        title: source.title, items: gallery.items + earlier)
+      _ = try DeskStore.manifest(JSONEncoder().encode(archive))
+      for card in earlier {
+        let pick = card.media[0].file
+        let choices = ["art00":pick, "art12":"replace"]
+        let payload = try redraw.payload(choices)
+        let entries = try JSONDecoder().decode([[String]].self, from: Data(payload.utf8))
+        guard entries[0] == ["art00",panels[0].file,pick], redraw.pending(entries, refused: false),
+              redraw.restore(redraw.draft(choices)) == choices, offer.restore(redraw.draft(choices)) == ["art12":"replace"],
+              (try? redraw.payload(["art01":pick])) == nil else { throw ReviewError("Incorrect artwork revision.") }
+      }
+      revised[1].previous = revised[0].previous
+      archive.artworkReviews?[parent.id] = ArtworkReview(key: key, owners: [device], rows: revised)
+      guard (try? DeskStore.manifest(JSONEncoder().encode(archive))) == nil else {
+        throw ReviewError("Artwork history crossed panel slots.")
+      }
       var disabled = try JSONSerialization.jsonObject(with: JSONEncoder().encode(gallery)) as! [String:Any]
       var directory = disabled["administration"] as! [String:Any]
       var members = directory["members"] as! [[String:Any]]

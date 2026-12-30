@@ -4095,6 +4095,66 @@ struct SoundNotesReview: View {
   }
 }
 
+private struct PreviousArtwork: View {
+  @ObservedObject var desk: ProductionDesk
+  let row: ArtworkReview.Panel
+  let versions: [ArtworkReview.Panel.Version]
+  let pick: String?
+  let choose: (String) -> Void
+  @State private var expanded = false
+  @State private var index = 0
+  @State private var preview: UIImage?
+  @State private var loaded = ""
+  @State private var retry = 0
+
+  var body: some View {
+    DisclosureGroup("Previous versions (\(versions.count))", isExpanded: $expanded) {
+      if expanded {
+        let version = versions[index]
+        VStack(alignment: .leading, spacing: 8) {
+          if versions.count > 1 {
+            Picker("Compare", selection: $index) {
+              ForEach(versions.indices, id: \.self) { n in Text(row.name(n)).tag(n) }
+            }.pickerStyle(.menu)
+          } else { Text("Original").bold() }
+          if loaded != version.file {
+            ProgressView("Loading image…")
+          } else if let image = preview {
+            Image(uiImage: image).resizable().scaledToFit().accessibilityLabel(row.name(index) + " for " + row.shot)
+            Button {
+              choose(version.file)
+            } label: {
+              Label(row.summary(version.file), systemImage: pick == version.file ? "checkmark.circle.fill" : "circle")
+            }.buttonStyle(.bordered)
+          } else {
+            Text("This version couldn’t load. Check your connection and try again.")
+            Button("Retry image") { retry += 1 }.buttonStyle(.bordered).disabled(desk.busy)
+          }
+        }
+        .task(id: version.gallery + String(retry)) {
+          loaded = ""
+          guard let card = desk.doc?.items.first(where: { $0.id == version.gallery }) else {
+            preview = nil
+            loaded = version.file
+            return
+          }
+          await desk.open(card, navigate: false)
+          let url = desk.root.appendingPathComponent(version.file)
+          let data = await Task.detached { () -> Data? in
+            guard let bytes = try? DeskStore.bytes(url), DeskStore.hash(bytes) + ".jpg" == version.file else { return nil }
+            return bytes
+          }.value
+          guard !Task.isCancelled else { return }
+          preview = data.flatMap { UIImage(data: $0) }
+          loaded = version.file
+        }
+      }
+    }.onAppear {
+      index = versions.firstIndex { $0.file == pick } ?? 0
+    }
+  }
+}
+
 private struct ArtworkSheet: View {
   @ObservedObject var desk: ProductionDesk
   let item: DeskItem
@@ -4125,7 +4185,7 @@ private struct ArtworkSheet: View {
     ["artwork", desk.doc?.id ?? "", item.id, String(item.revision), art.key].joined(separator: "/")
   }
   private var saved: Int { art.rows.count - art.remaining }
-  private var keepCount: Int { batch.values.filter { $0 == "keep" }.count }
+  private var keepCount: Int { batch.values.filter { $0 != "replace" }.count }
   private func change(_ panel: ArtworkReview.Panel, _ value: String?) {
     picks[panel.shot] = value
     UserDefaults.standard.set(art.draft(picks), forKey: draftKey)
@@ -4138,8 +4198,11 @@ private struct ArtworkSheet: View {
     batch = await Task.detached {
       var verified = [String:String]()
       for (shot, pair) in saved {
-        guard let data = try? DeskStore.bytes(dir.appendingPathComponent(pair[0])),
-          DeskStore.hash(data) + ".jpg" == pair[0], UIImage(data: data) != nil else { continue }
+        let files = pair[1].hasSuffix(".jpg") ? pair : [pair[0]]
+        guard files.allSatisfy({ name in
+          guard let data = try? DeskStore.bytes(dir.appendingPathComponent(name)) else { return false }
+          return DeskStore.hash(data) + ".jpg" == name && UIImage(data: data) != nil
+        }) else { continue }
         verified[shot] = pair[1]
       }
       return verified
@@ -4172,6 +4235,7 @@ private struct ArtworkSheet: View {
   @ViewBuilder private func panel(_ row: ArtworkReview.Panel) -> some View {
     VStack(alignment: .leading, spacing: 9) {
       Text(row.shot).font(.headline)
+      if let versions = row.previous { Text("Latest · Redraw \(versions.count)").font(.subheadline.bold()) }
       if let image = images[row.file] {
         Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Reference and draft notes for " + row.shot)
         if let choice = row.choice {
@@ -4185,11 +4249,15 @@ private struct ArtworkSheet: View {
             HStack { choices(row) }
             VStack(alignment: .leading) { choices(row) }
           }
-
+          if let versions = row.previous {
+            PreviousArtwork(desk: desk, row: row, versions: versions, pick: picks[row.shot]) {
+              change(row, $0)
+            }
+          }
         }
       } else if !loading { Text("Panel unavailable") }
       if let pick = picks[row.shot] {
-        Text(pick == "keep" ? "Saved · Use image" : "Saved · Request redraw")
+        Text("Saved · " + row.summary(pick)).bold()
         Button("Undo") { change(row, nil) }.buttonStyle(.borderless)
       }
     }.padding(.vertical, 6)
@@ -4199,7 +4267,7 @@ private struct ArtworkSheet: View {
       Button {
         change(row, value)
       } label: {
-        Label(value == "keep" ? "Use image" : "Request redraw",
+        Label(row.summary(value),
               systemImage: picks[row.shot] == value ? "checkmark.circle.fill" : "circle")
       }.buttonStyle(.bordered).tint(picks[row.shot] == value ? Color.accent : Color.secondary)
     }
@@ -4270,7 +4338,9 @@ private struct ArtworkSheet: View {
             dismiss()
           } catch { message = error.localizedDescription }
         }
-      } message: { Text("\(picks.count - batch.count) unavailable choices will stay saved. No spending or rights approval.") }
+      } message: {
+        Text("\(batch.values.filter { $0.hasSuffix(".jpg") }.count) earlier versions selected. \(picks.count - batch.count) unavailable choices will stay saved. No spending or rights approval.")
+      }
     }
   }
 }

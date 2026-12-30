@@ -750,7 +750,7 @@ class ArtworkChecks(unittest.TestCase):
         device = "a"*64
         image = "c"*64 + ".jpg"
         parent = dict(show="Demo",season="",episode="E1",revision=2)
-        gallery = dict(parent,kind="direction",refs=["base","movie"],media=[dict(file=image)])
+        gallery = dict(parent,kind="direction",refs=["base","movie"],media=[dict(file=image,label="Shot")])
         items = dict(base=parent, gallery=gallery)
         panel = dict(shot="S1",scene="1",file=image,gallery="gallery",suggestion="check")
         doc = dict(artworkReviews=dict(base=dict(key="b"*64,owners=[device],rows=[panel])),
@@ -759,6 +759,19 @@ class ArtworkChecks(unittest.TestCase):
                    productionWork=dict(base=dict(dispatchStage="briefs",boardReview="pass",
                        preview="movie",sceneCount=1,motion=dict(shots=1))))
         r.validate_artwork(doc, items, {"base"})
+        original = "e"*64+".jpg"
+        items["old"] = dict(gallery,media=[dict(file=original,label="Shot")])
+        doc["work"].append(dict(item="old",state="library"))
+        panel["previous"] = [dict(gallery="old",file=original)]
+        r.validate_artwork(doc,items,{"base"})
+        for target,key,value in [(items["old"],"revision",1),(panel["previous"][0],"file",image),
+                                 (items["old"]["media"][0],"label","Other"),(panel,"previous",[]),
+                                 (panel,"previous",panel["previous"]*2),(doc["work"][1],"state","waiting")]:
+            old = target[key]
+            target[key] = value
+            with self.assertRaises(ValueError):
+                r.validate_artwork(doc,items,{"base"})
+            target[key] = old
         for target,key,value in [(gallery,"revision",1),(panel,"file","d"*64+".jpg"),
                                   (panel,"suggestion","generate"),(doc,"processingDevices",[])]:
             old = target[key]

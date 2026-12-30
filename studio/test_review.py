@@ -198,6 +198,18 @@ class ReviewTest(unittest.TestCase):
         pair["producerStages"]["stage"].reverse()
         self.assertEqual(both, r.stage_offers(pair))
         self.assertEqual(r.stage_offers(dict(doc, producerStages={"stage": []})), {})
+        multi = copy.deepcopy(doc)
+        other = dict(next(i for i in multi["items"] if i["id"] == "stage"), id="another", subject="another", title="Other")
+        multi["items"].append(other)
+        multi["work"].append(dict(item="another", state="action", label="Decide"))
+        multi["producerStages"]["another"] = ["device"]
+        snapshot = r.stage_offers(multi)
+        self.assertEqual(set(snapshot), {"stage","another"})
+        self.assertEqual(snapshot["stage"], certified["stage"])
+        other["title"] = "Changed"
+        updated = r.stage_offers(multi)
+        self.assertNotEqual(updated["another"], snapshot["another"])
+        self.assertEqual(updated["stage"], snapshot["stage"])
         changed = copy.deepcopy(doc)
         stage = next(i for i in changed["items"] if i["id"] == "stage")
         stage["questions"][0]["text"] = "Different scope?"

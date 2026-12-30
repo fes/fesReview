@@ -193,29 +193,48 @@ class Drive:
 
 def cycle(remote, root, inbox):
     doc = r.load(root)
-    # A single producer owns the manifest. Pull reviewer feedback only.
-    for name in list(remote.files):
-        if not name.startswith("event-"):
-            continue
-        remote.download(root, name)
-        e = r.read(root / name)
-        r.event_check(e, doc)
-        for attachment in e["attachments"]:
-            r.need(attachment in remote.files, "Incomplete remote feedback")
-            remote.download(root, attachment)
-    count = r.ingest(root, inbox)
+    # Validate each transfer before immutable admission. Reuse folder
+    # transport's subject, attachment and out-of-order dependency checks.
+    import folder_sync
+    failed = set()
+    with tempfile.TemporaryDirectory(dir=root.parent) as scratch:
+        staged = Path(scratch).resolve()
+        r.put(staged/"production.json",root/"production.json")
+        for name in list(remote.files):
+            if not re.fullmatch(r"event-"+r.CODE+r"\.json", name):
+                continue
+            try:
+                remote.download(staged,name)
+                event = r.read(staged/name)
+                r.event_check(event,doc)
+                for attachment in event["attachments"]:
+                    r.need(re.fullmatch(r.BLOB,attachment) and attachment in remote.files,
+                           "Incomplete remote feedback")
+                    remote.download(staged,attachment)
+            except DestinationError:
+                raise
+            except (ValueError,KeyError,TypeError,AttributeError,RecursionError):
+                failed.add(name)
+                (staged/name).unlink(missing_ok=True)
+        report = folder_sync.returns(root.resolve(),staged,inbox.resolve())
+        count = report["verified"]
+        if report["waiting_or_conflicting"]:
+            failed.add("pending")
     items = {m["file"] for row in doc["items"] for m in row["media"]}
     for name in sorted(items):
         r.need(r.digest(root / name) == Path(name).stem, "Source changed")
         remote.send(root / name)
     remote.send(root / "production.json")
     for path in sorted(root.glob("event-*.json")):
+        if path.name in failed:
+            continue
         for name in r.read(path)["attachments"]:
             remote.send(root / name)
         remote.send(path)
     for path in sorted(root.glob("receipt-*.json")):
         if re.fullmatch(r"receipt-" + r.CODE + r"\.json", path.name):
             remote.send(path)
+    r.need(not failed,"Some feedback needs repair. Valid events were processed.")
     return count
 
 

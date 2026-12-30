@@ -94,6 +94,18 @@ class FolderSync(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.provision(self.inbox, self.remote, "example", "../other")
 
+    def test_resume_verified_stage_and_receipted_parent(self):
+        self.remote.mkdir()
+        leftover = self.remote/".stage-abcdefgh"
+        leftover.write_bytes((self.local/"production.json").read_bytes())
+        self.sync(send=True)
+        self.event("parent")
+        self.sync()
+        (self.remote/"event-parent.json").unlink()
+        self.event("child", parent="parent",action="reply")
+        self.assertEqual(self.sync()["waiting_or_conflicting"],0)
+        self.assertTrue((self.remote/"receipt-child.json").is_file())
+
     def test_offline_two_devices_and_reply(self):
         (self.local / "private.txt").write_text("not shared")
         self.sync(send=True)

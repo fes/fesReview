@@ -821,8 +821,8 @@
       }
       let early = Date(timeIntervalSince1970: 15), late = Date(timeIntervalSince1970: 20)
       guard DeskEpisode.collect(sample, []).first(where: { $0.scope == DeskScope(row) })?.title == row.title,
-        inspectionStep(row)?.next == "Inspect output", sample.activityDeadlines.contains(late),
-        productionPhase(row, at: early) == .checking, productionPhase(row, at: late) == .stale
+        inspectionStep(row)?.next == "Inspect output",
+        productionPhase(row, at: early) == .checking, productionPhase(row, at: late) == .checking
       else { throw ReviewError("Lost the current inspection, title or deadline.") }
       let phases: [(ExecutionSummary.Phase, DeskActivity.Display)] = [
         (.running,.running), (.queued,.queued), (.retry,.queued), (.verify,.checking),
@@ -831,7 +831,7 @@
       for (phase, expected) in phases {
         doc?.executionV1 = [row.id: .init(revision: row.revision, phase: phase,
           next: "Inspect output", since: 10, due: 20)]
-        guard productionPhase(row, at: early) == expected, productionPhase(row, at: late) == .stale,
+        guard productionPhase(row, at: early) == expected, productionPhase(row, at: late) == expected,
               DeskOverview.inspectionText(inspectionStep(row), lane: expected) == "Inspect output"
         else { throw ReviewError("Wrong inspection clock.") }
       }
@@ -856,9 +856,8 @@
           guard summary.lane == .review, summary.due == nil, badge == "Access needed",
                 summary.status != "Inspect output" else { throw ReviewError("Review inherited a deadline.") }
         } else {
-          guard summary.lane == .stale, summary.status == "Inspect output", summary.due == 20,
-                badge?.hasPrefix("Access needed · Overdue since ") == true
-          else { throw ReviewError("Inspection deadline mismatch.") }
+          guard summary.lane == other, badge == "Access needed"
+          else { throw ReviewError("Elapsed time displaced current work.") }
         }
       }
       doc = sample
@@ -933,7 +932,7 @@
         next: "Editor to check the revised scene.", since: 1000, due: 1700)]
       guard boardHandoff(reference)?.next == "Editor to check the revised scene.",
         productionPhase(reference, at: Date(timeIntervalSince1970:1500)) == .production,
-        productionPhase(reference, at: Date(timeIntervalSince1970:1800)) == .stale,
+        productionPhase(reference, at: Date(timeIntervalSince1970:1800)) == .production,
         storyboardReview(reference)?.choice == .rework,
         DeskEpisode.collect(doc!, []).first(where: { $0.scope == DeskScope(reference) })?.title == reference.title
       else { throw ReviewError("Production handoff repeated the storyboard vote or used the old deadline.") }
@@ -1293,7 +1292,11 @@
             for (state, label) in outcomes {
               applied.applications = [event.id: ApplicationResult(state: state, sha256: hash)]
               doc = try DeskStore.manifest(JSONEncoder().encode(applied))
-              guard transferStatus(event).contains(label), decisionStatus(row) == transferStatus(event) else { throw ReviewError("Wrong application result.") }
+              let retry = state == .rejected && doc?.requests[row.id]?.state == .action && !decisionRestricted(row)
+              guard transferStatus(event).contains(label),
+                    decisionStatus(row) == (retry ? nil : transferStatus(event)),
+                    !retry || doc?.assigned(notes,author: Self.author,rejected: rejectedDecision).contains(row) == true
+              else { throw ReviewError("Wrong application result or lost decision recovery.") }
             }
             applied.applications = nil
             doc = try DeskStore.manifest(JSONEncoder().encode(applied))
@@ -1360,11 +1363,11 @@
             let live = try DeskStore.manifest(JSONEncoder().encode(held))
             let sampleTime = Date(timeIntervalSince1970: 1000)
             guard live.activity?[reference.id]?.display(at: sampleTime) == .running,
-              running.display(at: sampleTime.addingTimeInterval(300)) == .stale,
+              running.display(at: sampleTime.addingTimeInterval(300)) == .running,
               DeskActivity(state: .queued, since: 900, checked: 1000).display(at: sampleTime) == .queued,
-              DeskActivity(state: .queued, since: 900, checked: 1000).display(at: sampleTime.addingTimeInterval(601)) == .stale,
+              DeskActivity(state: .queued, since: 900, checked: 1000).display(at: sampleTime.addingTimeInterval(601)) == .queued,
               DeskActivity(state: .stalled, since: 900, checked: 1000).display(at: sampleTime.addingTimeInterval(601)) == .stalled
-            else { throw ReviewError("Activity did not expire as expected.") }
+            else { throw ReviewError("Clock changed activity status.") }
             var unsafe = held
             unsafe.activity = [row.id: running]
             guard (try? DeskStore.manifest(JSONEncoder().encode(unsafe))) == nil
@@ -1960,10 +1963,9 @@
               _ = lane(state)
               doc?.steps = [reference.id: recording]
               let expired = sampleTime.addingTimeInterval(delay)
-              guard doc?.activityDeadlines.contains(expired) == true,
-                productionPhase(reference, at: sampleTime) == (state == "running" ? .running : .queued),
-                productionPhase(reference, at: expired) == .stale
-              else { throw ReviewError("Generation status did not expire offline.") }
+              guard productionPhase(reference, at: sampleTime) == (state == "running" ? .running : .queued),
+                productionPhase(reference, at: expired) == (state == "running" ? .running : .queued)
+              else { throw ReviewError("Clock changed generation status.") }
             }
             doc = beforeRouting
             retry.recovery = .init(token:check,kind:"rate",missing:[2],cost:11)
@@ -2316,7 +2318,7 @@
                   next.productionTask == "Shot instructions passed · Prepare references",
                   next.button == "Follow up with production",
                   productionPhase(reference, at: Date(timeIntervalSince1970: 1999)) == .production,
-                  productionPhase(reference, at: Date(timeIntervalSince1970: 2001)) == .stale
+                  productionPhase(reference, at: Date(timeIntervalSince1970: 2001)) == .production
             else { throw ReviewError("Shot approval repeated the completed preparation.") }
             references.productionWork?[reference.id]?.shotStage = .changes
             guard references.productionWork?[reference.id]?.productionTask.contains("Revise") == true
@@ -2370,7 +2372,7 @@
               due: 2100, overrunCue: "C-E01-S02-003", timingCheck: .picture, affectedLines: 8, raised: 1900)
             doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
             guard productionPhase(reference, at: Date(timeIntervalSince1970: 2000)) == .stalled,
-                  productionPhase(reference, at: Date(timeIntervalSince1970: 2100)) == .stale
+                  productionPhase(reference, at: Date(timeIntervalSince1970: 2100)) == .stalled
             else { throw ReviewError("Escalation and deadline confused.") }
             withBoard.productionWork?[reference.id]?.overrunCue = "private log"
             guard (try? DeskStore.manifest(JSONEncoder().encode(withBoard))) == nil

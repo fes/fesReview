@@ -171,15 +171,7 @@ struct DeskActivity: Codable {
   let state: State
   let since, checked: Int
 
-  var expires: Date? {
-    if state == .stalled { return Date(timeIntervalSince1970: Double(since) + 3600) }
-    return Date(timeIntervalSince1970: Double(checked) + (state == .running ? 300 : 600))
-  }
-
   func display(at now: Date) -> Display {
-    if let expires, now >= expires || now.timeIntervalSince1970 < Double(checked) - 60 {
-      return .stale
-    }
     switch state {
     case .running: return .running
     case .queued: return .queued
@@ -1281,7 +1273,6 @@ struct ExecutionSummary: Codable {
   }
   func display(at date: Date) -> DeskActivity.Display {
     if phase == .review { return .review }
-    if date.timeIntervalSince1970 >= Double(due) { return .stale }
     switch phase {
     case .running: return .running
     case .retry, .queued: return .queued
@@ -1341,19 +1332,6 @@ struct DeskManifest: Codable {
   var followUps: [String: String]? = nil
   var pairingAdmins: [String]? = nil
   var pairingResults: [String: String]? = nil
-  var activityDeadlines: [Date] {
-    let dates = (activity ?? [:]).compactMap { id, report -> Date? in
-      if report.state != .stalled { return report.expires }
-      guard let state = steps?[id]?.assignment?.generation?.state,
-        state == "running" || state == "queued" else { return report.expires }
-      return DeskActivity(state: state == "running" ? .running : .queued, since: report.since,
-                          checked: report.checked).expires
-    }
-    let due = (productionWork ?? [:]).values.filter { $0.reviewCard == nil }.map { Date(timeIntervalSince1970: Double($0.due)) }
-    let steps = (executionV1 ?? [:]).values.filter { $0.phase != .review }
-      .map { Date(timeIntervalSince1970: Double($0.due)) }
-    return Set(dates + due + steps).sorted()
-  }
   // The manifest validator binds progress to a waiting direction and revision.
   func productionStep(_ row: DeskItem) -> ExecutionSummary? {
     guard let step = executionV1?[row.id], step.revision == row.revision,
@@ -1385,8 +1363,8 @@ struct DeskManifest: Codable {
   func archivedForm(_ item: DeskItem) -> Bool {
     (item.questions?.isEmpty == false || item.decisionMode != nil) && isArchived(item)
   }
-  func assigned(_ notes: [DeskEvent], author: String) -> [DeskItem] {
-    let decided = Set(notes.filter { $0.action == "decision" && $0.author == author }.map(\.item))
+  func assigned(_ notes: [DeskEvent], author: String, rejected: (DeskEvent) -> Bool = { _ in false }) -> [DeskItem] {
+    let decided = Set(notes.filter { $0.library == id && $0.action == "decision" && $0.author == author && !rejected($0) }.map(\.item))
     let active = requests
     return latest.filter {
       $0.kind != "classification" && !decided.contains($0.id)
@@ -2395,6 +2373,13 @@ final class ProductionDesk: ObservableObject {
   }
 
   // Scope decisions to this exact assignment and reviewer. Other editions can share a title.
+  // Only a digest-confirmed refusal with the original form still open
+  // can be corrected. A hold, pending transfer or retired edition stays closed.
+  func rejectedDecision(_ event: DeskEvent) -> Bool {
+    event.action == "decision" && doc?.requests[event.item]?.state == .action &&
+      confirmedResult(event, delivered: received(event)) == .rejected
+  }
+
   func decisionStatus(_ row: DeskItem) -> String? {
     guard let doc else { return nil }
     if row.kind == "cut", let result = storyboardReview(row) { return result.title }
@@ -2406,7 +2391,7 @@ final class ProductionDesk: ObservableObject {
     guard row.decisionMode != nil,
       let event = notes.first(where: {
         $0.library == doc.id && $0.author == Self.author && $0.action == "decision"
-          && $0.item == row.id && $0.revision == row.revision
+          && $0.item == row.id && $0.revision == row.revision && !rejectedDecision($0)
       })
     else { return decisionRestricted(row) ? "Access needed · Ask the owner to check your role." : nil }
     if received(event) {
@@ -2522,6 +2507,20 @@ struct FeedbackLink: Codable {
     let format, library, slot: String
     var key, body, signature: Data?
   }
+  // Security-scoped Files bookmarks can stop resolving if we rename the
+  // provider's document. Journal a write locally and recover only its exact
+  // interrupted prefix. Never restore a previous pairing request or event set.
+  private struct WriteIntent: Codable {
+    let before, after: Data
+
+    func matches(_ current: Data) -> Bool {
+      if current == after || current == before { return true }
+      guard current.count == max(before.count, after.count) else { return false }
+      let prefix = zip(current, after).prefix(while: { $0 == $1 }).count
+      return prefix > 0 && current.dropFirst(prefix) == before.dropFirst(prefix)
+    }
+  }
+
   private struct Batch: Codable {
     let format, library, slot, author: String
     let events: [Data]
@@ -2601,7 +2600,22 @@ struct FeedbackLink: Codable {
           guard let size = try value.resourceValues(forKeys: [.fileSizeKey]).fileSize,
             size <= 64_000_000, target.lastPathComponent.hasSuffix("-feedback.json")
           else { throw ReviewError("Choose the dedicated feedback file for this device.") }
-          var packet = try JSONDecoder().decode(Envelope.self, from: Data(contentsOf: value))
+          let original = try Data(contentsOf: value)
+          let intent = folder.appendingPathComponent(".feedback-write-" + code)
+          var packet: Envelope
+          if let decoded = try? JSONDecoder().decode(Envelope.self, from: original) {
+            packet = decoded
+          } else {
+            guard let link, url == nil, staged == nil, link.code == code,
+                  let journal = try? JSONDecoder().decode(WriteIntent.self,
+                    from: Data(contentsOf: Review.regularFile(intent))),
+                  journal.matches(original)
+            else { throw ReviewError("Check the feedback file. Your pending notes remain on this device.") }
+            packet = try JSONDecoder().decode(Envelope.self, from: journal.after)
+            guard packet.key == publicKey, packet.slot == link.slot else {
+              throw ReviewError("Feedback recovery requires the original device.")
+            }
+          }
           guard packet.format == "feedback-v1", packet.library == doc.id,
             UUID(uuidString: packet.slot) != nil,
             link == nil || (link?.slot == packet.slot && link?.code == code),
@@ -2614,20 +2628,22 @@ struct FeedbackLink: Codable {
           let data = try encoder.encode(batch)
           let signatureOK = packet.signature.flatMap { try? P256.Signing.ECDSASignature(derRepresentation: $0) }
             .map { signing.publicKey.isValidSignature($0, for: data) } ?? false
-          if packet.body != data || packet.key != publicKey || !signatureOK || url != nil {
+          if packet.body != data || packet.key != publicKey || !signatureOK || url != nil || FileManager.default.fileExists(atPath: intent.path) {
             packet.key = publicKey
             packet.body = data
             packet.signature = try signing.signature(for: data).derRepresentation
             let raw = try encoder.encode(packet)
             guard raw.count <= 64_000_000 else { throw ReviewError("Use Export feedback for this batch.") }
-            // Replacing the provider document can invalidate its security-scoped bookmark.
-            // The local immutable events remain authoritative until the Mac receipts arrive.
+            if staged == nil {
+              try encoder.encode(WriteIntent(before: original, after: raw)).write(to: intent, options: .atomic)
+            }
             let handle = try FileHandle(forWritingTo: value)
             defer { try? handle.close() }
             try handle.write(contentsOf: raw)
             try handle.truncate(atOffset: UInt64(raw.count))
             try handle.synchronize()
             guard try Data(contentsOf: value) == raw else { throw ReviewError("Could not verify the write.") }
+            if staged == nil { try FileManager.default.removeItem(at: intent) }
           }
           if staged != nil {
             return FeedbackLink(bookmark: link?.bookmark ?? Data(), slot: packet.slot, code: code, pairing: attempt, delivered: waiting.map(\.id), direct: staged != nil)
@@ -2899,10 +2915,10 @@ extension ProductionDesk {
     if let work = currentWork(item) {
       if let id = work.reviewCard, let card = doc?.items.first(where: { $0.id == id }) {
         if notes.contains(where: { $0.library == doc?.id && $0.item == id && $0.revision == card.revision &&
-          $0.author == Self.author && $0.action == "decision" }) { return .sent }
+          $0.author == Self.author && $0.action == "decision" && !rejectedDecision($0) }) { return .sent }
         return decisionRestricted(card) ? .access : .review
       }
-      if work.state == .queued { return date.timeIntervalSince1970 >= Double(work.due) ? .stale : .queued }
+      if work.state == .queued { return .queued }
       if let key = work.key, workEvent(item, key: key) != nil { return .sent }
       if work.reviewerAction { return mayDeliver(item) ? .review : .access }
       if work.kind == .scenes, work.state == .prepared || work.state == .overdue,
@@ -2911,7 +2927,6 @@ extension ProductionDesk {
         return mayDeliver(item) ? .review : .access
       }
       if let step = inspectionStep(item) { return step.display(at: date) }
-      if date.timeIntervalSince1970 >= Double(work.due) { return .stale }
       if work.state == .failed || work.overrunCue != nil { return .stalled }
       if work.raised != nil || work.state == .claimed { return .production }
       return .production

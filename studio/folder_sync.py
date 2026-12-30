@@ -98,7 +98,11 @@ def publish(root, shared):
         else:
             # A failed first transfer can be resumed before the index becomes visible.
             r.need(
-                all(p.name in files or p.name == ".DS_Store" for p in shared.iterdir()),
+                all(p.name in files or p.name == ".DS_Store" or
+                    (re.fullmatch(r"[.]stage-[a-z0-9_]{8}", p.name) and not p.is_symlink()
+                     and p.is_file() and r.digest(p) in
+                     ({Path(name).stem for name in files} | {hashlib.sha256(raw).hexdigest()}))
+                    for p in shared.iterdir()),
                 "Use a fresh review folder",
             )
     else:
@@ -180,24 +184,33 @@ def import_auto(shared, inbox, doc):
                    "Different signed slot")
             r.need(isinstance(body["events"], list) and len(body["events"]) <= 512
                    and isinstance(body["attachments"], dict), "Invalid batch")
-            staged, media = {}, set()
+            staged, rejected = {}, set()
             for encoded in body["events"]:
-                data = base64.b64decode(encoded, validate=True)
-                r.need(len(data) <= 16000000, "Oversized feedback")
-                event = json.loads(data)
-                r.event_check(event, doc)
-                r.encode(event)
-                r.need(event["author"] == body["author"] and event["id"] not in staged
-                       and type(event["revision"]) is int and type(event["version"]) is int,
-                       "Wrong device or duplicate event")
-                staged[event["id"]] = data
-                media.update(event["attachments"])
-            r.need(set(body["attachments"]) == media, "Incomplete attachments")
-            for blob in media:
-                r.need(re.fullmatch(r.BLOB, blob), "Invalid media name")
-                data = base64.b64decode(body["attachments"][blob], validate=True)
-                r.need(hashlib.sha256(data).hexdigest() == Path(blob).stem, "Bad attachment")
-                shared_write(shared / blob, data)
+                try:
+                    data = base64.b64decode(encoded, validate=True)
+                    r.need(len(data) <= 16000000, "Oversized feedback")
+                    event = json.loads(data)
+                    r.event_check(event, doc)
+                    r.encode(event)
+                    ident = event["id"]
+                    if ident in staged:
+                        rejected.add(ident)
+                    r.need(event["author"] == body["author"] and type(event["revision"]) is int
+                           and type(event["version"]) is int and isinstance(event["attachments"],list),
+                           "Wrong device or event type")
+                    for blob in event["attachments"]:
+                        r.need(re.fullmatch(r.BLOB, blob), "Invalid media name")
+                        payload = base64.b64decode(body["attachments"][blob], validate=True)
+                        r.need(hashlib.sha256(payload).hexdigest() == Path(blob).stem, "Bad attachment")
+                        shared_write(shared / blob, payload)
+                    staged[ident] = data
+                except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
+                    if name not in failed:
+                        failed.append(name)
+            for ident in rejected:
+                staged.pop(ident,None)
+                if name not in failed:
+                    failed.append(name)
             for ident, data in staged.items():
                 shared_write(shared / f"event-{ident}.json", data)
                 r.put(inbox / "Signed" / fingerprint / (ident + ".json"),
@@ -208,7 +221,8 @@ def import_auto(shared, inbox, doc):
                                 fingerprint=fingerprint)), replace=True)
         except (ValueError, OSError, KeyError, AttributeError, TypeError, RecursionError,
                 subprocess.SubprocessError):
-            failed.append(name)
+            if name not in failed:
+                failed.append(name)
     return failed
 
 
@@ -222,7 +236,19 @@ def returns(root, shared, inbox):
     library = inbox / local["id"]
     r.need(not library.is_symlink(), "Linked library")
     blocked = import_auto(shared, inbox, published)
+    failed_slots = list(blocked)
     pending = {}
+    # A reply may outlive its parent's shared copy. Seed only from the
+    # already receipted private bytes, never a provider-supplied receipt.
+    parents = {}
+    subjects = {i["id"]: i["subject"] for i in published["items"]}
+    for path in library.glob("event-*.json"):
+        event = r.read(path)
+        ident = event["id"]
+        if (event["item"] in subjects and r.code(ident) and path.name == f"event-{ident}.json"
+                and (root/("receipt-"+ident+".json")).is_file()
+                and r.read(root/("receipt-"+ident+".json"))==dict(event=ident,sha256=r.digest(path))):
+            parents[ident] = subjects[event["item"]]
     known = {}
     for path in sorted(shared.glob("event-*.json")):
         try:
@@ -273,7 +299,7 @@ def returns(root, shared, inbox):
         ready = [
             i
             for i, (event, _) in pending.items()
-            if not event.get("parent") or event["parent"] in known
+            if not event.get("parent") or event["parent"] in known or event["parent"] in parents
         ]
         if not ready:
             blocked.extend(pending)
@@ -281,7 +307,7 @@ def returns(root, shared, inbox):
         for ident in ready:
             event, raw = pending.pop(ident)
             subject = subjects[event["item"]]
-            if event.get("parent") and known[event["parent"]] != subject:
+            if event.get("parent") and known.get(event["parent"],parents.get(event["parent"])) != subject:
                 blocked.append(ident)
                 continue
             r.put(root / f"event-{ident}.json", raw)
@@ -294,7 +320,10 @@ def returns(root, shared, inbox):
             shared_write(shared / name, root / name)
         except (ValueError, OSError):
             blocked.append(ident)
-    return {"verified": len(known), "waiting_or_conflicting": len(blocked)}
+    report = {"verified": len(known), "waiting_or_conflicting": len(blocked)}
+    if failed_slots:
+        report["failed_slots"] = failed_slots
+    return report
 
 
 def send_reply(root, shared, ident):

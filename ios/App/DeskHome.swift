@@ -131,7 +131,7 @@ struct DeskHome: View {
   private var items: [DeskItem] { desk.doc?.items ?? [] }
   private var latest: [DeskItem] { desk.doc?.latest ?? [] }
   private var due: [DeskItem] {
-    (desk.doc?.assigned(desk.notes, author: ProductionDesk.author) ?? []).filter {
+    (desk.doc?.assigned(desk.notes, author: ProductionDesk.author, rejected: desk.rejectedDecision) ?? []).filter {
       !$0.soundNotes || desk.soundEvent($0) == nil
     }
   }
@@ -756,10 +756,8 @@ struct DeskHome: View {
                 if let reported = doc.reported {
                   Text("Snapshot · " + Date(timeIntervalSince1970: Double(reported)).formatted()).font(.caption)
                 }
-                let due = Date(timeIntervalSince1970: Double(step.due))
                 if step.phase != .review {
-                  Text(due <= activityTime ? "Follow-up overdue since \(due.formatted())" : "Follow-up due \(due.formatted())")
-                    .font(.caption).foregroundStyle(due <= activityTime ? Color.orange : Color.secondary)
+                  Text("Since " + Date(timeIntervalSince1970: Double(step.since)).formatted()).font(.caption)
                   if desk.boardHandoff(row) != nil || desk.inspectionStep(row) != nil {
                     Button("Open production details") { Task { await desk.open(row) } }
                   } else { Text("Check separate review requests below.").font(.caption) }
@@ -968,18 +966,10 @@ private struct DeskExport: UIViewControllerRepresentable {
   func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 }
 
-// Recalculate cached running states at their deadlines, even when sync is offline.
+// Update the observed time only when a new snapshot arrives.
 extension View {
   func activityClock(_ doc: DeskManifest?, time: Binding<Date>) -> some View {
-    let deadlines = doc?.activityDeadlines ?? []
-    return task(id: deadlines) {
-      time.wrappedValue = Date()
-      for date in deadlines where date > Date() {
-        do { try await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)), clock: .continuous) }
-        catch { return }
-        time.wrappedValue = Date()
-      }
-    }
+    onChange(of: doc?.reported, initial: true) { _, _ in time.wrappedValue = Date() }
   }
 }
 

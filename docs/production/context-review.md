@@ -24,7 +24,7 @@ flowchart TD
   F --> C
 ```
 
-The executable graph is in [context_review.py](../../scripts/context_review.py). Failures loop through a new run. Dependencies within one run remain acyclic. A candidate change invalidates the whole matrix conservatively. A changed passing observation invalidates its descendants. Integration must pass before the aggregate comprehension gate can pass.
+The executable graph is in [context_review.py](../../scripts/context_review.py). Failures loop through a new run. Dependencies within one run remain acyclic. Use the focus command with the same base and candidate as plan for a development checklist. It narrows a small allowlist of isolated changes and always includes contract, feedback, transport and sensitive access, spend and isolation tasks. Unknown or shared changes use the full matrix. A candidate change invalidates release evidence conservatively. A changed passing observation invalidates its descendants. Integration must pass before the aggregate comprehension gate can pass.
 
 ## Private beta and feedback
 

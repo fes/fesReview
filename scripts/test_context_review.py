@@ -126,6 +126,15 @@ class Contracts(unittest.TestCase):
             for key in ids.split():
                 self.assertEqual(rows[key]["risk"], risk)
 
+    def test_focused_development_queue_falls_back_on_shared_changes(self):
+        cases = cr.plan("base","head")
+        subset = cr.affected(cases,{"studio/drive.py"})
+        self.assertLess(len(subset),len(cases))
+        self.assertTrue(all(k in subset for k,c in cases.items()
+                            if c["task"]["gate"] in ("feedback","transport","contract")))
+        self.assertEqual(cr.affected(cases,{"ios/App/ProductionStore.swift"}),cases)
+        self.assertEqual(cr.affected(cases,{"removed.swift"}),cases)
+
     def test_no_trace_reuse(self):
         self.populate()
         cases = {"example.phone": self.case, "example.tablet": self.case}

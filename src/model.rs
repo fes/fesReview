@@ -133,6 +133,15 @@ impl Session {
                 return Err(error("Review contains an unsafe attachment path."));
             }
             if matches!(note.state, NoteState::Recording | NoteState::Transcribing) {
+                if note.state == NoteState::Recording
+                    && note.audio == format!("audio/{}.wav", note.id)
+                    && matches!(directory.join(&note.audio).symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+                {
+                    note.state = NoteState::Interrupted;
+                    note.error = Some("Recording interrupted before audio was saved.".into());
+                    note.audio.clear();
+                    continue;
+                }
                 note.state = NoteState::Interrupted;
                 note.error =
                     Some("Interrupted. Original audio is retained; retry transcription.".into());
@@ -262,6 +271,7 @@ mod tests {
         };
         let mut s = Session::open(&v, r.clone()).unwrap();
         let id = s.begin_note(anchor).unwrap();
+        fs::write(r.join(format!("audio/{id}.wav")), b"recorded").unwrap();
         drop(s);
         let s = Session::open(&v, r).unwrap();
         let n = &s.review.notes[0];
@@ -269,6 +279,23 @@ mod tests {
         assert_eq!(n.anchor, anchor);
         assert_eq!(n.state, NoteState::Interrupted);
         assert_eq!(n.audio, format!("audio/{id}.wav"));
+    }
+    #[test]
+    fn interrupted_reservation_does_not_prevent_export() {
+        let (d, v, r) = fixture();
+        let anchor = FrameTime {
+            value: 1,
+            timescale: 24,
+            frame_index: 1,
+        };
+        let mut s = Session::open(&v, r.clone()).unwrap();
+        s.begin_screenshot_note(anchor).unwrap();
+        s.begin_note(anchor).unwrap();
+        drop(s);
+        let s = Session::open(&v, r).unwrap();
+        assert!(s.review.notes[1].audio.is_empty());
+        assert_eq!(s.review.notes[1].state, NoteState::Interrupted);
+        crate::package::export(&s, &d.path().join("review.zip")).unwrap();
     }
     #[test]
     fn screenshot_only_note_survives_reopen() {

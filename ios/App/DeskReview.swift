@@ -444,12 +444,7 @@ struct DeskReview: View {
     if let step = desk.boardHandoff(item) {
       Text(step.phase.title).font(.headline)
       Text(verbatim: step.next)
-      let due = Date(timeIntervalSince1970: Double(step.due))
-      if due <= activityTime {
-        Text("Production follow-up overdue since \(due.formatted())").font(.footnote).foregroundStyle(.orange)
-      } else {
-        Text("Follow-up due \(due.formatted())").font(.footnote)
-      }
+      Text("Since " + Date(timeIntervalSince1970: Double(step.since)).formatted()).font(.footnote)
       if let event = desk.boardFollowUp(item) {
         Text("Follow-up · " + desk.transferStatus(event)).font(.footnote)
       } else if let key = work.key, step.phase == .operatorWork, desk.mayDeliver(item) {
@@ -577,13 +572,8 @@ struct DeskReview: View {
           }
         }.font(.subheadline)
       }
-      let due = Date(timeIntervalSince1970: Double(desk.inspectionStep(item)?.due ?? work.due))
-      if work.reviewCard == nil {
-        if due <= activityTime {
-          Text("Production follow-up overdue since \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.orange)
-        } else {
-          Text("Production follow-up due \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote)
-        }
+      if let step = desk.inspectionStep(item) {
+        Text("Since " + Date(timeIntervalSince1970: Double(step.since)).formatted()).font(.footnote)
       }
       if let key = work.key, !(work.kind == .scenes && work.state == .open) {
         if let event = desk.workEvent(item, key: key) {
@@ -631,7 +621,7 @@ struct DeskReview: View {
     }
     if job.actionable, let event {
       Text(desk.transferStatus(event))
-      Text("Sync for the Mac’s response. If it’s overdue, send details below.").font(.footnote)
+      Text("Sync for the Mac’s response.").font(.footnote)
     } else if job.actionable {
       if desk.scriptHeld(item) {
         Text("Script change pending. Sync to check the hold.")
@@ -818,7 +808,7 @@ struct DeskReview: View {
     } else if let request = desk.doc?.requests[item.id], request.state == .action,
       desk.decisionStatus(item) != nil {
       Text(desk.decisionRestricted(item) ? "Access needed · Ask the owner to check your role." :
-        "Decision saved · Sync to check whether production advanced.").font(.caption)
+        (desk.decisionStatus(item) ?? "Sync to check the decision.")).font(.caption)
       handoff
     }
   }
@@ -894,6 +884,10 @@ struct DeskReview: View {
           if photo != nil || isModel || (motion && item.kind != "audio") {
             Button("Mark up", systemImage: "pencil.tip.crop.circle") { capture() }
             Spacer()
+          }
+          if desk.decisionStatus(item) == nil && entries.contains(where: { $0.author == ProductionDesk.author &&
+              $0.item == item.id && $0.revision == item.revision && desk.rejectedDecision($0) }) {
+            Text("Rejected · Decide again").font(.caption)
           }
           if let status = desk.decisionStatus(item) {
             if activity == nil {

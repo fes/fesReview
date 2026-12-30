@@ -119,11 +119,7 @@ struct DeskOverview: Identifiable {
   }
   static func badge(board: String?, denied: Bool, lane: DeskActivity.Display,
                     due reportedDue: Int?, at activityTime: Date) -> String? {
-    var labels = DeskOverview.labels(board: board, denied: denied, lane: lane)
-    if let reportedDue {
-      let date = Date(timeIntervalSince1970: Double(reportedDue))
-      labels.append((date <= activityTime ? "Overdue since " : "Due ") + date.formatted(date: .abbreviated, time: .shortened))
-    }
+    let labels = DeskOverview.labels(board: board, denied: denied, lane: lane)
     return labels.isEmpty ? nil : labels.joined(separator: " · ")
   }
   static func labels(board: String?, denied: Bool, lane: DeskActivity.Display) -> [String] {

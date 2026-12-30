@@ -227,7 +227,24 @@ struct Reconciliation {
                 guard keepBoth else { throw VideoFolder.Conflict() }
                 localNotes.append(note)
                 if var alternate = other[id] {
-                    alternate.id = UUID()
+                    // A package has no shared sync baseline. Give each
+                    // distinct imported version a stable conflict identity.
+                    if base.isEmpty, let signature = there[id] {
+                        let bytes = SHA256.hash(data: Data((id.uuidString + signature).utf8))
+                        let key = bytes.prefix(16).map { String(format: "%02x", $0) }.joined()
+                        let parts = [8,4,4,4,12]
+                        var offset = key.startIndex
+                        let name = parts.map { width -> String in
+                            let end = key.index(offset,offsetBy: width)
+                            defer { offset = end }
+                            return String(key[offset..<end])
+                        }.joined(separator: "-")
+                        guard let version = UUID(uuidString: name), other[version] == nil else {
+                            throw VideoFolder.Conflict()
+                        }
+                        if here[version] != nil { continue }
+                        alternate.id = version
+                    } else { alternate.id = UUID() }
                     localNotes.append(alternate)
                     pull.insert(alternate.id)
                 }

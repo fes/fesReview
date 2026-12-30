@@ -25,6 +25,26 @@ class Remote:
 
 
 class TransportTest(unittest.TestCase):
+    def test_bad_revision_isolated_before_immutable_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            fixture(folder)
+            remote = Remote(folder/"remote")
+            for uid,revision in (("bad",99),("good",1)):
+                name = "event-"+uid+".json"
+                event = dict(id=uid,library="example",author="mobile",version=1,item="words-1",
+                             revision=revision,action="note",text="Note",created=1,attachments=[],anchor={})
+                r.put(remote.folder/name,r.encode(event))
+                remote.files[name]={}
+            root = folder/"Exchange"
+            with self.assertRaisesRegex(ValueError,"repair"):
+                drive.cycle(remote,root,folder/"inbox")
+            self.assertIn("receipt-good.json",remote.files)
+            self.assertNotIn("receipt-bad.json",remote.files)
+            self.assertFalse((root/"event-bad.json").exists())
+            del remote.files["event-bad.json"]
+            self.assertEqual(drive.cycle(remote, root, folder/"inbox"),1)
+
     def test_interruption_replay_and_receive(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

@@ -90,7 +90,9 @@ struct DeskEpisode: Identifiable {
       // current production parent can supply an unambiguous episode title.
       let parents = ordered.filter { row in
         current(row) && requests[row.id]?.state == .waiting && row.kind == "direction"
-          && row.decisionMode == nil && !row.isEvidence && doc.productionStep(row) != nil
+          && row.decisionMode == nil && !row.isEvidence
+          && (doc.inspectionStep(row) != nil ||
+              (doc.productionWork?[row.id]?.boardReview != nil && doc.productionStep(row) != nil))
       }
       return DeskEpisode(scope: scope, current: ordered.filter(current),
         history: ordered.filter { !current($0) && ($0.kind != "classification" || latest.contains($0.id)) },

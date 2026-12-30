@@ -799,12 +799,15 @@
       else { throw ReviewError("Earlier feedback was applied to a replacement form.") }
     }
 
-    private func checkInspection(_ source: DeskManifest, _ row: DeskItem) throws {
+    private func checkInspection(_ source: DeskManifest, _ reference: DeskItem) throws {
+      let row = DeskItem(id: reference.id, subject: "subject", title: "Episode", kind: "direction",
+        show: "Show", season: "Season", episode: "01", details: "", revision: reference.revision,
+        refs: [], blocks: reference.blocks, questions: nil, decisionMode: nil, media: [], reviewAccess: nil)
       let original = doc
       defer { doc = original }
       let note = DeskItem(id: "000-notes", subject: "other", title: "Notes", kind: "direction",
         show: row.show, season: row.season, episode: row.episode, details: "", revision: row.revision,
-        refs: [], blocks: [], questions: nil, decisionMode: nil, media: [], reviewAccess: nil)
+        refs: [], blocks: row.blocks, questions: nil, decisionMode: nil, media: [], reviewAccess: nil)
       var sample = DeskManifest(executionV1: source.executionV1,
         work: [.init(item: note.id, label: "Notes", state: .library),
                .init(item: row.id, label: "Production", state: .waiting)],
@@ -837,16 +840,28 @@
         else { throw ReviewError("Inspection displaced another action.") }
       }
       guard let currentStep = inspectionStep(row) else { throw ReviewError("Missing inspection.") }
-      let both = DeskManifest(executionV1: [row.id: currentStep, note.id: currentStep],
+      var both = DeskManifest(executionV1: [row.id: currentStep, note.id: currentStep],
         work: [row,note].map { DeskRequest(item: $0.id, label: "Waiting", state: .waiting) },
         acknowledgments: nil, version: 1, id: "sample", title: "Sample", items: [note,row])
+      both.productionWork = [row.id: .init(kind: .inspect, state: .open, due: 11),
+                             note.id: .init(kind: .inspect, state: .open, due: 11)]
       guard DeskEpisode.collect(both, []).first?.productionTitle == nil
       else { throw ReviewError("Ambiguous inspection parent.") }
+      both.productionWork?[note.id] = .init(kind: .inspect, state: .failed, due: 11)
+      guard DeskEpisode.collect(both, []).first?.productionTitle == row.title
+      else { throw ReviewError("Excluded inspection replaced a current title.") }
+      both.productionWork?[row.id] = nil
+      guard DeskEpisode.collect(both, []).first?.productionTitle == nil
+      else { throw ReviewError("Ineligible title.") }
+      try checkReplacement(row)
       doc?.productionWork = [row.id: .init(kind: .mix, state: .open, due: 11)]
       guard inspectionStep(row) != nil else { throw ReviewError("Hidden production hold.") }
       doc?.productionWork?[row.id]?.key = String(repeating: "1", count: 64)
       guard inspectionStep(row) == nil else { throw ReviewError("Hidden reviewer action.") }
       let excluded: [ProductionWork] = [
+        .init(kind: .inspect, state: .claimed, due: 30),
+        .init(kind: .inspect, state: .overdue, due: 30, raised: 12),
+        .init(kind: .inspect, state: .overdue, due: 30, openedAt: 10, acceptedAt: 12),
         .init(kind: .inspect, state: .failed, due: 30),
         .init(kind: .inspect, state: .queued, due: 30),
         .init(kind: .inspect, state: .prepared, due: 30, dispatchStage: .verify),
@@ -869,6 +884,29 @@
       doc?.artworkReviews = nil
       doc?.executionV1?[row.id]?.revision += 1
       guard inspectionStep(row) == nil else { throw ReviewError("Stale inspection.") }
+    }
+
+    private func checkReplacement(_ old: DeskItem) throws {
+      let next = DeskItem(id: "new", subject: old.subject, title: "New edit", kind: "direction",
+        show: old.show, season: old.season, episode: old.episode, details: "", revision: old.revision + 1,
+        refs: [], blocks: old.blocks, questions: nil, decisionMode: nil, media: [], reviewAccess: nil)
+      let saved = DeskEvent(version: 1, library: "sample", id: "saved", author: "reader", item: old.id,
+        action: "note", text: "Earlier", revision: old.revision, parent: nil, created: 1, anchor: [:], attachments: [])
+      var update = DeskManifest(executionV1: [next.id: .init(revision: next.revision, phase: .operatorWork,
+          next: "Check new edit", since: 25, due: 35)],
+        productionWork: [next.id: .init(kind: .inspect, state: .open, due: 30)],
+        work: [.init(item: old.id, label: "Prior", state: .history), .init(item: next.id, label: "New", state: .waiting)],
+        acknowledgments: nil, reported: 27, version: 1, id: "sample", title: "Sample", items: [old,next])
+      let validated = try DeskStore.manifest(JSONEncoder().encode(update))
+      guard let group = DeskEpisode.collect(validated, [saved]).first,
+        group.title == next.title, group.events.first?.item == old.id,
+        validated.inspectionStep(old) == nil, let step = validated.inspectionStep(next),
+        step.due == 35, validated.reported == 27,
+        DeskOverview.inspectionText(step, lane: .production) == "Check new edit"
+      else { throw ReviewError("Replacement handoff lost history or reused an old step.") }
+      update.executionV1 = nil
+      guard update.inspectionStep(next) == nil, DeskEpisode.collect(update,[saved]).first?.events.count == 1
+      else { throw ReviewError("Missing progress revived the earlier handoff.") }
     }
 
     private func checkBoardHandoff(_ reference: DeskItem, _ priority: String) throws {

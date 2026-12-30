@@ -1360,6 +1360,16 @@ struct DeskManifest: Codable {
           step.phase != .review else { return nil }
     return step
   }
+  func inspectionStep(_ item: DeskItem) -> ExecutionSummary? {
+    guard let step = productionStep(item), let work = productionWork?[item.id],
+          work.kind == .inspect || (work.kind == .mix && work.key == nil),
+          work.reviewCard == nil, work.dispatchStage == nil, work.shotStage == nil,
+          work.overrunCue == nil, work.state != .failed, work.state != .queued,
+          work.state != .claimed, work.acceptedAt == nil, work.raised == nil,
+          artworkReviews?[item.id] == nil, !work.reviewerAction else { return nil }
+    return step
+  }
+
   var requests: [String: DeskRequest] {
     Dictionary(uniqueKeysWithValues: (work ?? []).map { ($0.item, $0) })
   }
@@ -2872,12 +2882,7 @@ extension ProductionDesk {
   // An informational inspection can have a different deadline from its
   // original ticket. Keep interactive, failed and specialist controls intact.
   func inspectionStep(_ item: DeskItem) -> ExecutionSummary? {
-    guard let doc, let step = doc.productionStep(item), let work = currentWork(item),
-          work.kind == .inspect || (work.kind == .mix && work.key == nil),
-          work.reviewCard == nil, work.dispatchStage == nil, work.shotStage == nil,
-          work.overrunCue == nil, work.state != .failed, work.state != .queued,
-          doc.artworkReviews?[item.id] == nil, !work.reviewerAction else { return nil }
-    return step
+    doc?.inspectionStep(item)
   }
 
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {

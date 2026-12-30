@@ -1279,6 +1279,17 @@ struct ExecutionSummary: Codable {
       }
     }
   }
+  func display(at date: Date) -> DeskActivity.Display {
+    if phase == .review { return .review }
+    if date.timeIntervalSince1970 >= Double(due) { return .stale }
+    switch phase {
+    case .running: return .running
+    case .retry, .queued: return .queued
+    case .verify, .reconcile: return .checking
+    case .operatorWork: return .production
+    case .review: return .review
+    }
+  }
   var revision: Int
   let phase: Phase
   let next: String
@@ -2872,13 +2883,7 @@ extension ProductionDesk {
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
     if let step = boardHandoff(item) {
       if boardFollowUp(item) != nil { return .sent }
-      if date.timeIntervalSince1970 >= Double(step.due) { return .stale }
-      switch step.phase {
-      case .queued, .retry: return .queued
-      case .running: return .running
-      case .verify, .reconcile: return .checking
-      default: return .production
-      }
+      return step.display(at: date)
     }
     if let art = doc?.artworkReviews?[item.id] {
       if art.conflicted { return .stalled }
@@ -2900,15 +2905,7 @@ extension ProductionDesk {
          storyboardReview(item) == nil, doc?.preview(for: item) != nil {
         return mayDeliver(item) ? .review : .access
       }
-      if let step = inspectionStep(item) {
-        if date.timeIntervalSince1970 >= Double(step.due) { return .stale }
-        switch step.phase {
-        case .running: return .running
-        case .retry, .queued: return .queued
-        case .verify, .reconcile: return .checking
-        default: return .production
-        }
-      }
+      if let step = inspectionStep(item) { return step.display(at: date) }
       if date.timeIntervalSince1970 >= Double(work.due) { return .stale }
       if work.state == .failed || work.overrunCue != nil { return .stalled }
       if work.raised != nil || work.state == .claimed { return .production }

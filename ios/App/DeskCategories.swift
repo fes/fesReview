@@ -104,6 +104,12 @@ struct DeskEpisode: Identifiable {
 }
 
 struct DeskOverview: Identifiable {
+  static func inspectionText(_ step: ExecutionSummary?, lane: DeskActivity.Display?) -> String? {
+    switch lane {
+    case .production, .queued, .running, .checking, .stale: return step?.next
+    default: return nil
+    }
+  }
   static func waitingLane(_ phases: [DeskActivity.Display]) -> DeskActivity.Display? {
     let priority: [DeskActivity.Display] = [.review,.listener,.research,.stale,.stalled,.access,.sent,
                                            .running,.checking,.queued,.production,.unknown]

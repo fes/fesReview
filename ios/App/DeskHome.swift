@@ -177,8 +177,9 @@ struct DeskHome: View {
           else { status = state == .access ? "Producer access required" : art.title }
         } else if let task, task.shotStage != nil || task.dispatchStage != nil, state == .production || state == .stale {
           status = (state == .stale ? "Overdue · " : "") + task.productionTask
-        } else if state != .sent, state != .access, let step = desk.inspectionStep(row) {
-          status = step.next
+        } else if let step = desk.inspectionStep(row),
+                  let instruction = DeskOverview.inspectionText(step, lane: state) {
+          status = instruction
           reportedDue = step.due
         } else if state == .review, let task, task.reviewerAction {
           status = task.button
@@ -882,7 +883,7 @@ struct DeskHome: View {
   private func waitingDetail(_ item: DeskItem, lane: DeskActivity.Display?,
                              ticket: ProductionWork?, fallback: String) -> String {
     if lane == .access { return "Ask the owner to check this device’s access." }
-    if let step = desk.inspectionStep(item) { return step.next }
+    if let text = DeskOverview.inspectionText(desk.inspectionStep(item), lane: lane) { return text }
     if ticket?.kind == .inspect { return fallback }
     if lane == .stale { return ticket?.productionTask ?? "Sync to check whether work is still running." }
     if let ticket, ticket.isArchive { return ticket.archiveDetail }

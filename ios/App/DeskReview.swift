@@ -579,7 +579,7 @@ struct DeskReview: View {
       }
       let due = Date(timeIntervalSince1970: Double(desk.inspectionStep(item)?.due ?? work.due))
       if work.reviewCard == nil {
-        if due <= Date() {
+        if due <= activityTime {
           Text("Production follow-up overdue since \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.orange)
         } else {
           Text("Production follow-up due \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote)

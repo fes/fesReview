@@ -821,6 +821,27 @@
         inspectionStep(row)?.next == "Inspect output", sample.activityDeadlines.contains(late),
         productionPhase(row, at: early) == .checking, productionPhase(row, at: late) == .stale
       else { throw ReviewError("Lost the current inspection, title or deadline.") }
+      let phases: [(ExecutionSummary.Phase, DeskActivity.Display)] = [
+        (.running,.running), (.queued,.queued), (.retry,.queued), (.verify,.checking),
+        (.reconcile,.checking), (.operatorWork,.production)
+      ]
+      for (phase, expected) in phases {
+        doc?.executionV1 = [row.id: .init(revision: row.revision, phase: phase,
+          next: "Inspect output", since: 10, due: 20)]
+        guard productionPhase(row, at: early) == expected, productionPhase(row, at: late) == .stale,
+              DeskOverview.inspectionText(inspectionStep(row), lane: expected) == "Inspect output"
+        else { throw ReviewError("Wrong inspection clock.") }
+      }
+      for lane in [DeskActivity.Display.review, .listener, .research, .access, .sent] {
+        guard DeskOverview.inspectionText(inspectionStep(row), lane: lane) == nil
+        else { throw ReviewError("Inspection displaced another action.") }
+      }
+      guard let currentStep = inspectionStep(row) else { throw ReviewError("Missing inspection.") }
+      let both = DeskManifest(executionV1: [row.id: currentStep, note.id: currentStep],
+        work: [row,note].map { DeskRequest(item: $0.id, label: "Waiting", state: .waiting) },
+        acknowledgments: nil, version: 1, id: "sample", title: "Sample", items: [note,row])
+      guard DeskEpisode.collect(both, []).first?.productionTitle == nil
+      else { throw ReviewError("Ambiguous inspection parent.") }
       doc?.productionWork = [row.id: .init(kind: .mix, state: .open, due: 11)]
       guard inspectionStep(row) != nil else { throw ReviewError("Hidden production hold.") }
       doc?.productionWork?[row.id]?.key = String(repeating: "1", count: 64)

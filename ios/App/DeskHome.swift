@@ -169,7 +169,7 @@ struct DeskHome: View {
         lane = state
         let task = desk.currentWork(row)
         if let step = desk.boardHandoff(row) {
-          status = step.next
+          status = desk.boardFollowUp(row).map { desk.transferStatus($0) } ?? step.next
         } else if let art = doc.artworkReviews?[row.id] {
           if let event = desk.artworkEvent(row, art) { status = desk.transferStatus(event) }
           else { status = state == .access ? "Producer access required" : art.title }
@@ -880,6 +880,9 @@ struct DeskHome: View {
             Text(result.detail).font(.caption)
             if let step = desk.boardHandoff(item) {
               Text(verbatim: step.next).font(.caption.bold())
+              if let event = desk.boardFollowUp(item) {
+                Text("Follow-up · " + desk.transferStatus(event)).font(.caption)
+              }
             } else if let ticket = desk.currentWork(item) {
               let lane = phase(item)
               let actor = lane == .review ? "Next" : lane == .sent ? "Saved" :

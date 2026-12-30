@@ -2845,8 +2845,14 @@ extension ProductionDesk {
     return step
   }
 
+  func boardFollowUp(_ item: DeskItem) -> DeskEvent? {
+    guard let key = currentWork(item)?.key else { return nil }
+    return workEvent(item, key: key)
+  }
+
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
     if let step = boardHandoff(item) {
+      if boardFollowUp(item) != nil { return .sent }
       if date.timeIntervalSince1970 >= Double(step.due) { return .stale }
       switch step.phase {
       case .queued, .retry: return .queued

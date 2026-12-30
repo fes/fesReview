@@ -450,7 +450,7 @@ struct DeskReview: View {
       } else {
         Text("Follow-up due \(due.formatted())").font(.footnote)
       }
-      if let key = work.key, let event = desk.workEvent(item, key: key) {
+      if let event = desk.boardFollowUp(item) {
         Text("Follow-up · " + desk.transferStatus(event)).font(.footnote)
       } else if let key = work.key, step.phase == .operatorWork, desk.mayDeliver(item) {
         Button("Follow up with production", systemImage: "flag") {

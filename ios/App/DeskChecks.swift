@@ -799,6 +799,30 @@
       else { throw ReviewError("Earlier feedback was applied to a replacement form.") }
     }
 
+    private func checkBoardHandoff(_ reference: DeskItem, _ priority: String) throws {
+      doc?.executionV1 = [reference.id: .init(revision: reference.revision, phase: .operatorWork,
+        next: "Editor to check the revised scene.", since: 1000, due: 1700)]
+      guard boardHandoff(reference)?.next == "Editor to check the revised scene.",
+        productionPhase(reference, at: Date(timeIntervalSince1970:1500)) == .production,
+        productionPhase(reference, at: Date(timeIntervalSince1970:1800)) == .stale,
+        storyboardReview(reference)?.choice == .rework,
+        DeskEpisode.collect(doc!, []).first(where: { $0.scope == DeskScope(reference) })?.title == reference.title
+      else { throw ReviewError("Production handoff repeated the storyboard vote or used the old deadline.") }
+      try requestWork(reference,key:priority)
+      guard let follow = boardFollowUp(reference), follow.anchor == ["productionWorkV1":priority],
+        productionPhase(reference, at: Date()) == .sent,
+        (try? requestWork(reference,key:priority)) == nil,
+        FileManager.default.fileExists(atPath: file("event-"+follow.id+".json").path)
+      else { throw ReviewError("Follow-up was lost or duplicated.") }
+      try FileManager.default.removeItem(at: file("event-"+follow.id+".json"))
+      notes.removeAll { $0.id == follow.id }
+      doc?.executionV1?[reference.id]?.revision += 1
+      guard boardHandoff(reference) == nil else { throw ReviewError("Stale production handoff.") }
+      doc?.executionV1 = [reference.id: .init(revision: reference.revision, phase: .review,
+        next: "Check the current review.", since: 1000, due: 1700)]
+      guard boardHandoff(reference) == nil else { throw ReviewError("Hidden review assignment.") }
+    }
+
     private func checkArtworkCache() throws {
       let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -864,6 +888,16 @@
         acknowledgments: nil, processingDevices: [device], version: 1, id: source.id,
         title: source.title, items: source.items + checks)
       doc = try DeskStore.manifest(JSONEncoder().encode(gallery))
+      doc?.executionV1 = [parent.id: .init(revision: parent.revision, phase: .operatorWork,
+        next: "Check rights and staging.", since: 1000, due: 1700)]
+      guard boardHandoff(parent) == nil else { throw ReviewError("Handoff hid unfinished panels.") }
+      var selected = panels
+      for i in selected.indices { selected[i].choice = .keep }
+      doc?.artworkReviews?[parent.id] = ArtworkReview(key: key, owners: [device], rows: selected)
+      guard boardHandoff(parent)?.next == "Check rights and staging." else { throw ReviewError("Missing artwork handoff.") }
+      doc?.productionWork?[parent.id]?.dispatchCard = item.id
+      guard boardHandoff(parent) == nil else { throw ReviewError("Handoff hid a review card.") }
+      doc = gallery
       let earlier = ["original","revision"].enumerated().map { i, id in
         DeskItem(id: id, subject: id, title: id, kind: "direction", show: parent.show, season: parent.season,
           episode: parent.episode, details: "", revision: parent.revision, refs: [parent.id,ready.preview!],
@@ -2168,19 +2202,7 @@
             doc?.productionWork?[reference.id]?.boardReview = .rework
             guard productionPhase(reference, at:Date(timeIntervalSince1970:1500)) == .review
             else { throw ReviewError("Missing storyboard feedback action.") }
-            doc?.executionV1 = [reference.id: .init(revision: reference.revision, phase: .operatorWork,
-              next: "Editor to check the revised scene.", since: 1000, due: 1700)]
-            guard boardHandoff(reference)?.next == "Editor to check the revised scene.",
-              productionPhase(reference, at: Date(timeIntervalSince1970:1500)) == .production,
-              productionPhase(reference, at: Date(timeIntervalSince1970:1800)) == .stale,
-              storyboardReview(reference)?.choice == .rework,
-              DeskEpisode.collect(doc!, []).first(where: { $0.scope == DeskScope(reference) })?.title == reference.title
-            else { throw ReviewError("Production handoff repeated the storyboard vote or used the old deadline.") }
-            doc?.executionV1?[reference.id]?.revision += 1
-            guard boardHandoff(reference) == nil else { throw ReviewError("Stale production handoff.") }
-            doc?.executionV1 = [reference.id: .init(revision: reference.revision, phase: .review,
-              next: "Check the current review.", since: 1000, due: 1700)]
-            guard boardHandoff(reference) == nil else { throw ReviewError("Hidden review assignment.") }
+            try checkBoardHandoff(reference, priority)
             doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
             guard storyboardReview(reference)?.received == true, decisionStatus(board) == "Storyboard passed" else {
               throw ReviewError("Missing published result.")

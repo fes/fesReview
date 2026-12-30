@@ -89,8 +89,12 @@ struct DeskEpisode: Identifiable {
       return DeskEpisode(scope: scope, current: ordered.filter(current),
         history: ordered.filter { !current($0) && ($0.kind != "classification" || latest.contains($0.id)) },
         events: (byScope[scope] ?? []).sorted { $0.created > $1.created },
-        productionTitle: ordered.first { current($0) && $0.kind == "direction" && $0.decisionMode == nil &&
-          !$0.isEvidence && doc.executionV1?[$0.id] != nil && requests[$0.id]?.state == .waiting }?.title)
+        productionTitle: ordered.first { row in
+          guard current(row), row.kind == "direction", row.decisionMode == nil, !row.isEvidence,
+                requests[row.id]?.state == .waiting, let step = doc.executionV1?[row.id],
+                step.revision == row.revision, step.phase != .review else { return false }
+          return doc.productionWork?[row.id]?.boardReview != nil
+        }?.title)
     }.sorted { a,b in
       if a.scope.episode.isEmpty != b.scope.episode.isEmpty { return !a.scope.episode.isEmpty }
       return a.scope.caption.localizedStandardCompare(b.scope.caption) == .orderedAscending

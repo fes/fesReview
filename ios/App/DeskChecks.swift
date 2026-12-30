@@ -810,8 +810,12 @@
                .init(item: row.id, label: "Production", state: .waiting)],
         acknowledgments: nil, version: 1, id: "sample", title: "Sample", items: [note, row])
       sample.productionWork = [row.id: .init(kind: .inspect, state: .overdue, due: 11)]
-      sample.artworkReviews = nil
-      doc = sample
+      doc = try DeskStore.manifest(JSONEncoder().encode(sample))
+      for lane in [DeskActivity.Display.review, .listener, .research, .stale, .stalled] {
+        guard DeskOverview.waitingLane([.access, .sent, lane]) == lane,
+              DeskOverview.labels(board: nil, denied: true, lane: lane) == ["Access needed"]
+        else { throw ReviewError("Other tasks hid the active step or access warning.") }
+      }
       let early = Date(timeIntervalSince1970: 15), late = Date(timeIntervalSince1970: 20)
       guard DeskEpisode.collect(sample, []).first(where: { $0.scope == DeskScope(row) })?.title == row.title,
         inspectionStep(row)?.next == "Inspect output", sample.activityDeadlines.contains(late),
@@ -821,7 +825,27 @@
       guard inspectionStep(row) != nil else { throw ReviewError("Hidden production hold.") }
       doc?.productionWork?[row.id]?.key = String(repeating: "1", count: 64)
       guard inspectionStep(row) == nil else { throw ReviewError("Hidden reviewer action.") }
+      let excluded: [ProductionWork] = [
+        .init(kind: .inspect, state: .failed, due: 30),
+        .init(kind: .inspect, state: .queued, due: 30),
+        .init(kind: .inspect, state: .prepared, due: 30, dispatchStage: .verify),
+        .init(kind: .inspect, state: .prepared, due: 30, dispatchStage: .editorial, dispatchCard: "card"),
+        .init(kind: .scenes, state: .prepared, due: 30, shotStage: .references),
+        .init(kind: .mix, state: .overdue, due: 30, overrunCue: "C-E01-S01-001")
+      ]
+      for ticket in excluded {
+        doc?.productionWork = [row.id: ticket]
+        let saved = doc?.executionV1
+        doc?.executionV1 = nil
+        let prior = productionPhase(row, at: early)
+        doc?.executionV1 = saved
+        guard inspectionStep(row) == nil, productionPhase(row, at: early) == prior
+        else { throw ReviewError("Inspection masked an existing control.") }
+      }
       doc?.productionWork = sample.productionWork
+      doc?.artworkReviews = [row.id: ArtworkReview(key: "sample", owners: ["test"], rows: [])]
+      guard inspectionStep(row) == nil else { throw ReviewError("Hidden artwork control.") }
+      doc?.artworkReviews = nil
       doc?.executionV1?[row.id]?.revision += 1
       guard inspectionStep(row) == nil else { throw ReviewError("Stale inspection.") }
     }

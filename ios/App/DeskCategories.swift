@@ -104,6 +104,17 @@ struct DeskEpisode: Identifiable {
 }
 
 struct DeskOverview: Identifiable {
+  static func waitingLane(_ phases: [DeskActivity.Display]) -> DeskActivity.Display? {
+    let priority: [DeskActivity.Display] = [.review,.listener,.research,.stale,.stalled,.access,.sent,
+                                           .running,.checking,.queued,.production,.unknown]
+    return priority.first { phases.contains($0) }
+  }
+  static func labels(board: String?, denied: Bool, lane: DeskActivity.Display) -> [String] {
+    var labels = [board].compactMap { $0 }
+    if denied && lane != .access { labels.append("Access needed") }
+    return labels
+  }
+
   let episode: DeskEpisode
   let lane: DeskActivity.Display
   let status: String

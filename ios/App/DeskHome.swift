@@ -142,7 +142,6 @@ struct DeskHome: View {
     let active = Set(pending.map(\.id))
     let last = UserDefaults.standard.string(forKey: "last." + doc.id).flatMap { doc.resumable($0) }
     let phasesByID = Dictionary(uniqueKeysWithValues: waiting.map { ($0.id,phase($0)) })
-    let priority: [DeskActivity.Display] = [.review,.listener,.research,.access,.sent,.stale,.stalled,.running,.checking,.queued,.production,.unknown]
     return DeskEpisode.collect(doc, desk.notes).compactMap { episode -> DeskOverview? in
       if filtered && !show.isEmpty && episode.scope.show != show { return nil }
       let rows = episode.current
@@ -165,10 +164,7 @@ struct DeskHome: View {
       } else if follow {
         lane = .review
         status = "Ready to verify"
-      } else if !denied.isEmpty {
-        lane = .access
-        status = "Access needed"
-      } else if let state = priority.first(where: { target in waiting.contains { phasesByID[$0.id] == target } }),
+      } else if let state = DeskOverview.waitingLane(waiting.compactMap { phasesByID[$0.id] }),
                 let row = waiting.first(where: { phasesByID[$0.id] == state }) {
         lane = state
         let task = desk.currentWork(row)
@@ -191,6 +187,9 @@ struct DeskHome: View {
         } else {
           status = state.rawValue
         }
+      } else if !denied.isEmpty {
+        lane = .access
+        status = "Access needed"
       } else if let item = saved.first {
         lane = .sent
         status = desk.decisionStatus(item) ?? "Saved · Sync for status"
@@ -218,7 +217,7 @@ struct DeskHome: View {
         }
         if matches.isEmpty { return nil }
       }
-      var labels = [board].compactMap { $0 }
+      var labels = DeskOverview.labels(board: board, denied: !denied.isEmpty, lane: lane)
       if let reportedDue {
         let date = Date(timeIntervalSince1970: Double(reportedDue))
         labels.append((date <= activityTime ? "Overdue since " : "Due ") + date.formatted(date: .abbreviated, time: .shortened))
@@ -880,6 +879,15 @@ struct DeskHome: View {
       }
     }
   }
+  private func waitingDetail(_ item: DeskItem, lane: DeskActivity.Display?,
+                             ticket: ProductionWork?, fallback: String) -> String {
+    if lane == .access { return "Ask the owner to check this device’s access." }
+    if let step = desk.inspectionStep(item) { return step.next }
+    if ticket?.kind == .inspect { return fallback }
+    if lane == .stale { return ticket?.productionTask ?? "Sync to check whether work is still running." }
+    if let ticket, ticket.isArchive { return ticket.archiveDetail }
+    return desk.doc?.steps?[item.id]?.assignment?.remoteHint ?? fallback
+  }
   func row(_ item: DeskItem) -> some View {
     Button {
       Task { await desk.open(item) }
@@ -929,11 +937,7 @@ struct DeskHome: View {
             let lane = work.state == .waiting ? phase(item) : nil
             let pendingUpdate = lane == .sent
             let ticket = desk.currentWork(item)
-            let description = lane == .access ? "Ask the owner to check this device’s access." :
-              desk.inspectionStep(item)?.next ?? (ticket?.kind == .inspect ? work.label :
-              lane == .stale ? (ticket?.productionTask ?? "Sync to check whether work is still running.") :
-              ticket?.isArchive == true ? (ticket?.archiveDetail ?? work.label) :
-              desk.doc?.steps?[item.id]?.assignment?.remoteHint ?? work.label)
+            let description = waitingDetail(item, lane: lane, ticket: ticket, fallback: work.label)
             Text(desk.pendingAudio(item) ?? (pendingUpdate ? "Wait for production before submitting again." :
               prepared && lane == .review ? TakeDraft.nextStep : description)).font(.caption.bold()).foregroundStyle(
               work.state == .action ? Color.accent : Color.white.opacity(0.75))

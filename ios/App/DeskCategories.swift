@@ -117,6 +117,15 @@ struct DeskOverview: Identifiable {
                                            .running,.checking,.queued,.production,.unknown]
     return priority.first { phases.contains($0) }
   }
+  static func badge(board: String?, denied: Bool, lane: DeskActivity.Display,
+                    due reportedDue: Int?, at activityTime: Date) -> String? {
+    var labels = DeskOverview.labels(board: board, denied: denied, lane: lane)
+    if let reportedDue {
+      let date = Date(timeIntervalSince1970: Double(reportedDue))
+      labels.append((date <= activityTime ? "Overdue since " : "Due ") + date.formatted(date: .abbreviated, time: .shortened))
+    }
+    return labels.isEmpty ? nil : labels.joined(separator: " · ")
+  }
   static func labels(board: String?, denied: Bool, lane: DeskActivity.Display) -> [String] {
     var labels = [board].compactMap { $0 }
     if denied && lane != .access { labels.append("Access needed") }
@@ -129,6 +138,38 @@ struct DeskOverview: Identifiable {
   let badge: String?
   let matches: Set<String>
   var id: DeskScope { episode.scope }
+}
+
+extension ProductionDesk {
+  func waitingSummary(_ doc: DeskManifest, _ waiting: [DeskItem], _ phasesByID: [String: DeskActivity.Display])
+    -> (lane: DeskActivity.Display, status: String, due: Int?)? {
+    guard let state = DeskOverview.waitingLane(waiting.compactMap { phasesByID[$0.id] }),
+          let row = waiting.first(where: { phasesByID[$0.id] == state }) else { return nil }
+    let status: String
+    var reportedDue: Int?
+    let task = currentWork(row)
+    if let step = boardHandoff(row) {
+      let event = boardFollowUp(row)
+      status = event.map { transferStatus($0) } ?? step.next
+      if event == nil { reportedDue = step.due }
+    } else if let art = doc.artworkReviews?[row.id] {
+      if let event = artworkEvent(row, art) { status = transferStatus(event) }
+      else { status = state == .access ? "Producer access required" : art.title }
+    } else if let task, task.shotStage != nil || task.dispatchStage != nil, state == .production || state == .stale {
+      status = (state == .stale ? "Overdue · " : "") + task.productionTask
+    } else if let step = inspectionStep(row),
+              let instruction = DeskOverview.inspectionText(step, lane: state) {
+      status = instruction
+      reportedDue = step.due
+    } else if state == .review, let task, task.reviewerAction {
+      status = task.button
+    } else if state == .review, let heading = doc.steps?[row.id]?.heading {
+      status = heading
+    } else {
+      status = state.rawValue
+    }
+    return (state, status, reportedDue)
+  }
 }
 
 // Keep stable keys separate from changing labels, counts and review rows.

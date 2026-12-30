@@ -1364,7 +1364,7 @@ struct DeskManifest: Codable {
     guard let step = productionStep(item), let work = productionWork?[item.id],
           work.kind == .inspect || (work.kind == .mix && work.key == nil),
           work.reviewCard == nil, work.dispatchStage == nil, work.shotStage == nil,
-          work.overrunCue == nil, work.state != .failed, work.state != .queued,
+          work.overrunCue == nil, work.state != .failed, work.state != .queued, work.state != .prepared,
           work.state != .claimed, work.acceptedAt == nil, work.raised == nil,
           artworkReviews?[item.id] == nil, !work.reviewerAction else { return nil }
     return step

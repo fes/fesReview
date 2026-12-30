@@ -845,6 +845,23 @@
         acknowledgments: nil, version: 1, id: "sample", title: "Sample", items: [note,row])
       both.productionWork = [row.id: .init(kind: .inspect, state: .open, due: 11),
                              note.id: .init(kind: .inspect, state: .open, due: 11)]
+      both.executionV1?[note.id] = .init(revision: note.revision, phase: .running,
+        next: "Check notes", since: 10, due: 40)
+      doc = try DeskStore.manifest(JSONEncoder().encode(both))
+      for other in [DeskActivity.Display.running, .sent, .review] {
+        guard let summary = waitingSummary(both, [note,row], [note.id: other, row.id: productionPhase(row, at: late)])
+        else { throw ReviewError("Missing waiting summary.") }
+        let badge = DeskOverview.badge(board: nil, denied: true, lane: summary.lane, due: summary.due, at: late)
+        if other == .review {
+          guard summary.lane == .review, summary.due == nil, badge == "Access needed",
+                summary.status != "Inspect output" else { throw ReviewError("Review inherited a deadline.") }
+        } else {
+          guard summary.lane == .stale, summary.status == "Inspect output", summary.due == 20,
+                badge?.hasPrefix("Access needed · Overdue since ") == true
+          else { throw ReviewError("Inspection deadline mismatch.") }
+        }
+      }
+      doc = sample
       guard DeskEpisode.collect(both, []).first?.productionTitle == nil
       else { throw ReviewError("Ambiguous inspection parent.") }
       both.productionWork?[note.id] = .init(kind: .inspect, state: .failed, due: 11)
@@ -864,6 +881,8 @@
         .init(kind: .inspect, state: .overdue, due: 30, openedAt: 10, acceptedAt: 12),
         .init(kind: .inspect, state: .failed, due: 30),
         .init(kind: .inspect, state: .queued, due: 30),
+        .init(kind: .inspect, state: .prepared, due: 30),
+        .init(kind: .mix, state: .prepared, due: 30),
         .init(kind: .inspect, state: .prepared, due: 30, dispatchStage: .verify),
         .init(kind: .inspect, state: .prepared, due: 30, dispatchStage: .editorial, dispatchCard: "card"),
         .init(kind: .scenes, state: .prepared, due: 30, shotStage: .references),

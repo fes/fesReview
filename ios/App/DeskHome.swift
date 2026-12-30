@@ -164,30 +164,10 @@ struct DeskHome: View {
       } else if follow {
         lane = .review
         status = "Ready to verify"
-      } else if let state = DeskOverview.waitingLane(waiting.compactMap { phasesByID[$0.id] }),
-                let row = waiting.first(where: { phasesByID[$0.id] == state }) {
-        lane = state
-        let task = desk.currentWork(row)
-        if let step = desk.boardHandoff(row) {
-          let event = desk.boardFollowUp(row)
-          status = event.map { desk.transferStatus($0) } ?? step.next
-          if event == nil { reportedDue = step.due }
-        } else if let art = doc.artworkReviews?[row.id] {
-          if let event = desk.artworkEvent(row, art) { status = desk.transferStatus(event) }
-          else { status = state == .access ? "Producer access required" : art.title }
-        } else if let task, task.shotStage != nil || task.dispatchStage != nil, state == .production || state == .stale {
-          status = (state == .stale ? "Overdue · " : "") + task.productionTask
-        } else if let step = desk.inspectionStep(row),
-                  let instruction = DeskOverview.inspectionText(step, lane: state) {
-          status = instruction
-          reportedDue = step.due
-        } else if state == .review, let task, task.reviewerAction {
-          status = task.button
-        } else if state == .review, let heading = doc.steps?[row.id]?.heading {
-          status = heading
-        } else {
-          status = state.rawValue
-        }
+      } else if let summary = desk.waitingSummary(doc, waiting, phasesByID) {
+        lane = summary.lane
+        status = summary.status
+        reportedDue = summary.due
       } else if !denied.isEmpty {
         lane = .access
         status = "Access needed"
@@ -218,12 +198,8 @@ struct DeskHome: View {
         }
         if matches.isEmpty { return nil }
       }
-      var labels = DeskOverview.labels(board: board, denied: !denied.isEmpty, lane: lane)
-      if let reportedDue {
-        let date = Date(timeIntervalSince1970: Double(reportedDue))
-        labels.append((date <= activityTime ? "Overdue since " : "Due ") + date.formatted(date: .abbreviated, time: .shortened))
-      }
-      let badge = labels.isEmpty ? nil : labels.joined(separator: " · ")
+      let badge = DeskOverview.badge(board: board, denied: !denied.isEmpty, lane: lane,
+                                     due: reportedDue, at: activityTime)
       return DeskOverview(episode: episode, lane: lane, status: status, badge: badge, matches: matches)
     }
   }

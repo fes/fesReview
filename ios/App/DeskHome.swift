@@ -142,7 +142,6 @@ struct DeskHome: View {
     let active = Set(pending.map(\.id))
     let last = UserDefaults.standard.string(forKey: "last." + doc.id).flatMap { doc.resumable($0) }
     let phasesByID = Dictionary(uniqueKeysWithValues: waiting.map { ($0.id,phase($0)) })
-    let priority: [DeskActivity.Display] = [.review,.listener,.research,.stale,.stalled,.access,.sent,.running,.checking,.queued,.production,.unknown]
     return DeskEpisode.collect(doc, desk.notes).compactMap { episode -> DeskOverview? in
       if filtered && !show.isEmpty && episode.scope.show != show { return nil }
       let rows = episode.current
@@ -158,30 +157,17 @@ struct DeskHome: View {
       let board = waiting.compactMap { desk.storyboardReview($0)?.title }.first
       var lane: DeskActivity.Display = .unknown
       let status: String
+      var reportedDue: Int?
       if !applicable.isEmpty {
         lane = .review
         status = applicable.count == 1 ? (lookup[applicable[0].id]?.label ?? "1 review due") : "\(applicable.count) reviews due"
       } else if follow {
         lane = .review
         status = "Ready to verify"
-      } else if let state = priority.first(where: { target in waiting.contains { phasesByID[$0.id] == target } }),
-                let row = waiting.first(where: { phasesByID[$0.id] == state }) {
-        lane = state
-        let task = desk.currentWork(row)
-        if let step = desk.boardHandoff(row) {
-          status = desk.boardFollowUp(row).map { desk.transferStatus($0) } ?? step.next
-        } else if let art = doc.artworkReviews?[row.id] {
-          if let event = desk.artworkEvent(row, art) { status = desk.transferStatus(event) }
-          else { status = state == .access ? "Producer access required" : art.title }
-        } else if let task, task.shotStage != nil || task.dispatchStage != nil, state == .production || state == .stale {
-          status = (state == .stale ? "Overdue · " : "") + task.productionTask
-        } else if state == .review, let task, task.reviewerAction {
-          status = task.button
-        } else if state == .review, let heading = doc.steps?[row.id]?.heading {
-          status = heading
-        } else {
-          status = state.rawValue
-        }
+      } else if let summary = desk.waitingSummary(doc, waiting, phasesByID) {
+        lane = summary.lane
+        status = summary.status
+        reportedDue = summary.due
       } else if !denied.isEmpty {
         lane = .access
         status = "Access needed"
@@ -212,7 +198,8 @@ struct DeskHome: View {
         }
         if matches.isEmpty { return nil }
       }
-      let badge = board ?? (!denied.isEmpty && lane != .access ? "Access needed" : nil)
+      let badge = DeskOverview.badge(board: board, denied: !denied.isEmpty, lane: lane,
+                                     due: reportedDue, at: activityTime)
       return DeskOverview(episode: episode, lane: lane, status: status, badge: badge, matches: matches)
     }
   }
@@ -227,7 +214,7 @@ struct DeskHome: View {
         }
         Text(episode.title).font(.headline).foregroundStyle(.primary).lineLimit(2)
         Label(info.status, systemImage: info.lane == .unknown ? "rectangle.stack" : info.lane.icon)
-          .font(.subheadline.weight(.medium)).lineLimit(2).foregroundStyle(alert ? Color.orange : Color.accent)
+          .font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true).foregroundStyle(alert ? Color.orange : Color.accent)
         if let badge = info.badge { Text(badge).font(.caption).foregroundStyle(.secondary) }
       }.padding(.vertical, 4)
     }.accessibilityHint("Open work, assets, notes and history")
@@ -766,11 +753,14 @@ struct DeskHome: View {
                 Text("\(row.title) · R\(row.revision)").font(.caption).foregroundStyle(.secondary)
                 Text(step.phase.title).font(.headline)
                 Text(verbatim: step.next)
+                if let reported = doc.reported {
+                  Text("Snapshot · " + Date(timeIntervalSince1970: Double(reported)).formatted()).font(.caption)
+                }
                 let due = Date(timeIntervalSince1970: Double(step.due))
                 if step.phase != .review {
-                  Text(due <= Date() ? "Follow-up overdue since \(due.formatted())" : "Follow-up due \(due.formatted())")
-                    .font(.caption).foregroundStyle(due < Date() ? Color.orange : Color.secondary)
-                  if desk.boardHandoff(row) != nil {
+                  Text(due <= activityTime ? "Follow-up overdue since \(due.formatted())" : "Follow-up due \(due.formatted())")
+                    .font(.caption).foregroundStyle(due <= activityTime ? Color.orange : Color.secondary)
+                  if desk.boardHandoff(row) != nil || desk.inspectionStep(row) != nil {
                     Button("Open production details") { Task { await desk.open(row) } }
                   } else { Text("Check separate review requests below.").font(.caption) }
                 }
@@ -866,6 +856,15 @@ struct DeskHome: View {
       }
     }
   }
+  private func waitingDetail(_ item: DeskItem, lane: DeskActivity.Display?,
+                             ticket: ProductionWork?, fallback: String) -> String {
+    if lane == .access { return "Ask the owner to check this device’s access." }
+    if let text = DeskOverview.inspectionText(desk.inspectionStep(item), lane: lane) { return text }
+    if ticket?.kind == .inspect { return fallback }
+    if lane == .stale { return ticket?.productionTask ?? "Sync to check whether work is still running." }
+    if let ticket, ticket.isArchive { return ticket.archiveDetail }
+    return desk.doc?.steps?[item.id]?.assignment?.remoteHint ?? fallback
+  }
   func row(_ item: DeskItem) -> some View {
     Button {
       Task { await desk.open(item) }
@@ -915,11 +914,7 @@ struct DeskHome: View {
             let lane = work.state == .waiting ? phase(item) : nil
             let pendingUpdate = lane == .sent
             let ticket = desk.currentWork(item)
-            let description = lane == .access ? "Ask the owner to check this device’s access." :
-              ticket?.kind == .inspect ? work.label :
-              lane == .stale ? (ticket?.productionTask ?? "Sync to check whether work is still running.") :
-              ticket?.isArchive == true ? (ticket?.archiveDetail ?? work.label) :
-              desk.doc?.steps?[item.id]?.assignment?.remoteHint ?? work.label
+            let description = waitingDetail(item, lane: lane, ticket: ticket, fallback: work.label)
             Text(desk.pendingAudio(item) ?? (pendingUpdate ? "Wait for production before submitting again." :
               prepared && lane == .review ? TakeDraft.nextStep : description)).font(.caption.bold()).foregroundStyle(
               work.state == .action ? Color.accent : Color.white.opacity(0.75))

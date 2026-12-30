@@ -191,6 +191,7 @@ class ReviewTest(unittest.TestCase):
         pair["administration"]["admins"].append("second")
         pair["administration"]["members"].append(dict(id="second", enabled=True, owner=True))
         pair["processingDevices"].append("second")
+        self.assertEqual(certified, r.stage_offers(pair))
         pair["producerStages"]["stage"].append("second")
         both = r.stage_offers(pair)
         self.assertNotEqual(certified, both)

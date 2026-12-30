@@ -218,8 +218,7 @@ def cycle(remote, root, inbox):
                 (staged/name).unlink(missing_ok=True)
         report = folder_sync.returns(root.resolve(),staged,inbox.resolve())
         count = report["verified"]
-        if report["waiting_or_conflicting"]:
-            failed.add("pending")
+        waiting = report["waiting_or_conflicting"]
     items = {m["file"] for row in doc["items"] for m in row["media"]}
     for name in sorted(items):
         r.need(r.digest(root / name) == Path(name).stem, "Source changed")
@@ -234,7 +233,12 @@ def cycle(remote, root, inbox):
     for path in sorted(root.glob("receipt-*.json")):
         if re.fullmatch(r"receipt-" + r.CODE + r"\.json", path.name):
             remote.send(path)
-    r.need(not failed,"Some feedback needs repair. Valid events were processed.")
+    # An incomplete dependency is distinct from a rejected transfer.
+    # Keep both visible without failing an otherwise successful peer cycle.
+    r.put(inbox/"drive-status.json", r.encode(dict(verified=count,
+          rejected=sorted(failed), waiting_or_conflicting=waiting)), replace=True)
+    if waiting or failed:
+        print("Drive feedback pending",waiting,"rejected",len(failed),flush=True)
     return count
 
 

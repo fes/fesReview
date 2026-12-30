@@ -514,6 +514,14 @@
             } catch is ReviewError {}
             let unchanged = try Review.load(scratch, matching: saved.source, times: times)
             precondition(unchanged.notes == imported.notes)
+            let intent = FeedbackLink.WriteIntent(before: Data(repeating: 1, count: 100),
+                                                   after: Data(repeating: 2, count: 200))
+            for length in 0...200 {
+                let partial = intent.after.prefix(length) + intent.before.dropFirst(length)
+                precondition(intent.matches(partial))
+                precondition(!intent.matches(partial + Data([3])))
+            }
+            precondition(!intent.matches(intent.after.prefix(99)))
             let remoteSignatures = try changed.signatures(in: cut.folder)
             let conflict = try Reconciliation(local: imported, remote: changed,
                 here: imported.signatures(in: scratch), there: remoteSignatures, base: [:], keepBoth: true)

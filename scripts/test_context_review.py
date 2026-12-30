@@ -128,6 +128,7 @@ class Contracts(unittest.TestCase):
 
     def test_focused_development_queue_falls_back_on_shared_changes(self):
         cases = cr.plan("base","head")
+        self.assertEqual(cr.affected(cases,set()),cases)
         subset = cr.affected(cases,{"studio/drive.py"})
         self.assertLess(len(subset),len(cases))
         self.assertTrue(all(k in subset for k,c in cases.items()

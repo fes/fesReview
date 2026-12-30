@@ -2510,12 +2510,13 @@ struct FeedbackLink: Codable {
   // Security-scoped Files bookmarks can stop resolving if we rename the
   // provider's document. Journal a write locally and recover only its exact
   // interrupted prefix. Never restore a previous pairing request or event set.
-  private struct WriteIntent: Codable {
+  struct WriteIntent: Codable {
     let before, after: Data
 
     func matches(_ current: Data) -> Bool {
       if current == after || current == before { return true }
-      guard current.count == max(before.count, after.count) else { return false }
+      if current.count > before.count { return after.starts(with: current) }
+      guard current.count == before.count else { return false }
       let prefix = zip(current, after).prefix(while: { $0 == $1 }).count
       return prefix > 0 && current.dropFirst(prefix) == before.dropFirst(prefix)
     }

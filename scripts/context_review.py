@@ -135,6 +135,8 @@ def plan(base, candidate):
 
 def affected(cases, paths):
     """Development queue only. Never substitute this for the release matrix."""
+    if not paths:
+        return cases
     gates = {"feedback", "contract", "transport"}
     # Explicitly narrow self-contained views only. Shared models, unknown
     # sources, removals and mixed changes conservatively trigger the full plan.
@@ -323,13 +325,15 @@ def main():
         print(len(rows), "journeys,", sum(len(platforms(r)) for r in rows.values()),
               "platform cases. Coverage check only.")
         return 0
+    if args.command == "focus" and not all(
+            re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", ref or "")
+            for ref in (args.base, args.candidate)):
+        parser.error("Supply full Git base and candidate IDs")
     cases = plan(args.base, args.candidate)
     if args.command == "focus":
         import subprocess
-        if not re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",args.base):
-            parser.error("Supply a full Git base ID")
-        changed = subprocess.check_output(["git","diff","--name-only","--no-renames","-z",args.base],
-                                          cwd=ROOT).decode().split("\0")
+        changed = subprocess.check_output(["git","diff","--name-only","--no-renames","-z",
+                                           args.base,args.candidate,"--"],cwd=ROOT).decode().split("\0")
         paths = set(filter(None,changed)) - {"docs/production/context-surfaces.json"}
         print(json.dumps(affected(cases,paths),indent=2))
         return 0

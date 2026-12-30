@@ -158,7 +158,7 @@ def signed_payload(envelope):
     return hashlib.sha256(key).hexdigest(), json.loads(body)
 
 
-def import_auto(shared, inbox, doc):
+def import_auto(shared, inbox, doc, *, invalid=None):
     """Only process explicitly provisioned documents. Preserve exact event bytes."""
     import base64
     import subprocess
@@ -190,8 +190,17 @@ def import_auto(shared, inbox, doc):
                     data = base64.b64decode(encoded, validate=True)
                     r.need(len(data) <= 16000000, "Oversized feedback")
                     event = json.loads(data)
-                    r.event_check(event, doc)
-                    r.encode(event)
+                    # A complete signed event for an obsolete revision can
+                    # never grant authority. Keep its error separate from
+                    # an unreadable envelope, missing media or ID conflict.
+                    try:
+                        r.event_check(event, doc)
+                        r.encode(event)
+                    except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
+                        if invalid is None or not isinstance(event,dict):
+                            raise
+                        invalid.append(name)
+                        continue
                     ident = event["id"]
                     if ident in staged:
                         rejected.add(ident)
@@ -235,7 +244,8 @@ def returns(root, shared, inbox):
     inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
     library = inbox / local["id"]
     r.need(not library.is_symlink(), "Linked library")
-    blocked = import_auto(shared, inbox, published)
+    invalid = []
+    blocked = import_auto(shared, inbox, published, invalid=invalid)
     failed_slots = list(blocked)
     pending = {}
     # A reply may outlive its parent's shared copy. Seed only from the
@@ -321,6 +331,8 @@ def returns(root, shared, inbox):
         except (ValueError, OSError):
             blocked.append(ident)
     report = {"verified": len(known), "waiting_or_conflicting": len(blocked)}
+    if invalid:
+        report["invalid_signed_events"] = len(invalid)
     if failed_slots:
         report["failed_slots"] = failed_slots
     return report

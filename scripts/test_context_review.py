@@ -135,6 +135,7 @@ class Contracts(unittest.TestCase):
                             if c["task"]["gate"] in ("feedback","transport","contract")))
         self.assertEqual(cr.affected(cases,{"ios/App/ProductionStore.swift"}),cases)
         self.assertEqual(cr.affected(cases,{"removed.swift"}),cases)
+        self.assertEqual(cr.affected(cases,{"studio/drive.py","studio/test_drive.py"}),subset)
 
     def test_no_trace_reuse(self):
         self.populate()

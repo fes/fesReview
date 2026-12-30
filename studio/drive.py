@@ -235,10 +235,13 @@ def cycle(remote, root, inbox):
             remote.send(path)
     # An incomplete dependency is distinct from a rejected transfer.
     # Keep both visible without failing an otherwise successful peer cycle.
-    r.put(inbox/"drive-status.json", r.encode(dict(verified=count,
-          rejected=sorted(failed), waiting_or_conflicting=waiting)), replace=True)
-    if waiting or failed:
-        print("Drive feedback pending",waiting,"rejected",len(failed),flush=True)
+    status = inbox/"drive-status.json"
+    update = r.encode(dict(verified=count,rejected=sorted(failed),waiting_or_conflicting=waiting))
+    r.need(not status.is_symlink(),"Linked status")
+    if not status.is_file() or status.stat().st_size != len(update) or status.read_bytes() != update:
+        r.put(status,update,replace=True)
+        if waiting or failed:
+            print("Drive feedback pending",waiting,"rejected",len(failed),flush=True)
     return count
 
 

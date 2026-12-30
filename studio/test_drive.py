@@ -37,9 +37,12 @@ class TransportTest(unittest.TestCase):
                 r.put(remote.folder/name,r.encode(event))
                 remote.files[name]={}
             root = folder/"Exchange"
+            writes = set()
             for _ in range(2):
                 self.assertEqual(drive.cycle(remote,root,folder/"inbox"),1)
+                writes.add((folder/"inbox/drive-status.json").stat().st_ino)
                 self.assertEqual(r.read(folder/"inbox/drive-status.json")["rejected"],["event-bad.json"])
+            self.assertEqual(len(writes),1)
             self.assertIn("receipt-good.json",remote.files)
             self.assertNotIn("receipt-bad.json",remote.files)
             self.assertFalse((root/"event-bad.json").exists())

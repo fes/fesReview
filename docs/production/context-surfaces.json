@@ -55,7 +55,7 @@
   "src/model.rs": "2be97b282d25a49ed3942a0eb57621f74ae6cea13b32ce4a7b7ce620d2dabfd3",
   "src/package.rs": "c1227c9681bef73329b2cd84d510c53e9147810dbe1cfc260797df0d9c62fd79",
   "src/ui.rs": "af67aa3addc92b773d6b873fd6e9e7c0272052fc14321d46cfd86ef7bbb67adf",
-  "studio/drive.py": "f529bd74eb331bca6060d8f4fc6478fff25c6a1d5f927a8a6242a090edc56815",
-  "studio/folder_sync.py": "efa83057fd8566d6146fc2279494119e151b6be0315e90036e98e5641161408e",
+  "studio/drive.py": "77ef6fc63334a5c2f4c872c5905bb1c35231555cce7e62cf9fa69a274175cfd5",
+  "studio/folder_sync.py": "f3100bd13681f6d68863db65024df68a1db0e89c38aaf83ca0df63f5e567ac5a",
   "studio/review.py": "91943b96b75bf96db4a0eb1581720cc34d031e77137a996c979186c1911262bd"
 }

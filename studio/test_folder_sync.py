@@ -80,6 +80,16 @@ class FolderSync(unittest.TestCase):
             (self.remote / name).write_text(json.dumps(changed))
             self.assertEqual(self.sync()["waiting_or_conflicting"], 1)
             self.assertFalse(file.exists())
+        invalid = b64(r.encode(dict(event,id="obsolete",revision=100)))
+        mixed = r.encode(dict(slot,events=[invalid,b64(data)],author=event["author"],
+                              attachments={blob:b64(media)}))
+        signed = dict(packet,body=b64(mixed),
+                      signature=b64(ssl("dgst","-sha256","-sign",key,data=mixed)))
+        (self.remote / name).write_text(json.dumps(signed))
+        for _ in range(2):
+            self.assertEqual(self.sync(),dict(verified=1,waiting_or_conflicting=0,invalid_signed_events=1))
+            self.assertTrue((self.remote/"receipt-saved.json").is_file())
+            self.assertFalse((self.remote/"receipt-obsolete.json").exists())
         (self.remote / name).write_text(json.dumps(packet))
         for _ in range(2):
             self.assertEqual(self.sync(), {"verified": 1, "waiting_or_conflicting": 0})

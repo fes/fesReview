@@ -146,7 +146,11 @@ def affected(cases, paths):
         "studio/drive.py":{"transport"},
         "studio/folder_sync.py":{"transport"},
     }
+    companions = {"studio/test_drive.py":"studio/drive.py",
+                  "studio/test_folder_sync.py":"studio/folder_sync.py"}
     for path in paths:
+        if companions.get(path) in paths:
+            continue
         if path not in isolated or path not in REVIEWED:
             return cases
         gates.update(isolated[path])
@@ -325,10 +329,16 @@ def main():
         print(len(rows), "journeys,", sum(len(platforms(r)) for r in rows.values()),
               "platform cases. Coverage check only.")
         return 0
-    if args.command == "focus" and not all(
-            re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", ref or "")
-            for ref in (args.base, args.candidate)):
-        parser.error("Supply full Git base and candidate IDs")
+    if args.command == "focus":
+        import subprocess
+        def commit(name):
+            if name:
+                ref = subprocess.run(["git","rev-parse","--verify","--quiet","--end-of-options",name+"^{commit}"],
+                                     cwd=ROOT,text=True,capture_output=True)
+                if not ref.returncode and re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",ref.stdout.strip()):
+                    return ref.stdout.strip()
+            parser.error("Supply valid Git base and candidate commits")
+        args.base, args.candidate = commit(args.base), commit(args.candidate)
     cases = plan(args.base, args.candidate)
     if args.command == "focus":
         import subprocess

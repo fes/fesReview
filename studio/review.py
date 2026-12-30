@@ -269,8 +269,11 @@ def validate_artwork(doc, items, waiting):
                 need("choice" not in row and isinstance(versions,list) and 0 < len(versions) <= 64,
                      "Check artwork history")
                 seen = {key}
-                for version in versions:
-                    need(isinstance(version,dict) and set(version) == {"gallery","file"}
+                for number, version in enumerate(versions):
+                    need(isinstance(version,dict) and set(version) == {"gallery","file","shot","scene","number","total"}
+                         and version["shot"] == row["shot"] and version["scene"] == row["scene"]
+                         and type(version["number"]) is int and version["number"] == number
+                         and type(version["total"]) is int and version["total"] == len(versions)
                          and isinstance(version["gallery"],str) and version["gallery"] not in seen
                          and isinstance(version["file"],str) and re.fullmatch(r"[a-f0-9]{64}\.jpg",version["file"]),
                          "Check previous panel")

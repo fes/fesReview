@@ -1149,7 +1149,8 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
     var flagged: Bool? = nil
     var choice: Choice? = nil
     struct Version: Codable, Equatable {
-      let gallery, file: String
+      let gallery, file, shot, scene: String
+      let number, total: Int
       var pick: String { gallery + ":" + file }
     }
     var previous: [Version]? = nil
@@ -1199,8 +1200,9 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
         if let versions = panel.previous {
           var seen = Set([id])
           guard panel.choice == nil, (1...64).contains(versions.count) else { return false }
-          for version in versions {
-            guard seen.insert(version.gallery).inserted, DeskStore.blob(version.file), version.file.hasSuffix(".jpg"),
+          for (n, version) in versions.enumerated() {
+            guard version.shot == panel.shot, version.scene == panel.scene, version.number == n,
+              version.total == versions.count, seen.insert(version.gallery).inserted, DeskStore.blob(version.file), version.file.hasSuffix(".jpg"),
               let prior = doc.items.first(where: { $0.id == version.gallery }),
               doc.requests[prior.id]?.state == .library, prior.kind == card.kind, prior.refs == card.refs,
               prior.show == card.show, prior.season == card.season, prior.episode == card.episode,
@@ -1229,6 +1231,23 @@ struct ArtworkReview: Codable, Equatable, Identifiable {
          panel.allows(pair[1]) { result[panel.shot] = pair[1] }
     }
     return result
+  }
+  static func verifiedImage(_ file: String, at dir: URL) -> Data? {
+    guard DeskStore.blob(file), file.hasSuffix(".jpg"),
+      let data = try? DeskStore.bytes(dir.appendingPathComponent(file)),
+      DeskStore.hash(data) + ".jpg" == file, UIImage(data: data) != nil else { return nil }
+    return data
+  }
+  func available(_ picks: [String:String], at dir: URL) -> [String:String] {
+    var verified = [String:String]()
+    for row in rows {
+      guard let value = picks[row.shot], row.allows(value),
+        Self.verifiedImage(row.file, at: dir) != nil else { continue }
+      if let earlier = row.previous?.first(where: { $0.pick == value }),
+         Self.verifiedImage(earlier.file, at: dir) == nil { continue }
+      verified[row.shot] = value
+    }
+    return verified
   }
   func pending(_ entries: [[String]], refused: Bool) -> Bool {
     !refused && entries.contains { p in

@@ -762,9 +762,11 @@ class ArtworkChecks(unittest.TestCase):
         original = "e"*64+".jpg"
         items["old"] = dict(gallery,media=[dict(file=original,label="Shot")])
         doc["work"].append(dict(item="old",state="library"))
-        panel["previous"] = [dict(gallery="old",file=original)]
+        panel["previous"] = [dict(gallery="old",file=original,shot="S1",scene="1",number=0,total=1)]
         r.validate_artwork(doc,items,{"base"})
-        for target,key,value in [(items["old"],"revision",1),(panel["previous"][0],"file",image),
+        for target,key,value in [(items["old"],"revision",1),(panel["previous"][0],"shot","S2"),
+                                 (panel["previous"][0],"number",1),(panel["previous"][0],"total",2),
+                                 (panel["previous"][0],"scene","2"),(panel["previous"][0],"file",image),
                                  (items["old"]["media"][0],"label","Other"),(panel,"previous",[]),
                                  (panel,"previous",panel["previous"]*2),(doc["work"][1],"state","waiting")]:
             old = target[key]

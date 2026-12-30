@@ -4139,11 +4139,8 @@ private struct PreviousArtwork: View {
             return
           }
           await desk.open(card, navigate: false)
-          let url = desk.root.appendingPathComponent(version.file)
-          let data = await Task.detached { () -> Data? in
-            guard let bytes = try? DeskStore.bytes(url), DeskStore.hash(bytes) + ".jpg" == version.file else { return nil }
-            return bytes
-          }.value
+          let dir = desk.root
+          let data = await Task.detached { ArtworkReview.verifiedImage(version.file, at: dir) }.value
           guard !Task.isCancelled else { return }
           preview = data.flatMap { UIImage(data: $0) }
           loaded = version.file
@@ -4194,21 +4191,8 @@ private struct ArtworkSheet: View {
     checking = true
     defer { checking = false }
     let dir = desk.root
-    let saved = art.draft(picks)
-    let historical = Dictionary(art.rows.flatMap { ($0.previous ?? []).map { ($0.pick, $0.file) } },
-                                uniquingKeysWith: { first, _ in first })
-    batch = await Task.detached {
-      var verified = [String:String]()
-      for (shot, pair) in saved {
-        let files = [pair[0], historical[pair[1]]].compactMap { $0 }
-        guard files.allSatisfy({ name in
-          guard let data = try? DeskStore.bytes(dir.appendingPathComponent(name)) else { return false }
-          return DeskStore.hash(data) + ".jpg" == name && UIImage(data: data) != nil
-        }) else { continue }
-        verified[shot] = pair[1]
-      }
-      return verified
-    }.value
+    let review = art, saved = picks
+    batch = await Task.detached { review.available(saved, at: dir) }.value
     if batch.isEmpty {
       message = "Saved panels are unavailable. Reopen their scenes and retry."
     } else { confirming = true }

@@ -493,6 +493,9 @@ struct DeskReview: View {
         } else {
           Button(work.productionTask) { Task { await desk.open(card) } }.buttonStyle(.borderedProminent)
         }
+      } else if let step = desk.inspectionStep(item) {
+        Text(step.phase.title).font(.headline)
+        Text(verbatim: step.next)
       } else if work.isArchive {
         Text(work.archiveDetail)
       } else {
@@ -558,7 +561,7 @@ struct DeskReview: View {
       } else if work.state == .prepared {
         Text("Preparation finished. Production must verify the result.")
       } else {
-        if !work.reviewerAction { Text("Waiting for a production operator to accept this task.") }
+        if !work.reviewerAction && desk.inspectionStep(item) == nil { Text("Waiting for a production operator to accept this task.") }
       }
       if let opened = work.openedAt, work.reviewCard == nil {
         DisclosureGroup("Production history") {
@@ -574,7 +577,7 @@ struct DeskReview: View {
           }
         }.font(.subheadline)
       }
-      let due = Date(timeIntervalSince1970: Double(work.due))
+      let due = Date(timeIntervalSince1970: Double(desk.inspectionStep(item)?.due ?? work.due))
       if work.reviewCard == nil {
         if due <= Date() {
           Text("Production follow-up overdue since \(due.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.orange)
@@ -701,7 +704,7 @@ struct DeskReview: View {
 
   private var handoff: some View {
     Button("Copy handoff for operator", systemImage: "doc.on.doc") {
-      let route = desk.boardHandoff(item)?.next ?? (desk.doc?.steps?[item.id]?.kind == .inspect ? desk.doc?.requests[item.id]?.label ?? DeskStep.Kind.inspect.handoff :
+      let route = (desk.boardHandoff(item) ?? desk.inspectionStep(item))?.next ?? (desk.doc?.steps?[item.id]?.kind == .inspect ? desk.doc?.requests[item.id]?.label ?? DeskStep.Kind.inspect.handoff :
         desk.doc?.steps?[item.id]?.kind.handoff ?? "Inspect the assignment, returns and production diagnostics.")
       UIPasteboard.general.setItems([["public.utf8-plain-text":
         "\(item.path) · R\(item.revision) · \(route)"]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])

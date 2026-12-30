@@ -799,6 +799,33 @@
       else { throw ReviewError("Earlier feedback was applied to a replacement form.") }
     }
 
+    private func checkInspection(_ source: DeskManifest, _ row: DeskItem) throws {
+      let original = doc
+      defer { doc = original }
+      let note = DeskItem(id: "000-notes", subject: "other", title: "Notes", kind: "direction",
+        show: row.show, season: row.season, episode: row.episode, details: "", revision: row.revision,
+        refs: [], blocks: [], questions: nil, decisionMode: nil, media: [], reviewAccess: nil)
+      var sample = DeskManifest(executionV1: source.executionV1,
+        work: [.init(item: note.id, label: "Notes", state: .library),
+               .init(item: row.id, label: "Production", state: .waiting)],
+        acknowledgments: nil, version: 1, id: "sample", title: "Sample", items: [note, row])
+      sample.productionWork = [row.id: .init(kind: .inspect, state: .overdue, due: 11)]
+      sample.artworkReviews = nil
+      doc = sample
+      let early = Date(timeIntervalSince1970: 15), late = Date(timeIntervalSince1970: 20)
+      guard DeskEpisode.collect(sample, []).first(where: { $0.scope == DeskScope(row) })?.title == row.title,
+        inspectionStep(row)?.next == "Inspect output", sample.activityDeadlines.contains(late),
+        productionPhase(row, at: early) == .checking, productionPhase(row, at: late) == .stale
+      else { throw ReviewError("Lost the current inspection, title or deadline.") }
+      doc?.productionWork = [row.id: .init(kind: .mix, state: .open, due: 11)]
+      guard inspectionStep(row) != nil else { throw ReviewError("Hidden production hold.") }
+      doc?.productionWork?[row.id]?.key = String(repeating: "1", count: 64)
+      guard inspectionStep(row) == nil else { throw ReviewError("Hidden reviewer action.") }
+      doc?.productionWork = sample.productionWork
+      doc?.executionV1?[row.id]?.revision += 1
+      guard inspectionStep(row) == nil else { throw ReviewError("Stale inspection.") }
+    }
+
     private func checkBoardHandoff(_ reference: DeskItem, _ priority: String) throws {
       doc?.executionV1 = [reference.id: .init(revision: reference.revision, phase: .operatorWork,
         next: "Editor to check the revised scene.", since: 1000, due: 1700)]
@@ -2159,6 +2186,7 @@
             progress.executionV1 = [reference.id: .init(revision: reference.revision, phase: .verify,
               next: "Inspect output", since: 10, due: 20)]
             _ = try DeskStore.manifest(JSONEncoder().encode(progress))
+            try checkInspection(progress, reference)
             var malformed = try JSONSerialization.jsonObject(with: JSONEncoder().encode(progress)) as! [String:Any]
             malformed["executionV1"] = NSNull()
             guard (try? DeskStore.manifest(JSONSerialization.data(withJSONObject: malformed))) == nil

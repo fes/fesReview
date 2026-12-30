@@ -1339,7 +1339,15 @@ struct DeskManifest: Codable {
                           checked: report.checked).expires
     }
     let due = (productionWork ?? [:]).values.filter { $0.reviewCard == nil }.map { Date(timeIntervalSince1970: Double($0.due)) }
-    return Set(dates + due).sorted()
+    let steps = (executionV1 ?? [:]).values.filter { $0.phase != .review }
+      .map { Date(timeIntervalSince1970: Double($0.due)) }
+    return Set(dates + due + steps).sorted()
+  }
+  // The manifest validator binds progress to a waiting direction and revision.
+  func productionStep(_ row: DeskItem) -> ExecutionSummary? {
+    guard let step = executionV1?[row.id], step.revision == row.revision,
+          step.phase != .review else { return nil }
+    return step
   }
   var requests: [String: DeskRequest] {
     Dictionary(uniqueKeysWithValues: (work ?? []).map { ($0.item, $0) })
@@ -2850,6 +2858,17 @@ extension ProductionDesk {
     return workEvent(item, key: key)
   }
 
+  // An informational inspection can have a different deadline from its
+  // original ticket. Keep interactive, failed and specialist controls intact.
+  func inspectionStep(_ item: DeskItem) -> ExecutionSummary? {
+    guard let doc, let step = doc.productionStep(item), let work = currentWork(item),
+          work.kind == .inspect || (work.kind == .mix && work.key == nil),
+          work.reviewCard == nil, work.dispatchStage == nil, work.shotStage == nil,
+          work.overrunCue == nil, work.state != .failed, work.state != .queued,
+          doc.artworkReviews?[item.id] == nil, !work.reviewerAction else { return nil }
+    return step
+  }
+
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
     if let step = boardHandoff(item) {
       if boardFollowUp(item) != nil { return .sent }
@@ -2880,6 +2899,15 @@ extension ProductionDesk {
          work.raised == nil, work.acceptedAt == nil, work.overrunCue == nil,
          storyboardReview(item) == nil, doc?.preview(for: item) != nil {
         return mayDeliver(item) ? .review : .access
+      }
+      if let step = inspectionStep(item) {
+        if date.timeIntervalSince1970 >= Double(step.due) { return .stale }
+        switch step.phase {
+        case .running: return .running
+        case .retry, .queued: return .queued
+        case .verify, .reconcile: return .checking
+        default: return .production
+        }
       }
       if date.timeIntervalSince1970 >= Double(work.due) { return .stale }
       if work.state == .failed || work.overrunCue != nil { return .stalled }

@@ -86,15 +86,16 @@ struct DeskEpisode: Identifiable {
         guard latest.contains(item.id) else { return false }
         return doc.work == nil || (requests[item.id]?.state ?? .history) != .history
       }
+      // Library notes can sort before the waiting direction. Only one
+      // current production parent can supply an unambiguous episode title.
+      let parents = ordered.filter { row in
+        current(row) && requests[row.id]?.state == .waiting && row.kind == "direction"
+          && row.decisionMode == nil && !row.isEvidence && doc.productionStep(row) != nil
+      }
       return DeskEpisode(scope: scope, current: ordered.filter(current),
         history: ordered.filter { !current($0) && ($0.kind != "classification" || latest.contains($0.id)) },
         events: (byScope[scope] ?? []).sorted { $0.created > $1.created },
-        productionTitle: ordered.first { row in
-          guard current(row), row.kind == "direction", row.decisionMode == nil, !row.isEvidence,
-                requests[row.id]?.state == .waiting, let step = doc.executionV1?[row.id],
-                step.revision == row.revision, step.phase != .review else { return false }
-          return doc.productionWork?[row.id]?.boardReview != nil
-        }?.title)
+        productionTitle: parents.count == 1 ? parents.first?.title : nil)
     }.sorted { a,b in
       if a.scope.episode.isEmpty != b.scope.episode.isEmpty { return !a.scope.episode.isEmpty }
       return a.scope.caption.localizedStandardCompare(b.scope.caption) == .orderedAscending

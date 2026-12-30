@@ -168,7 +168,9 @@ struct DeskHome: View {
                 let row = waiting.first(where: { phasesByID[$0.id] == state }) {
         lane = state
         let task = desk.currentWork(row)
-        if let art = doc.artworkReviews?[row.id] {
+        if let step = desk.boardHandoff(row) {
+          status = step.next
+        } else if let art = doc.artworkReviews?[row.id] {
           if let event = desk.artworkEvent(row, art) { status = desk.transferStatus(event) }
           else { status = state == .access ? "Producer access required" : art.title }
         } else if let task, task.shotStage != nil || task.dispatchStage != nil, state == .production || state == .stale {
@@ -766,9 +768,11 @@ struct DeskHome: View {
                 Text(verbatim: step.next)
                 let due = Date(timeIntervalSince1970: Double(step.due))
                 if step.phase != .review {
-                  Text("Step follow-up · \(due.formatted())")
+                  Text(due <= Date() ? "Follow-up overdue since \(due.formatted())" : "Follow-up due \(due.formatted())")
                     .font(.caption).foregroundStyle(due < Date() ? Color.orange : Color.secondary)
-                  Text("Check separate review requests below.").font(.caption)
+                  if desk.boardHandoff(row) != nil {
+                    Button("Open production details") { Task { await desk.open(row) } }
+                  } else { Text("Check separate review requests below.").font(.caption) }
                 }
               }
             }
@@ -874,7 +878,9 @@ struct DeskHome: View {
             Label(result.title, systemImage: result.icon).font(.caption.bold())
               .foregroundStyle(result.choice == .pass ? Color.accent : Color.orange)
             Text(result.detail).font(.caption)
-            if let ticket = desk.currentWork(item) {
+            if let step = desk.boardHandoff(item) {
+              Text(verbatim: step.next).font(.caption.bold())
+            } else if let ticket = desk.currentWork(item) {
               let lane = phase(item)
               let actor = lane == .review ? "Next" : lane == .sent ? "Saved" :
                 lane == .access ? "Access needed" : lane == .stale ? "Production overdue" : "With production"

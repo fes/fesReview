@@ -2168,6 +2168,19 @@
             doc?.productionWork?[reference.id]?.boardReview = .rework
             guard productionPhase(reference, at:Date(timeIntervalSince1970:1500)) == .review
             else { throw ReviewError("Missing storyboard feedback action.") }
+            doc?.executionV1 = [reference.id: .init(revision: reference.revision, phase: .operatorWork,
+              next: "Editor to check the revised scene.", since: 1000, due: 1700)]
+            guard boardHandoff(reference)?.next == "Editor to check the revised scene.",
+              productionPhase(reference, at: Date(timeIntervalSince1970:1500)) == .production,
+              productionPhase(reference, at: Date(timeIntervalSince1970:1800)) == .stale,
+              storyboardReview(reference)?.choice == .rework,
+              DeskEpisode.collect(doc!, []).first(where: { $0.scope == DeskScope(reference) })?.title == reference.title
+            else { throw ReviewError("Production handoff repeated the storyboard vote or used the old deadline.") }
+            doc?.executionV1?[reference.id]?.revision += 1
+            guard boardHandoff(reference) == nil else { throw ReviewError("Stale production handoff.") }
+            doc?.executionV1 = [reference.id: .init(revision: reference.revision, phase: .review,
+              next: "Check the current review.", since: 1000, due: 1700)]
+            guard boardHandoff(reference) == nil else { throw ReviewError("Hidden review assignment.") }
             doc = try DeskStore.manifest(JSONEncoder().encode(withBoard))
             guard storyboardReview(reference)?.received == true, decisionStatus(board) == "Storyboard passed" else {
               throw ReviewError("Missing published result.")

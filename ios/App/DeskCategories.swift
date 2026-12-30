@@ -19,10 +19,12 @@ struct DeskEpisode: Identifiable {
   let scope: DeskScope
   let current, history: [DeskItem]
   let events: [DeskEvent]
+  let productionTitle: String?
   var id: DeskScope { scope }
   var all: [DeskItem] { current + history }
   var title: String {
     if scope.episode.isEmpty { return "Shared assets" }
+    if let productionTitle { return productionTitle }
     let rows = current.isEmpty ? history : current
     return (rows.first { $0.kind == "direction" && $0.decisionMode == nil && !$0.isEvidence }
       ?? rows.first { $0.kind == "story" } ?? rows.first)?.title ?? scope.episode
@@ -86,7 +88,9 @@ struct DeskEpisode: Identifiable {
       }
       return DeskEpisode(scope: scope, current: ordered.filter(current),
         history: ordered.filter { !current($0) && ($0.kind != "classification" || latest.contains($0.id)) },
-        events: (byScope[scope] ?? []).sorted { $0.created > $1.created })
+        events: (byScope[scope] ?? []).sorted { $0.created > $1.created },
+        productionTitle: ordered.first { current($0) && $0.kind == "direction" && $0.decisionMode == nil &&
+          !$0.isEvidence && doc.executionV1?[$0.id] != nil && requests[$0.id]?.state == .waiting }?.title)
     }.sorted { a,b in
       if a.scope.episode.isEmpty != b.scope.episode.isEmpty { return !a.scope.episode.isEmpty }
       return a.scope.caption.localizedStandardCompare(b.scope.caption) == .orderedAscending

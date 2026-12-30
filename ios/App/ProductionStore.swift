@@ -2827,7 +2827,34 @@ extension ProductionDesk {
     return work
   }
 
+  // A storyboard decision stays visible while production works on its outcome.
+  // An optional follow-up is never a second reviewer assignment.
+  func boardHandoff(_ item: DeskItem) -> ExecutionSummary? {
+    guard let doc, item.kind == "direction", doc.requests[item.id]?.state == .waiting,
+          let work = currentWork(item), work.kind == .scenes, work.reviewCard == nil,
+          work.state != .open, work.overrunCue == nil, !scriptHeld(item),
+          let result = storyboardReview(item), result.received, result.choice != .conflict,
+          let step = doc.executionV1?[item.id], step.revision == item.revision, step.phase != .review
+    else { return nil }
+    if let art = doc.artworkReviews?[item.id] {
+      guard result.choice == .pass, art.remaining == 0, !art.conflicted,
+            artworkEvent(item, art) == nil else { return nil }
+    } else if result.choice == .pass || work.dispatchStage != nil || work.shotStage != nil {
+      return nil
+    }
+    return step
+  }
+
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
+    if let step = boardHandoff(item) {
+      if date.timeIntervalSince1970 >= Double(step.due) { return .stale }
+      switch step.phase {
+      case .queued, .retry: return .queued
+      case .running: return .running
+      case .verify, .reconcile: return .checking
+      default: return .production
+      }
+    }
     if let art = doc?.artworkReviews?[item.id] {
       if art.conflicted { return .stalled }
       if art.remaining == 0 { return .production }
@@ -3092,7 +3119,9 @@ extension ProductionDesk {
           !scriptHeld(row) || step.kind == .script, workEvent(row, key: key) == nil else {
       throw ReviewError("Check the current task and your production access.")
     }
-    try add(row, action: "note", text: step.button + " · " + (step.isArchive ? step.archiveTitle : step.kind.title),
+    let message = boardHandoff(row) == nil ? step.button + " · " + (step.isArchive ? step.archiveTitle : step.kind.title)
+      : "Follow up with production · Storyboard"
+    try add(row, action: "note", text: message,
             anchor: ["productionWorkV1": key])
   }
 

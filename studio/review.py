@@ -288,6 +288,24 @@ def validate_artwork(doc, items, waiting):
 
 
 
+def stage_offers(doc):
+    """Certify addressable producer offers in one complete publication.
+
+    The digest describes a snapshot. Recompute on every publication or use.
+    It cannot establish delivery, pickup or a person's decision.
+    """
+    validate(doc)
+    items = {row["id"]: row for row in doc["items"]}
+    result = {}
+    for uid, devices in doc.get("producerStages", {}).items():
+        # A deliberately disabled stage remains representable for recovery.
+        if not devices:
+            continue
+        record = dict(library=doc["id"], item=items[uid], audience=sorted(devices))
+        result[uid] = hashlib.sha256(encode(record)).hexdigest()
+    return result
+
+
 def validate(doc):
     need(
         doc["version"] == 1 and code(doc["id"]) and doc["title"].strip(),
@@ -473,7 +491,7 @@ def validate(doc):
         for item, devices in stages.items():
             row = next((i for i in doc["items"] if i["id"] == item), None)
             need(item in assigned and row and row["kind"] == "direction"
-                 and row.get("decisionMode") == "stage-v1" and row["blocks"][0]["id"] != "claim"
+                 and row.get("decisionMode") == "stage-v1" and row["blocks"] and row["blocks"][0]["id"] != "claim"
                  and isinstance(devices, list) and all(code(d) and d in active_owners for d in devices)
                  and len(set(devices)) == len(devices), "Check producer stage and assigned devices")
     parents = set()

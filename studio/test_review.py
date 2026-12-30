@@ -184,8 +184,18 @@ class ReviewTest(unittest.TestCase):
                    administration=dict(admins=["device"], members=[dict(id="device", enabled=True, owner=True)]),
                    processingDevices=["device"], producerStages={"stage":["device"]})
         r.validate(doc)
+        certified = r.stage_offers(doc)
+        self.assertEqual(set(certified), {"stage"})
+        self.assertEqual(r.stage_offers(dict(doc, producerStages={"stage": []})), {})
+        changed = copy.deepcopy(doc)
+        stage = next(i for i in changed["items"] if i["id"] == "stage")
+        stage["questions"][0]["text"] = "Different scope?"
+        self.assertNotEqual(r.stage_offers(changed), certified)
+        stage["blocks"] = []
         with self.assertRaises(ValueError):
-            r.validate(dict(doc, processingDevices=[]))
+            r.stage_offers(changed)
+        with self.assertRaises(ValueError):
+            r.stage_offers(dict(doc, processingDevices=[]))
         for devices in (["other"], ["device","device"], "device"):
             with self.assertRaises(ValueError):
                 r.validate(dict(doc, producerStages={"stage":devices}))

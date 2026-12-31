@@ -728,7 +728,7 @@ struct DeskStep: Codable {
       switch self {
       case .research: "A researcher must check the original sources and record the findings."
       case .recordings: "Production must select current takes before the audio check."
-      case .listen: "Open Listen to complete the independent episode review."
+      case .listen: "Production is preparing a separate listening assignment."
       case .inspect: "The operator must inspect the production report and resolve the first unmet prerequisite."
       }
     }
@@ -1305,6 +1305,15 @@ extension ExecutionSummary {
 }
 
 struct DeskManifest: Codable {
+  // Older publishers identify a fresh complete snapshot by its report sequence.
+  // A publisher without that field can explicitly retire IDs instead.
+  var retiredItemsV1: [String]? = nil
+  var withdrawnMediaV1: [String]? = nil
+  var visibleItems: [DeskItem] {
+    guard let hidden = withdrawnMediaV1 else { return items }
+    let ids = Set(hidden)
+    return items.filter { !ids.contains($0.id) }
+  }
   var executionV1: [String: ExecutionSummary]? = nil
   // A route locates the review. Only the assignment and device permissions enable a decision.
   var reviewTargetsV1: [String: String]? = nil
@@ -1398,7 +1407,7 @@ struct DeskManifest: Codable {
     return items.filter { versions[$0.subject] == $0.revision }
   }
   func previous(_ item: DeskItem) -> DeskItem? {
-    items.filter { $0.subject == item.subject && $0.revision < item.revision }.max {
+    visibleItems.filter { $0.subject == item.subject && $0.revision < item.revision }.max {
       $0.revision < $1.revision
     }
   }
@@ -1502,6 +1511,15 @@ struct DeskStore {
       } else if i.media.count < (i.kind == "projection" ? 2 : 1) {
         throw bad
       }
+    }
+    if let hidden = doc.withdrawnMediaV1 {
+      guard doc.work != nil, Set(hidden).isSubset(of: seen),
+            Set(hidden).isDisjoint(with: (doc.work ?? []).map(\.item)),
+            !doc.items.contains(where: { !Set(hidden).isDisjoint(with: $0.refs) }) else { throw bad }
+    }
+    if let retired = doc.retiredItemsV1 {
+      guard retired.allSatisfy(valid), Set(retired).count == retired.count,
+            seen.isDisjoint(with: retired) else { throw bad }
     }
     if let work = doc.work {
       let current = Set(doc.latest.map(\.id))
@@ -1629,14 +1647,116 @@ struct DeskStore {
     }
     return e
   }
-  static func events(_ local: URL, _ doc: DeskManifest) throws -> [DeskEvent] {
-    try fm.contentsOfDirectory(atPath: local.path).filter {
-      $0.hasPrefix("event-") && $0.hasSuffix(".json")
-    }.map {
-      let e = try event(bytes(local.appendingPathComponent($0)), doc)
-      guard $0 == "event-\(e.id).json" else { throw ReviewError("Invalid feedback filename.") }
-      return e
-    }.sorted { $0.created > $1.created }
+  // Remember identity, never the withdrawn script or media. A missing row must
+  // not let another work inherit an old decision by reusing an ID or revision.
+  private struct Retired: Codable {
+    let revision: Int
+    let edition, content: String
+    init(_ item: DeskItem) throws {
+      revision = item.revision
+      edition = DeskStore.hash(Data((item.subject + "/" + String(revision)).utf8))
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = .sortedKeys
+      content = DeskStore.hash(try encoder.encode(item))
+    }
+  }
+
+  static func reconcile(_ old: DeskManifest, _ doc: DeskManifest, in dir: URL, commit: Bool = true) throws {
+    let conflict = ReviewError("The library is older or a revision changed. Sync the latest published copy.")
+    guard old.id == doc.id else { throw conflict }
+    let file = dir.appendingPathComponent(".retired-items.json")
+    var retired = fm.fileExists(atPath: file.path)
+      ? try JSONDecoder().decode([String:Retired].self, from: bytes(file)) : [:]
+    let rows = Dictionary(uniqueKeysWithValues: doc.items.map { ($0.id, $0) })
+    let prior = Set(old.items.map(\.id))
+    let newer = doc.reported.map { $0 > (old.reported ?? 0) } ?? false
+    let explicit = Set(doc.retiredItemsV1 ?? [])
+    if !retired.isEmpty || old.withdrawnMediaV1 != nil || old.retiredItemsV1 != nil {
+      guard (doc.reported ?? 0) >= (old.reported ?? 0),
+        Set(old.retiredItemsV1 ?? []).isSubset(of: explicit) else { throw conflict }
+    }
+    var changed = false
+    for item in old.items {
+      if let current = rows[item.id] {
+        guard item == current else { throw conflict }
+      } else {
+        guard explicit.contains(item.id) || (newer && doc.work != nil) else { throw conflict }
+        retired[item.id] = try Retired(item)
+        changed = true
+      }
+    }
+    if !retired.isEmpty {
+      let editions = Set(retired.values.map(\.edition))
+      for item in doc.items where !prior.contains(item.id) {
+        let key = try Retired(item)
+        if let previous = retired[item.id] {
+          guard newer && previous.content == key.content else { throw conflict }
+        } else if editions.contains(key.edition) { throw conflict }
+      }
+    }
+    if commit && changed {
+      try JSONEncoder().encode(retired).write(to: file, options: [.atomic, .completeFileProtection])
+    }
+  }
+
+  // The outbox remains immutable. Only eligible events enter the current
+  // library, signed upload and feedback counts. Others are exportable locally.
+  static func indexedEvent(_ data: Data, name: String, doc: DeskManifest, removed: Bool = false) throws -> DeskEvent? {
+    let e = try JSONDecoder().decode(DeskEvent.self, from: data)
+    guard e.library == doc.id, e.version == 1, valid(e.item), valid(e.id), e.revision > 0,
+      name == "event-\(e.id).json", e.attachments.allSatisfy(blob) else {
+      throw ReviewError("Invalid feedback identity.")
+    }
+    if doc.withdrawnMediaV1?.contains(e.item) == true || !doc.items.contains(where: { $0.id == e.item }) {
+      return removed ? e : nil
+    }
+    return removed ? nil : try event(data, doc)
+  }
+
+  struct FeedbackGroups {
+    var active = [DeskEvent]()
+    var held = [DeskEvent]()
+    var damaged = [String]()
+  }
+
+  static func feedbackGroups(_ local: URL, _ doc: DeskManifest) throws -> FeedbackGroups {
+    var group = FeedbackGroups()
+    var withheld = Set<String>()
+    var children = [String:[String]]()
+    var rows = [DeskEvent]()
+    for name in try fm.contentsOfDirectory(atPath: local.path)
+      where name.hasPrefix("event-") && name.hasSuffix(".json") {
+      let data = try bytes(local.appendingPathComponent(name))
+      do {
+        let e: DeskEvent
+        if let active = try indexedEvent(data, name: name, doc: doc) { e = active }
+        else {
+          e = try JSONDecoder().decode(DeskEvent.self, from: data)
+          withheld.insert(e.id)
+        }
+        rows.append(e)
+        if let parent = e.parent { children[parent,default: []].append(e.id) }
+      } catch {
+        // Keep the original local file. A bad event cannot become an approval
+        // or prevent a different episode from receiving its current work.
+        let id = String(name.dropFirst(6).dropLast(5))
+        if valid(id) { withheld.insert(id) }
+        group.damaged.append(name)
+      }
+    }
+    var pending = Array(withheld)
+    while let id = pending.popLast() {
+      for child in children[id] ?? [] where withheld.insert(child).inserted { pending.append(child) }
+    }
+    for e in rows.sorted(by: { $0.created > $1.created }) {
+      if withheld.contains(e.id) { group.held.append(e) } else { group.active.append(e) }
+    }
+    return group
+  }
+
+  static func events(_ local: URL, _ doc: DeskManifest, removed: Bool = false) throws -> [DeskEvent] {
+    let group = try feedbackGroups(local, doc)
+    return removed ? group.held : group.active
   }
   static func immutable(_ data: Data, _ dest: URL) throws {
     if fm.fileExists(atPath: dest.path) {
@@ -1709,16 +1829,9 @@ struct DeskStore {
       let file = local.appendingPathComponent("production.json")
       if fm.fileExists(atPath: file.path) {
         let old = try manifest(bytes(file))
-        guard old.id == doc.id,
-          doc.items.starts(with: old.items) || old.items.allSatisfy(doc.items.contains)
-        else {
-          throw ReviewError("An existing revision changed or disappeared. Publish a new revision.")
-        }
+        try reconcile(old, doc, in: local)
       }
-      if let request {
-        guard let row = doc.items.first(where: { $0.id == request }) else {
-          throw ReviewError("Unknown request.")
-        }
+      if let request, let row = doc.items.first(where: { $0.id == request }) {
         for m in row.media { try copy(m.file, from: source, to: local) }
       }
       try raw.write(to: file, options: .atomic)
@@ -1737,8 +1850,7 @@ struct DeskStore {
       for name in try fm.contentsOfDirectory(atPath: source.path)
       where name.hasPrefix("event-") && name.hasSuffix(".json") {
         let data = try bytes(source.appendingPathComponent(name))
-        let e = try event(data, doc)
-        guard name == "event-\(e.id).json" else { throw ReviewError("Wrong feedback ID.") }
+        guard let e = try indexedEvent(data, name: name, doc: doc) else { continue }
         let target = local.appendingPathComponent(name)
         if !fm.fileExists(atPath: target.path) {
           for blob in e.attachments { try copy(blob, from: source, to: local) }
@@ -1808,6 +1920,18 @@ final class ProductionDesk: ObservableObject {
   }
   @Published var doc: DeskManifest?
   @Published var notes: [DeskEvent] = []
+  @Published private(set) var removedFeedback: [DeskEvent] = []
+  var removedFiles: [URL] {
+    Set(removedFeedback.flatMap { $0.attachments + ["event-\($0.id).json"] }).sorted().map(file)
+  }
+  @Published private(set) var damagedFeedbackCount = 0
+  private func loadRemovedFeedback(_ library: DeskManifest) throws {
+    removedFeedback = []
+    damagedFeedbackCount = 0
+    let grouped = try DeskStore.feedbackGroups(root, library)
+    damagedFeedbackCount = grouped.damaged.count
+    removedFeedback = grouped.held.filter { $0.author == Self.author && !received($0) }
+  }
   @Published var importingAudio = false
   @Published var audioImportMessage: String?
   @Published var missing: DeskItem?
@@ -1922,9 +2046,7 @@ final class ProductionDesk: ObservableObject {
         let stored = FileManager.default.fileExists(atPath: dest.path) ? try DeskStore.bytes(dest) : nil
         if let stored, stored != data {
           let old = try DeskStore.manifest(stored)
-          guard old.id == doc.id, doc.items.starts(with: old.items) else {
-            throw ReviewError("This index is outdated or has conflicting revisions.")
-          }
+          try DeskStore.reconcile(old, doc, in: dir)
         }
         let key = directory ? ReviewLibraryFolder.key(doc.id) : "index." + doc.id
         // A valid saved bookmark doesn't need another round trip to Files.
@@ -1937,7 +2059,8 @@ final class ProductionDesk: ObservableObject {
           // An explicit file reconnect must supersede an unavailable folder.
           UserDefaults.standard.removeObject(forKey: ReviewLibraryFolder.key(doc.id))
         }
-        for e in try DeskStore.events(dir, doc) where e.author == ProductionDesk.author {
+        let feedback = try DeskStore.feedbackGroups(dir, doc)
+        for e in feedback.active + feedback.held where e.author == ProductionDesk.author {
           if let hash = doc.acknowledgments?[e.id],
             try DeskStore.hash(DeskStore.bytes(dir.appendingPathComponent("event-\(e.id).json")))
               == hash
@@ -1969,6 +2092,7 @@ final class ProductionDesk: ObservableObject {
     UserDefaults.standard.set(current.id, forKey: "desk.library")
     defaultBackgroundIfConnected()
     notes = try DeskStore.events(root, current)
+    try loadRemovedFeedback(current)
     verifiedIndex = bytes
     status = autoLink == nil ? "Manual export" : "Auto-Send"
     return true
@@ -2072,6 +2196,7 @@ final class ProductionDesk: ObservableObject {
       indexIssue = nil
       sendIssue = nil
       notes = feedback
+      try loadRemovedFeedback(d)
       UserDefaults.standard.set(id, forKey: "desk.library")
       defaultBackgroundIfConnected()
       status = "On this device"
@@ -2082,6 +2207,10 @@ final class ProductionDesk: ObservableObject {
     row.media.allSatisfy { FileManager.default.fileExists(atPath: file($0.file).path) }
   }
   func open(_ item: DeskItem, navigate: Bool = true) async {
+    guard doc?.visibleItems.contains(item) == true else {
+      error = "Production removed this review. Return to the library for the latest work."
+      return
+    }
     let transfer = !available(item) ? BackgroundTransfer.hold("Download review") : nil
     defer { transfer?.finish() }
     if usesDrive, !item.media.isEmpty, let id = doc?.id {
@@ -2132,7 +2261,7 @@ final class ProductionDesk: ObservableObject {
       return
     }
     if !available(item) { await sync(request: item.id) }
-    if navigate && available(item) {
+    if navigate && doc?.items.contains(item) == true && available(item) {
       UserDefaults.standard.set(item.id, forKey: "last." + (doc?.id ?? ""))
       path.append(item.id)
     }
@@ -2166,7 +2295,7 @@ final class ProductionDesk: ObservableObject {
       if error is CancellationError { return }
       let interrupted = Self.interruptedProvider(error)
       var message = interrupted
-        ? "Files couldn’t refresh the library or check receipts. Use Open library to reselect production.json, then tap Sync."
+        ? "Files couldn’t refresh the library or check receipts. In the library’s More (…) menu, choose Open library and select production.json again, then tap Sync."
         : error.localizedDescription
       if index == nil {
         // A separate, already paired return file can still accept the exact saved events.
@@ -2175,7 +2304,7 @@ final class ProductionDesk: ObservableObject {
           !Task.isCancelled {
           do {
             try await sendFeedback()
-            message = "Feedback file checked. Receipts are unavailable. Use Open library to reselect production.json."
+            message = "Feedback file checked. Receipts are unavailable. In the library’s More (…) menu, choose Open library and select production.json again."
           } catch {
             if error is CancellationError { return }
             sendIssue = Self.interruptedProvider(error)
@@ -2322,6 +2451,7 @@ final class ProductionDesk: ObservableObject {
         }
         doc = fresh
         notes = try DeskStore.events(root, fresh)
+        try loadRemovedFeedback(fresh)
         UserDefaults.standard.set(fresh.id, forKey: "desk.library")
         status = "Drive checked"
         return
@@ -2384,6 +2514,7 @@ final class ProductionDesk: ObservableObject {
       doc = result.0
       UserDefaults.standard.set(result.0.id, forKey: "desk.library")
       notes = try DeskStore.events(root, result.0)
+      try loadRemovedFeedback(result.0)
       status = "Folder checked"
     } catch {
       unchangedChecks = 0
@@ -2482,6 +2613,9 @@ final class ProductionDesk: ObservableObject {
   func canReviewCheckpoint(_ item: DeskItem) -> Bool {
     mayDeliver(item) && (item.blocks.first?.text != "cast" || !restricted(item, "creative"))
   }
+  func pendingAccessChange(_ event: DeskEvent, _ item: DeskItem) -> Bool {
+    !received(event) && !canReviewCheckpoint(item)
+  }
   func checkpointOpen(_ item: DeskItem) -> Bool {
     doc?.items.contains(item) == true && doc?.requests[item.id]?.state == .action &&
       canReviewCheckpoint(item) && checkpointEvent(item) == nil
@@ -2497,7 +2631,7 @@ final class ProductionDesk: ObservableObject {
     _ row: DeskItem, action: String, text: String, anchor: [String: String], parent: String? = nil,
     attachments: [String] = []
   ) throws {
-    guard let doc, doc.items.contains(row),
+    guard let doc, doc.visibleItems.contains(row),
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { throw ReviewError("Enter feedback for this item.") }
     if action == "note" {

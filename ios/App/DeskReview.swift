@@ -160,6 +160,18 @@ struct DeskReview: View {
     let ids = Set(desk.doc?.items.filter { $0.subject == item.subject }.map(\.id) ?? [])
     return desk.notes.filter { ids.contains($0.item) }
   }
+  private var mediaMarkers: [Double] {
+    // Match the visible layer used when creating the time anchor.
+    let file = stage.anchor["file"] ?? media?.file
+    return entries.compactMap { event in
+      guard event.item == item.id, event.revision == item.revision,
+        let file, event.anchor["file"] == file,
+        !stage.paired || event.anchor["layer"] == String(stage.mode),
+        let raw = event.anchor["seconds"],
+        let seconds = Double(raw), seconds.isFinite, seconds >= 0 else { return nil }
+      return seconds
+    }
+  }
   private var media: DeskItem.Media? {
     item.media.indices.contains(selected) ? item.media[selected] : nil
   }
@@ -944,7 +956,7 @@ struct DeskReview: View {
             } else if isModel {
               DeskModelView(model: model, url: desk.file(media.file))
             } else if motion {
-              DeskStageView(stage: stage, item: item, files: item.media.map { desk.file($0.file) })
+              DeskStageView(stage: stage, item: item, files: item.media.map { desk.file($0.file) }, markers: mediaMarkers)
               if item.kind == "scene" || item.kind == "cut" {
                 Button("Frame review and comparison", systemImage: "film") { openProject(media) }
               }
@@ -974,10 +986,10 @@ struct DeskReview: View {
       .navigationBarTitleDisplayMode(.inline)
       .safeAreaInset(edge: .bottom) {
         HStack {
-          Button(activity == nil ? "Note" : "Add note", systemImage: "square.and.pencil") { start() }
+          Button(motion ? "Mark time" : activity == nil ? "Note" : "Add note", systemImage: "square.and.pencil") { start() }
           Spacer()
           if photo != nil || isModel || (motion && item.kind != "audio") {
-            Button("Mark up", systemImage: "pencil.tip.crop.circle") { capture() }
+            Button(motion ? "Mark frame" : "Mark up", systemImage: "pencil.tip.crop.circle") { capture() }
             Spacer()
           }
           if desk.decisionStatus(item) == nil && entries.contains(where: { $0.author == ProductionDesk.author &&
@@ -1541,7 +1553,7 @@ struct DeskReview: View {
           if decision != "pass" {
             Section("What should production check?") {
               TextField(notePrompt, text: $comment, axis: .vertical).lineLimit(3...12)
-              Text("Type or dictate a note. Send recordings separately with Annotate.").font(.footnote)
+              Text("Type or dictate your feedback here. To send a recording, close this form and add a separate note.").font(.footnote)
             }
           } else if !item.isEvidence {
             Text("Approval covers the whole stage. To hold for feedback, choose Add notes and hold.")
@@ -2636,7 +2648,8 @@ enum ReviewAudioFiles {
         let files = try ReviewLibraryFolder.children(url)
         let doc = try ReviewLibraryFolder.manifest(files)
         let cached = try DeskStore.manifest(DeskStore.bytes(root.appendingPathComponent("production.json")))
-        guard doc.id == library, cached.id == library, doc.items.starts(with: cached.items),
+        try DeskStore.reconcile(cached, doc, in: root, commit: false)
+        guard doc.id == library, cached.id == library,
           doc.steps?.values.contains(where: {
             $0.assignment?.mobile?.token == offer.token && $0.assignment?.mobile?.sha256 == offer.sha256
           }) == true else { throw ReviewError("Choose the current review folder for this episode.") }
@@ -2953,7 +2966,44 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
   var player: AVAudioPlayer?
   var active: String?
   private var watch: Task<Void, Never>?
-  private var uninterrupted = false
+  @Published private(set) var skipped = false
+  private var heardThrough = 0.0
+
+  // Inspect a verified recording without claiming the system audio session.
+  func prepare(_ key: String, url: URL) throws {
+    if active == key, player?.url == url { return }
+    if player != nil { stop() }
+    let audio = try AVAudioPlayer(contentsOf: url)
+    guard audio.duration.isFinite, audio.duration > 0 else { throw ReviewError("Empty recording.") }
+    audio.delegate = self
+    player = audio
+    duration = audio.duration
+    active = key
+  }
+
+  func seek(_ seconds: Double, key: String, url: URL) {
+    do {
+      if player == nil { try prepare(key, url: url) }
+      if active == key { seek(seconds) }
+    } catch { issue = error.localizedDescription }
+  }
+
+  // Only a contiguous listen earns credit. A seek may replay any heard
+  // section, but jumping ahead leaves a gap until playback resumes there.
+  func seek(_ seconds: Double) {
+    guard let audio = player, seconds.isFinite, let url = audio.url, let key = active else { return }
+    let resume = playing
+    pause()
+    if !skipped { heardThrough = max(heardThrough, position) }
+    let target = min(max(0, duration - 0.01), max(0, seconds))
+    skipped = target > heardThrough
+    audio.currentTime = target
+    position = target
+    transport.pause(at: target)
+    if resume { toggle(key, url: url) }
+  }
+
+  func resumeUnheard() { seek(heardThrough) }
 
   func stop() {
     resetPlayer()
@@ -2966,10 +3016,12 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
     active = nil
     playing = false
     position = 0
-    uninterrupted = false
+    skipped = false
+    heardThrough = 0
   }
 
   func toggle(_ key: String, url: URL, start: Double = 0, resuming: Bool = false) {
+    issue = nil
     if active == key && playing { pause(); return }
     if active != nil && active != key { stop() }
     do {
@@ -2977,14 +3029,9 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
       try transport.activate()
       guard session.outputVolume > 0 else { throw ReviewError("Turn the volume up before listening.") }
       if player == nil {
-        let audio = try AVAudioPlayer(contentsOf: url)
-        guard audio.duration > 0 else { throw ReviewError("Empty recording.") }
-        audio.delegate = self
-        player = audio
-        duration = audio.duration
-        active = key
-        uninterrupted = start == 0 || resuming
-        audio.currentTime = start
+        try prepare(key, url: url)
+        skipped = start != 0 && !resuming
+        player?.currentTime = start
       }
       guard let audio = player, audio.play() else { throw ReviewError("Unable to play this recording.") }
       playing = true
@@ -3030,8 +3077,13 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
   nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
     Task { @MainActor [weak self] in
       guard let self, self.player === player, let key = self.active else { return }
-      guard self.playing, self.transport.ownsSession else { return }
-      if flag && self.uninterrupted && AVAudioSession.sharedInstance().outputVolume > 0 {
+      // A delayed finish can arrive after a scrub has already resumed playback.
+      guard self.playing, !player.isPlaying, self.transport.ownsSession else { return }
+      if flag && self.skipped && !self.completed.contains(key) {
+        self.pause()
+        self.resumeUnheard()
+        self.issue = "A section was skipped. Press Play to continue from the first unheard part."
+      } else if flag && !self.skipped && AVAudioSession.sharedInstance().outputVolume > 0 {
         self.completed.insert(key)
         self.resetPlayer()
         // Subscribers can start the next verified take synchronously. Keep
@@ -3039,6 +3091,23 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
         self.finished.send(key)
         if self.player == nil { self.transport.end() }
       } else { self.stop() }
+    }
+  }
+}
+
+struct AuditionTimeline: View {
+  @ObservedObject var player: DeskAudition
+  let key: String
+  let url: URL
+  var markers: [Double] = []
+  var body: some View {
+    VStack(alignment: .leading) {
+      ReviewTimelineControls(url: url, position: player.position, duration: player.duration,
+        playing: player.playing, markers: markers, toggle: { player.toggle(key, url: url) },
+        seek: { player.seek($0, key: key, url: url) })
+      if player.skipped && !player.completed.contains(key) {
+        Button("Return to first unheard part", systemImage: "arrow.uturn.backward") { player.resumeUnheard() }
+      }
     }
   }
 }
@@ -3377,7 +3446,8 @@ private struct DeskAudioRoom: View {
 
   @ViewBuilder private var episodePlayer: some View {
     Section {
-      DeskStageView(stage: privateStage, item: item, files: [file(offer.sha256)], episode: true)
+      DeskStageView(stage: privateStage, item: item, files: [file(offer.sha256)], episode: true,
+        markers: (listen.moments ?? []).map { Double($0.frame) / Double(max(1, offer.fps)) })
     }
     if saveFailed {
       Text("Couldn’t save this draft. Keep this screen open and try again.").foregroundStyle(.orange)
@@ -3795,13 +3865,14 @@ private struct DeskAudioRoom: View {
       VStack(spacing: 6) {
         if let key = player.active, let number = Int(key) {
           HStack {
-            Button(player.playing ? "Pause" : "Resume", systemImage: player.playing ? "pause.fill" : "play.fill") { playTake(number) }
             Button("Flag", systemImage: "flag") { markPerformance(number) }
             Text("Cue " + key).monospacedDigit()
             Spacer()
             Button("Stop") { player.stop(); sequence.removeAll() }
           }
-          ProgressView(value: min(player.position, max(1, player.duration)), total: max(1, player.duration))
+          if let source = player.player?.url {
+            AuditionTimeline(player: player, key: key, url: source)
+          }
         }
         if player.active == nil && sequence.isEmpty && (continuous || heardInRun.count > 1) && !heardInRun.isEmpty {
           let finished = group
@@ -4228,13 +4299,14 @@ struct SoundNotesReview: View {
   }
   private func clip(_ i: Int) -> some View {
     let media = item.media[i], key = media.file
-    let playing = player.active == key && player.playing
     let heard = player.completed.contains(key) || draft.picks[key] != nil
     return VStack(alignment: .leading, spacing: 10) {
       Text(media.label).font(.headline)
       Text(item.blocks[i].text)
-      Button(playing ? "Pause" : player.active == key ? "Resume" : heard ? "Replay" : "Play clip",
-             systemImage: playing ? "pause.fill" : "play.fill") {
+      if player.active == key {
+        AuditionTimeline(player: player, key: key, url: desk.file(key))
+      } else {
+      Button(heard ? "Replay" : "Play clip", systemImage: "play.fill") {
         do {
           let file = desk.file(key)
           try ReviewAudioFiles.check(file, sha: String(key.prefix(64)))
@@ -4242,7 +4314,7 @@ struct SoundNotesReview: View {
           player.toggle(key, url: file)
         } catch { player.stop(); player.issue = "This clip couldn’t be verified. Sync and reopen the review." }
       }.buttonStyle(.bordered).accessibilityHint(media.label)
-      if player.active == key { ProgressView(value: player.position, total: max(player.duration, 0.01)) }
+      }
       if let issue = player.issue { Text(issue).font(.caption).foregroundStyle(.orange) }
       ViewThatFits(in: .horizontal) {
         HStack { options(key) }.fixedSize(horizontal: true, vertical: false)

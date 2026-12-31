@@ -78,7 +78,7 @@ struct DeskEpisode: Identifiable {
     for event in events where event.library == doc.id {
       if let scope = lookup[event.item] { byScope[scope, default: []].append(event) }
     }
-    return Dictionary(grouping: doc.items, by: DeskScope.init).map { scope, rows in
+    return Dictionary(grouping: doc.visibleItems, by: DeskScope.init).map { scope, rows in
       let ordered = rows.sorted { a, b in
         a.revision == b.revision ? a.id < b.id : a.revision > b.revision
       }
@@ -394,6 +394,9 @@ extension ProductionDesk {
         default: detail = "Review the material and submit your decision."
         }
         return DeskNextStep(lane: .review, status: title, detail: detail, target: card)
+      }
+      if card.isCheckpoint, let step, step.revision == item.revision, step.phase != .review {
+        return DeskNextStep(lane: step.display(at: date), status: step.phase.title, detail: step.next, target: item)
       }
       if review || work?.isArchive == true {
         return DeskNextStep(lane: .production, status: "Review closed",

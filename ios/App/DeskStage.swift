@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Combine
 import SwiftUI
@@ -107,7 +108,6 @@ final class DeskStage: ObservableObject {
   @Published var dy = 0.0
   @Published var guides = false
   @Published var issue: String?
-  @Published var samples = [CGFloat]()
   private var scheduled = 0.0
   init() {
     for player in [a, b] { player.automaticallyWaitsToMinimizeStalling = false }
@@ -154,25 +154,6 @@ final class DeskStage: ObservableObject {
       }
       duration = end
       route()
-      if kind == "audio" {
-        samples = await Task.detached {
-          guard let source = try? AVAudioFile(forReading: first), source.length > 0,
-            let buf = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: 1024)
-          else { return [CGFloat]() }
-          var peaks = [CGFloat]()
-          for n in 0..<100 {
-            source.framePosition = source.length * Int64(n) / 100
-            guard (try? source.read(into: buf, frameCount: 1024)) != nil,
-              let values = buf.floatChannelData?[0]
-            else { break }
-            let peak = UnsafeBufferPointer(start: values, count: Int(buf.frameLength)).reduce(
-              Float(0)
-            ) { max($0, abs($1)) }
-            peaks.append(min(1, CGFloat(peak)))
-          }
-          return peaks
-        }.value
-      }
     } catch { issue = error.localizedDescription }
   }
   func restore(_ anchor: [String: String]) {
@@ -297,23 +278,12 @@ struct DeskStageView: View {
   let item: DeskItem
   let files: [URL]
   var episode = false
-  @State private var scrub: Double?
-  @State private var resumeAfterDrag = false
+  var markers: [Double] = []
   @State private var controls = false
   private let timer = Timer.publish(every: 0.033, on: .main, in: .common).autoconnect()
   var body: some View {
     VStack(spacing: 12) {
-      if episode || item.kind == "audio" {
-        Canvas { ctx, size in
-          for (n, peak) in stage.samples.enumerated() {
-            let h = max(2, peak * size.height)
-            let x = CGFloat(n) * size.width / 100
-            ctx.fill(
-              Path(CGRect(x: x, y: (size.height - h) / 2, width: size.width / 140, height: h)),
-              with: .color(.accent))
-          }
-        }.frame(height: episode ? 76 : 128).background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
-      } else {
+      if !episode && item.kind != "audio" {
         GeometryReader { g in
           ZStack {
             Color.black
@@ -341,67 +311,28 @@ struct DeskStageView: View {
           if stage.projection { Text("Combined").tag(2) }
         }.pickerStyle(.segmented).onChange(of: stage.mode) { _, _ in stage.route() }
       }
-      if episode {
-        let position = scrub ?? stage.time
-        Slider(value: Binding(get: { min(stage.duration, position) }, set: { scrub = $0 }),
-               in: 0...max(stage.duration, 0.01), onEditingChanged: { dragging in
-          if dragging {
-            resumeAfterDrag = stage.playing
-            stage.pause()
-          } else {
-            stage.moveEpisode(to: scrub ?? stage.time, resume: resumeAfterDrag)
-            scrub = nil
-          }
-        }).accessibilityLabel("Playback position")
-          .accessibilityValue(clock(position))
-          .accessibilityAdjustableAction { direction in
-            stage.moveEpisode(to: stage.time + (direction == .increment ? 10 : -10), resume: stage.playing)
-          }
-        HStack {
-          Text(clock(position))
-          Spacer()
-          Text(clock(stage.duration))
-        }.font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-        HStack(spacing: 28) {
-          Button { stage.moveEpisode(to: stage.time - 15, resume: stage.playing) } label: {
-            Image(systemName: "gobackward.15").frame(width: 44, height: 44)
-          }.accessibilityLabel("Rewind 15 seconds")
-          Button { stage.playing ? stage.pause() : stage.play() } label: {
-            Image(systemName: stage.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 50))
-          }.accessibilityLabel(stage.playing ? "Pause" : "Play")
-          Button { stage.moveEpisode(to: stage.time + 15, resume: stage.playing) } label: {
-            Image(systemName: "goforward.15").frame(width: 44, height: 44)
-          }.accessibilityLabel("Forward 15 seconds")
-        }.font(.title2).buttonStyle(.borderless).disabled(stage.duration <= 0)
-      } else {
-      HStack {
-        Text(timecode(stage.time)).font(.caption.monospacedDigit())
-        Slider(
-          value: Binding(get: { stage.time }, set: stage.seek), in: 0...max(0.01, stage.duration))
+      if let source = stage.mode == 1 ? files.dropFirst().first : files.first {
+        ReviewTimelineControls(url: source, position: stage.time, duration: stage.duration,
+          playing: stage.playing, markers: markers,
+          toggle: { stage.playing ? stage.pause() : stage.play() },
+          seek: { seconds in
+            let resume = stage.playing
+            stage.seek(seconds)
+            if resume && stage.time < stage.duration - 0.01 { stage.play() }
+          })
+          .disabled(stage.duration <= 0)
       }
-      HStack(spacing: 24) {
-        Button {
-          stage.seek(0)
-        } label: {
-          Image(systemName: "backward.end.fill")
-        }
-        Button {
-          stage.playing ? stage.pause() : stage.play()
-        } label: {
-          Image(systemName: stage.playing ? "pause.circle.fill" : "play.circle.fill").font(
-            .largeTitle)
-        }
-        Button {
-          stage.loop.toggle()
-        } label: {
-          Image(systemName: "repeat").foregroundStyle(stage.loop ? Color.accent : .secondary)
-        }
-        Button("Seam") {
-          stage.loop = true
-          stage.seek(max(0, stage.duration - 1))
-          stage.play()
-        }
-      }.disabled(stage.duration <= 0)
+      if !episode {
+        HStack {
+          Button(stage.loop ? "Stop looping" : "Loop", systemImage: "repeat") {
+            stage.loop.toggle()
+          }
+          Button("Preview loop point") {
+            stage.loop = true
+            stage.seek(max(0, stage.duration - 1))
+            stage.play()
+          }.accessibilityHint("Plays from the last second and repeats from the beginning.")
+        }.buttonStyle(.borderless).disabled(stage.duration <= 0)
       }
       if stage.projection {
         DisclosureGroup("Alignment", isExpanded: $controls) {
@@ -437,8 +368,167 @@ struct DeskStageView: View {
       }
       .onDisappear { if !episode { stage.close() } }
   }
+}
 
-  private func clock(_ seconds: Double) -> String {
-    String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60)
+// Decode the local audio track a buffer at a time. The preview never drives
+// playback or counts as having heard a sample. Silent video keeps its timeline.
+enum ReviewWaveform {
+  nonisolated static func peaks(_ url: URL, bins: Int = 160, through: Double? = nil) async -> [Float] {
+    guard url.isFileURL, (1...2048).contains(bins), !Task.isCancelled else { return [] }
+    let work = Task.detached(priority: .utility) { () -> [Float] in
+      let asset = AVURLAsset(url: url)
+      guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
+        let length = try? await asset.load(.duration).seconds,
+        let reader = try? AVAssetReader(asset: asset) else { return [] }
+      let end = min(length, through ?? length)
+      guard end.isFinite, end > 0, !Task.isCancelled else { return [] }
+      let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32,
+        AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
+        AVLinearPCMIsNonInterleaved: false
+      ])
+      guard reader.canAdd(output) else { return [] }
+      reader.add(output)
+      reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: end, preferredTimescale: 60000))
+      guard reader.startReading() else { return [] }
+      defer { if reader.status == .reading { reader.cancelReading() } }
+      var peaks = [Float](repeating: 0, count: bins)
+      var scratch = [Float](repeating: 0, count: 8192)
+      while !Task.isCancelled, let sample = output.copyNextSampleBuffer() {
+        guard let data = CMSampleBufferGetDataBuffer(sample),
+          let description = CMSampleBufferGetFormatDescription(sample),
+          let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee
+        else { return [] }
+        let start = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        let rate = format.mSampleRate
+        let channels = Int(format.mChannelsPerFrame)
+        let frames = CMSampleBufferGetNumSamples(sample)
+        guard start.isFinite, rate.isFinite, rate > 0, (1...32).contains(channels),
+          frames == CMBlockBufferGetDataLength(data) / (channels * 4) else { return [] }
+        var frame = 0
+        while frame < frames {
+          if Task.isCancelled { return [] }
+          let t = start + Double(frame) / rate
+          if t >= end { break }
+          let bin = Int(max(0, t / end) * Double(bins))
+          guard bin < bins else { break }
+          let boundary = Double(bin + 1) * end / Double(bins)
+          let count = min(frames - frame, scratch.count / channels)
+          let n = max(1, Int(min(Double(count), ceil((boundary - t) * rate))))
+          guard CMBlockBufferCopyDataBytes(data, atOffset: frame * channels * 4,
+            dataLength: n * channels * 4, destination: &scratch) == kCMBlockBufferNoErr else { return [] }
+          var peak: Float = 0
+          vDSP_maxmgv(scratch, 1, &peak, vDSP_Length(n * channels))
+          if peak.isFinite { peaks[bin] = min(1, max(peaks[bin], peak)) }
+          frame += n
+        }
+      }
+      return !Task.isCancelled && reader.status == .completed ? peaks : []
+    }
+    return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+  }
+}
+
+// Playback, progress and listen requirements belong to the caller. Keep only
+// the transient scrub preview here so every player uses the same controls.
+struct ReviewTimelineControls: View {
+  let url: URL
+  let position: Double
+  let duration: Double
+  let playing: Bool
+  let markers: [Double]
+  let toggle: () -> Void
+  let seek: (Double) -> Void
+  @State private var peaks = [Float]()
+  @State private var scrub: Double?
+  @State private var resume = false
+
+  private var current: Double { min(duration, max(0, scrub ?? position)) }
+  private var marks: [Double] { markers.filter { $0.isFinite && $0 >= 0 && $0 <= duration } }
+  private var timeline: some View {
+    Canvas { context, size in
+      guard duration > 0 else { return }
+      let x = size.width * current / duration
+      let step = size.width / CGFloat(max(1, peaks.count))
+      for (i, peak) in peaks.enumerated() {
+        let height = max(2, CGFloat(peak) * size.height)
+        let left = CGFloat(i) * step
+        context.fill(Path(CGRect(x: left, y: (size.height - height) / 2, width: step * 0.8, height: height)),
+          with: .color(left < x ? .accent : .secondary))
+      }
+      for mark in marks {
+        let left = max(0, min(size.width - 3, size.width * mark / duration - 1.5))
+        context.fill(Path(CGRect(x: left, y: 0, width: 3, height: size.height)), with: .color(.yellow))
+      }
+      context.fill(Path(CGRect(x: min(x, size.width - 2), y: 0, width: 2, height: size.height)),
+        with: .color(.primary))
+    }.frame(height: peaks.isEmpty ? 18 : 52)
+      .background(Color.panel).contentShape(Rectangle()).accessibilityHidden(true)
+      .overlay {
+        GeometryReader { bounds in
+          Color.clear.contentShape(Rectangle()).onTapGesture { point in
+            seek(duration * point.x / max(1, bounds.size.width))
+          }
+        }
+      }
+  }
+
+  private func jump(_ title: String, _ icon: String, to target: Double?) -> some View {
+    Button { if let target { seek(min(duration, max(0, target))) } } label: {
+      Image(systemName: icon).frame(minWidth: 44, minHeight: 44)
+    }.accessibilityLabel(title).disabled(target == nil || duration <= 0)
+  }
+
+  var body: some View {
+    VStack(spacing: 4) {
+      if duration > 0 {
+        if !peaks.isEmpty || !marks.isEmpty { timeline }
+        Slider(value: Binding(get: { current }, set: { scrub = $0 }), in: 0...duration,
+          onEditingChanged: { dragging in
+            if dragging {
+              resume = playing
+              if playing { toggle() }
+            } else {
+              let target = current
+              scrub = nil
+              seek(target)
+              if resume && !playing && target < duration - 0.01 { toggle() }
+              resume = false
+            }
+          })
+          .accessibilityLabel("Playback position").accessibilityValue(timecode(current))
+          .accessibilityAdjustableAction { direction in
+            seek(min(duration, max(0, position + (direction == .increment ? 10 : -10))))
+          }
+        HStack {
+          Text(timecode(current))
+          Spacer()
+          Text(timecode(duration))
+        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+      }
+      HStack(spacing: 8) {
+        jump("Restart", "backward.end.fill", to: 0)
+        jump("Rewind 15 seconds", "gobackward.15", to: current - 15)
+        Button(action: toggle) {
+          Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 48))
+        }.accessibilityLabel(playing ? "Pause" : "Play")
+        jump("Forward 15 seconds", "goforward.15", to: current + 15)
+      }.font(.title2)
+      if !marks.isEmpty {
+        HStack {
+          jump("Previous marker", "chevron.left", to: marks.filter { $0 < current - 0.25 }.max())
+          Label(marks.count == 1 ? "1 marker" : "\(marks.count) markers", systemImage: "bookmark.fill")
+            .font(.subheadline).foregroundStyle(.yellow)
+          jump("Next marker", "chevron.right", to: marks.filter { $0 > current + 0.05 }.min())
+        }
+      }
+    }.buttonStyle(.borderless)
+      .task(id: url) {
+        peaks = []
+        scrub = nil
+        resume = false
+        let samples = await ReviewWaveform.peaks(url, through: duration > 0 ? duration : nil)
+        if !Task.isCancelled { peaks = samples }
+      }
   }
 }

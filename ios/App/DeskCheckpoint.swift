@@ -59,13 +59,41 @@ struct DeskCheckpoint {
     }
   }
 
-  struct Answer {
+  struct Answer: Codable, Equatable {
     var outcome = ""
     var text = ""
     var independent = false
     var picks = [String: String]()
     var viewed = Set<String>()
+    var marks: [Int] = []
 
+    @discardableResult
+    mutating func normalizeMarks(duration: Double) -> Bool {
+      let old = marks
+      marks = []
+      for ms in old.sorted() where ms >= 0 && ms <= 86_400_000 && Double(ms) / 1000 < duration {
+        if marks.last.map({ ms - $0 >= 500 }) ?? true { marks.append(ms) }
+        if marks.count == 32 { break }
+      }
+      return old.sorted() != marks
+    }
+
+    static func preserveUnreadable(at url: URL) throws -> URL {
+      let bytes = try DeskStore.bytes(url)
+      guard (try? JSONDecoder().decode(Self.self, from: bytes)) == nil else {
+        throw ReviewError("Your draft is readable again. Retry opening it.")
+      }
+      let backup = url.deletingLastPathComponent().appendingPathComponent("unreadable-\(UUID().uuidString).json")
+      try FileManager.default.moveItem(at: url, to: backup)
+      return backup
+    }
+
+    // Independent testimony and playback completion are never restored as votes.
+    func save(to url: URL) throws {
+      var draft = self
+      draft.independent = false
+      try JSONEncoder().encode(draft).write(to: url, options: [.atomic, .completeFileProtection])
+    }
   }
 
   func focus(_ prompt: DeskItem.Block) -> Bool {
@@ -107,6 +135,11 @@ struct DeskCheckpoint {
       }
     }
     var text = answer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if kind == .mix, !answer.marks.isEmpty {
+      guard text.contains(where: { $0.isLetter || $0.isNumber }), answer.marks.count <= 32,
+        answer.marks.allSatisfy({ (0...86_400_000).contains($0) }) else { return nil }
+      text += "\nMarked times · " + answer.marks.sorted().map { timecode(Double($0) / 1000) }.joined(separator: ", ")
+    }
     if result == "verify" && (kind == .cast || kind == .cuts) {
       text = kind == .cast ? "Selected voices · " + prompts.map {
         $0.text + " — " + (answer.picks[$0.id] ?? "")
@@ -125,6 +158,34 @@ struct CheckpointReview: View {
   @State private var answer = DeskCheckpoint.Answer()
   @State private var index = 0
   @State private var ready = false
+  @State private var checking = false
+  @State private var restored = false
+  @State private var draftIssue = false
+  @State private var unreadableDraft: URL?
+  @State private var adjustedMarks = false
+  @State private var attempt = 0
+  @State private var loadedDraft: URL?
+  private var draftFile: URL {
+    let scope = [desk.doc?.id ?? "", ProductionDesk.author, desk.autoLink?.identifier ?? "",
+                 item.id, String(item.revision)] + item.media.map(\.file)
+    return desk.file("checkpoint-" + DeskStore.hash(Data(scope.joined(separator: "/").utf8)) + ".json")
+  }
+
+  private func saveDraft() {
+    guard desk.checkpointOpen(item), loadedDraft == draftFile else { return }
+    do { try answer.save(to: draftFile); draftIssue = false }
+    catch { draftIssue = true }
+  }
+
+  private func retryFiles() {
+    checking = true
+    Task {
+      await desk.sync()
+      if desk.checkpointOpen(item) { await desk.open(item, navigate: false) }
+      checking = false
+      attempt += 1
+    }
+  }
   @State private var issue: String?
   @Environment(\.dismiss) private var dismiss
 
@@ -135,25 +196,54 @@ struct CheckpointReview: View {
         if let event = desk.checkpointEvent(item) {
           Label(desk.transferStatus(event), systemImage: "tray").font(.headline)
           Text(event.text)
+          if desk.pendingAccessChange(event, item) {
+            Text("Reviewer access changed before delivery. Keep the saved response and check pairing in Connection.")
+          }
           Button("Sync for updates", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
             .buttonStyle(.bordered).disabled(desk.busy)
           Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
         } else if desk.doc?.requests[item.id]?.state != .action {
           Text("This review has closed.")
-          Button("Return to episode") { dismiss() }.buttonStyle(.borderedProminent)
+          Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
         } else if !desk.canReviewCheckpoint(item) {
           Text("Use the paired owner device with production and audio access.")
         } else if let form = DeskCheckpoint(item) {
           if !item.details.isEmpty { Text(item.details) }
-          if ready { questions(form) }
+          if draftIssue {
+            Text("Couldn’t save your draft. Keep this review open and retry.").foregroundStyle(.orange)
+            Button("Retry save") { saveDraft() }
+          }
+          if ready {
+            if restored {
+              Text(form.kind == .cuts ? "Draft restored with your viewed cuts and assessments." :
+                "Draft restored for this revision. Replay required audio and confirm independence if asked.")
+                .font(.footnote)
+            }
+            if adjustedMarks {
+              Text("Kept up to 32 distinct times within this recording. Check the markers before sending.")
+                .font(.footnote).foregroundStyle(.orange)
+            }
+            questions(form)
+          }
           else if issue == nil { ProgressView("Checking review files…") }
         } else {
           Text("This review is incomplete. Ask production for an updated copy.")
         }
         if let warning = issue ?? player.issue {
           Text(warning).foregroundStyle(.orange)
-          Text("Close and reopen this review to check the files again. Unsaved responses will be lost.")
-            .font(.footnote)
+          if issue != nil && desk.checkpointOpen(item) {
+            if let url = unreadableDraft, url == draftFile {
+              Button("Keep a copy and start over") {
+                do {
+                  _ = try DeskCheckpoint.Answer.preserveUnreadable(at: url)
+                  attempt += 1
+                } catch { issue = error.localizedDescription }
+              }
+              Button("Retry opening draft") { attempt += 1 }
+            } else {
+              Button("Sync and check files again") { retryFiles() }.disabled(desk.busy || checking)
+            }
+          }
         }
         if desk.checkpointEvent(item) == nil && (!desk.checkpointOpen(item) || DeskCheckpoint(item) == nil) {
           Button("Sync for updates", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
@@ -162,10 +252,36 @@ struct CheckpointReview: View {
       }.frame(maxWidth: 820, alignment: .leading).padding()
     }
     .navigationTitle("Review").navigationBarTitleDisplayMode(.inline)
-    .task(id: desk.checkpointOpen(item)) {
+    .onChange(of: answer) { _, _ in saveDraft() }
+    .task(id: desk.checkpointOpen(item) ? draftFile.lastPathComponent + String(attempt) : "") {
       player.stop()
-      guard desk.checkpointOpen(item), let form = DeskCheckpoint(item) else { return }
+      ready = false
+      issue = nil
+      player.issue = nil
+      unreadableDraft = nil
+      guard desk.checkpointOpen(item), let form = DeskCheckpoint(item) else {
+        loadedDraft = nil
+        return
+      }
       do {
+        if loadedDraft != draftFile {
+          adjustedMarks = false
+          draftIssue = false
+          let url = draftFile
+          restored = FileManager.default.fileExists(atPath: url.path)
+          do {
+            answer = restored ? try JSONDecoder().decode(DeskCheckpoint.Answer.self, from: DeskStore.bytes(url)) : .init()
+          } catch is DecodingError {
+            unreadableDraft = url
+            issue = "This draft can’t be read. Start a new response and keep the original on this device."
+            return
+          }
+          answer.independent = false
+          if form.kind != .mix { answer.marks = [] }
+          player.completed = []
+          loadedDraft = url
+          if form.kind == .cuts { index = form.prompts.firstIndex { answer.picks[$0.id] == nil } ?? 0 }
+        }
         if form.kind == .cast || form.kind == .mix {
           let root = desk.root
           try await Task.detached {
@@ -178,6 +294,12 @@ struct CheckpointReview: View {
           }.value
         }
         try Task.checkCancellation()
+        guard desk.checkpointOpen(item), loadedDraft == draftFile else { return }
+        if form.kind == .mix {
+          let mix = item.media[0]
+          try player.prepare(mix.label, url: desk.file(mix.file))
+          if answer.normalizeMarks(duration: player.duration) { adjustedMarks = true }
+        }
         ready = true
       } catch { if !Task.isCancelled { issue = error.localizedDescription } }
     }
@@ -197,15 +319,16 @@ struct CheckpointReview: View {
         disposition(prompt.id)
       }
     case .cast:
-      Text("Play a sample in full to unlock Choose. You can change a choice until you submit the ballot.")
+      Text(answer.outcome.isEmpty || answer.outcome == "verify"
+        ? "Play a sample in full to unlock Choose. You can change a choice until you submit the ballot."
+        : "No choices will be sent. Select Accept my choices below to choose voices again.")
         .font(.subheadline).foregroundStyle(.secondary)
       ForEach(form.prompts) { role in
         Text(verbatim: role.text).font(.headline)
         ForEach(form.samples(role.id), id: \.label) { sample in
           let code = String(sample.label.dropFirst(role.id.count + 1))
-          HStack {
+          VStack(alignment: .leading) {
             playback(sample, title: "Sample " + code)
-            Spacer()
             Button(answer.picks[role.id] == code ? "Selected" : "Choose") {
               answer.picks[role.id] = code
               if answer.outcome.isEmpty { answer.outcome = "verify" }
@@ -213,6 +336,7 @@ struct CheckpointReview: View {
               .buttonStyle(.bordered).disabled(!player.completed.contains(sample.label) ||
                 (!answer.outcome.isEmpty && answer.outcome != "verify"))
               .accessibilityLabel("Choose sample " + code + " for " + role.text)
+              .accessibilityAddTraits(answer.picks[role.id] == code ? .isSelected : [])
           }
         }
       }
@@ -224,7 +348,7 @@ struct CheckpointReview: View {
     if form.perPrompt {
       let result = form.outcome(answer)
       Text(result == "hold" ? "Review on hold" : result == "changes" ? "Changes requested" :
-        "\(answer.picks.count) of \(form.prompts.count) checked").font(.headline)
+        "\(answer.picks.count) of \(form.prompts.count) assessed").font(.headline)
     } else {
       Picker("Outcome", selection: $answer.outcome) {
         Text("Choose").tag("")
@@ -232,6 +356,12 @@ struct CheckpointReview: View {
         Text("Request changes").tag("changes")
         Text("Hold").tag("hold")
       }.pickerStyle(.inline)
+      if form.kind == .mix {
+        Text(answer.outcome == "changes" ? "Send feedback for a revised edit. This keeps the review on hold." :
+          answer.outcome == "hold" ? "Pause the review and explain why." :
+          form.independent ? "Verify records your independent account. It doesn’t approve release." :
+          "Verify confirms the passages you checked. It doesn’t approve release.").font(.footnote)
+      }
     }
     if form.kind == .cast {
       if answer.outcome == "verify" || answer.outcome.isEmpty {
@@ -252,7 +382,7 @@ struct CheckpointReview: View {
       Text(prompt)
       TextField("Your account", text: $answer.text, axis: .vertical)
         .textFieldStyle(.roundedBorder).lineLimit(3...12)
-      if answer.text.unicodeScalars.count > 4000 { Text("Limit your response to 4,000 characters.").foregroundStyle(.orange) }
+      if responseLength > 4000 { Text("Limit your response to 4,000 characters.").foregroundStyle(.orange) }
     }
     if form.response(answer, played: player.completed) == nil {
       Label(requirement(form), systemImage: "info.circle").font(.footnote)
@@ -283,27 +413,66 @@ struct CheckpointReview: View {
        let role = form.prompts.first(where: { answer.picks[$0.id] == nil }) {
       return "Listen and choose a voice for " + role.text + ", or request changes or a hold."
     }
+    if form.kind == .cast, answer.outcome == "verify", let role = form.prompts.first(where: {
+      !player.completed.contains($0.id + "-" + (answer.picks[$0.id] ?? ""))
+    }) { return "Play the selected sample for " + role.text + " in full." }
     if form.independent && !answer.independent { return "Confirm you reviewed independently before submitting." }
     if !form.perPrompt && answer.outcome.isEmpty { return "Choose an outcome before submitting." }
-    if answer.text.unicodeScalars.count > 4000 { return "Shorten your response before submitting." }
+    if responseLength > 4000 { return "Shorten your response before submitting." }
     return "Enter your response before submitting."
+  }
+
+  private var responseLength: Int {
+    let marks = answer.marks.map { timecode(Double($0) / 1000) }.joined(separator: ", ")
+    return answer.text.unicodeScalars.count + (marks.isEmpty ? 0 : ("\nMarked times · " + marks).unicodeScalars.count)
   }
 
   private func submit() {
     player.stop()
-    do { try desk.submitCheckpoint(item, answer, played: player.completed); issue = nil }
+    do {
+      // An event is only queued here. A rejected return can reopen the same draft.
+      saveDraft()
+      try desk.submitCheckpoint(item, answer, played: player.completed)
+      issue = nil
+    }
     catch { issue = error.localizedDescription }
   }
 
   private func playback(_ media: DeskItem.Media, title: String) -> some View {
-    let active = player.active == media.label
+    let mix = item.blocks.first?.text == "mix"
     let heard = player.completed.contains(media.label)
     return VStack(alignment: .leading) {
-      Button(title, systemImage: active && player.playing ? "pause.fill" : "play.fill") {
-        player.issue = nil
-        player.toggle(media.label, url: desk.file(media.file))
+      if mix || player.active == media.label {
+        Text(title).font(.headline)
+        AuditionTimeline(player: player, key: media.label, url: desk.file(media.file),
+          markers: answer.marks.map { Double($0) / 1000 })
+      } else {
+        Button(title, systemImage: "play.fill") { player.toggle(media.label, url: desk.file(media.file)) }
       }
-      if active { ProgressView(value: player.position, total: player.duration) }
+      if mix {
+        Button("Mark time", systemImage: "bookmark") {
+          let ms = Int((player.player?.currentTime ?? player.position) * 1000)
+          if answer.marks.allSatisfy({ abs($0 - ms) >= 500 }) {
+            answer.marks.append(ms)
+            answer.normalizeMarks(duration: player.duration)
+          }
+        }.disabled(answer.marks.count >= 32)
+        if !answer.marks.isEmpty {
+          Text(answer.marks.count >= 32 ? "32 markers saved. Remove one to add another." :
+            "Times at least half a second apart go with your account.").font(.caption)
+          ForEach(answer.marks.sorted(), id: \.self) { mark in
+            let seconds = Double(mark) / 1000
+            HStack {
+              Button(timecode(seconds)) {
+                player.seek(seconds, key: media.label, url: desk.file(media.file))
+              }.accessibilityLabel("Go to " + timecode(seconds))
+              Spacer()
+              Button("Remove") { answer.marks.removeAll { $0 == mark } }
+                .accessibilityLabel("Remove marker at " + timecode(seconds))
+            }
+          }
+        }
+      }
       if heard { Label("Played in full", systemImage: "checkmark").font(.caption) }
     }
   }
@@ -331,7 +500,7 @@ struct CheckpointReview: View {
     Text(verbatim: cut.text)
     if form.focus(cut) { Text("Choose an assessment for this cut.").font(.caption.bold()) }
     if let left = form.files[cut.id + "-left"], let right = form.files[cut.id + "-right"] {
-      CutPair(root: desk.root, left: left, right: right) {
+      CutPair(root: desk.root, left: left, right: right, retry: retryFiles) {
         answer.viewed.insert(cut.id)
       }.id(cut.id)
     }
@@ -350,6 +519,7 @@ struct CheckpointReview: View {
 private struct CutPair: View {
   let root: URL
   let left, right: String
+  let retry: () -> Void
   let viewed: () -> Void
   @State private var images: [UIImage] = []
   @State private var failed = false
@@ -371,7 +541,10 @@ private struct CutPair: View {
               }
           }
         }
-      } else if failed { Text("Can’t verify both frames. Ask production for a fresh copy.") }
+      } else if failed {
+        Text("Can’t verify both frames.")
+        Button("Sync and check frames again", action: retry)
+      }
       else { ProgressView("Opening frames…") }
     }.task {
       let files = [left, right], folder = root

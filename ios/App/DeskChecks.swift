@@ -290,6 +290,10 @@
         buffer.floatChannelData![0].update(repeating: 0, count: Int(buffer.frameLength))
         try audio.write(from: buffer)
       }
+      let peaks = await ReviewWaveform.peaks(url, bins: 80)
+      guard !peaks.isEmpty, peaks.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }) else {
+        throw ReviewError("Couldn’t read a local waveform.")
+      }
       let first = DeskStage()
       await first.install([url], kind: "audio")
       first.play()
@@ -344,6 +348,28 @@
       take.stop()
       take.transport.request(true)
       guard !take.playing else { throw ReviewError("A closed take resumed.") }
+      try take.prepare("preview", url: url)
+      take.seek(5)
+      guard !take.playing, !take.transport.ownsSession, take.skipped, take.completed.isEmpty else {
+        throw ReviewError("Opening a timeline played or certified a preview.")
+      }
+      take.stop()
+      take.toggle("seek", url: url)
+      if let playing = take.player {
+        take.audioPlayerDidFinishPlaying(playing, successfully: true)
+        try await Task.sleep(for: .milliseconds(50))
+        guard take.playing, take.completed.isEmpty else { throw ReviewError("Stale completion after restart.") }
+      }
+      take.seek(7.75)
+      try await Task.sleep(for: .milliseconds(950))
+      guard take.completed.isEmpty, !take.playing, take.position < 1 else {
+        throw ReviewError("Skipping ahead earned credit or lost the unheard section.")
+      }
+      take.seek(5)
+      guard take.skipped else { throw ReviewError("A gap was counted as heard.") }
+      take.resumeUnheard()
+      guard !take.skipped, take.position < 1 else { throw ReviewError("Couldn’t return to unheard audio.") }
+      take.stop()
       take.toggle("missing", url: url.appendingPathExtension("absent"))
       guard !take.playing, !take.transport.ownsSession, take.issue != nil else {
         throw ReviewError("A failed recording retained the shared session.")
@@ -510,13 +536,29 @@
       guard checkpointOpen(mix), doc?.assigned(notes, author: Self.author) == [mix],
             (try? requestWork(parent, key: key)) == nil, notes.isEmpty
       else { throw ReviewError("A production hold introduced a second action beside the mix review.") }
-      let account = DeskCheckpoint.Answer(outcome: "verify", text: "Two bells.", independent: true)
+      var account = DeskCheckpoint.Answer(outcome: "changes", text: "Two bells.", independent: true,
+        marks: [-1, 1000, 1100, 1700, 9999])
+      guard account.normalizeMarks(duration: 2), account.marks == [1000, 1700] else {
+        throw ReviewError("A restored marker escaped its recording.")
+      }
       try submitCheckpoint(mix, account, played: ["Full"])
       guard let sent = checkpointEvent(mix) else { throw ReviewError("The mix review was lost.") }
       defer { try? FileManager.default.removeItem(at: file("event-" + sent.id + ".json")) }
       try checkNextStep(parent, .sent, target: mix)
       guard !checkpointOpen(mix), (try? requestWork(parent, key: key)) == nil, notes.count == 1
       else { throw ReviewError("A saved mix review revived the old production hold.") }
+      let revision = "Sound editor to revise the mix."
+      var returned = DeskManifest(administration: base.administration,
+        work: [.init(item: parent.id, label: hold, state: .waiting), .init(item: mix.id, label: mix.title, state: .history)],
+        acknowledgments: nil, processingDevices: base.processingDevices,
+        version: 1, id: base.id, title: base.title, items: [parent,mix])
+      returned.reviewTargetsV1 = index.reviewTargetsV1
+      returned.executionV1 = [parent.id: .init(revision: parent.revision, phase: .operatorWork,
+        next: revision, since: 1, due: 10)]
+      doc = try DeskStore.manifest(JSONEncoder().encode(returned))
+      guard sent.text.contains(timecode(1.7)), nextStep(for: parent, at: Date())?.detail == revision,
+            productionPhase(parent, at: Date()) == .production, !checkpointOpen(mix)
+      else { throw ReviewError("A returned edit hid the next production action.") }
     }
 
     private func checkSharedBallot(_ base: DeskManifest, _ ballot: DeskItem) throws {
@@ -554,6 +596,23 @@
         throw ReviewError("One shared ballot created duplicate decisions.")
       }
       let answer = DeskCheckpoint.Answer(outcome: "verify", picks: ["role":"B2"])
+      let url = file("test-draft-\(UUID().uuidString).json")
+      defer { try? FileManager.default.removeItem(at: url) }
+      var saved = answer
+      saved.independent = true
+      let corrupt = Data("broken".utf8)
+      try corrupt.write(to: url)
+      let backup = try DeskCheckpoint.Answer.preserveUnreadable(at: url)
+      defer { try? FileManager.default.removeItem(at: backup) }
+      guard try DeskStore.bytes(backup) == corrupt else { throw ReviewError("Unreadable draft lost.") }
+      try saved.save(to: url)
+      guard (try? DeskCheckpoint.Answer.preserveUnreadable(at: url)) == nil else {
+        throw ReviewError("Valid draft was discarded.")
+      }
+      let restored = try JSONDecoder().decode(DeskCheckpoint.Answer.self, from: DeskStore.bytes(url))
+      guard restored == answer, DeskCheckpoint(ballot)?.response(restored, played: []) == nil else {
+        throw ReviewError("A draft lost choices or restored approval.")
+      }
       try submitCheckpoint(ballot, answer, played: ["role-B2"])
       guard let event = checkpointEvent(ballot) else { throw ReviewError("Lost the shared ballot.") }
       defer { try? FileManager.default.removeItem(at: file("event-" + event.id + ".json")) }
@@ -565,7 +624,62 @@
       else { throw ReviewError("Missing review destination accepted.") }
     }
 
+    private func checkRemovals() throws {
+      let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      let local = dir.appendingPathComponent("cache"), shared = dir.appendingPathComponent("shared")
+      try LocalReviews.ensureDirectory(shared)
+      defer { try? FileManager.default.removeItem(at: dir) }
+      func row(_ id: String, _ title: String) -> DeskItem {
+        DeskItem(id: id, subject: id, title: title, kind: "direction", show: "Show", season: "", episode: "E01",
+          details: "", revision: 1, refs: [], blocks: [.init(id: "line", text: "Hello")], questions: nil,
+          decisionMode: nil, media: [], reviewAccess: nil)
+      }
+      let cut = row("cut", "Temporary review"), keep = row("keep", "Original")
+      func publish(_ rows: [DeskItem], at report: Int) throws -> DeskManifest {
+        let snapshot = DeskManifest(work: rows.map { .init(item: $0.id, label: $0.title, state: .library) },
+          acknowledgments: nil, reported: report, version: 1, id: "editions", title: "Library", items: rows)
+        try JSONEncoder().encode(snapshot).write(to: shared.appendingPathComponent("production.json"))
+        return try DeskStore.refresh(shared, local: local, expected: "editions")
+      }
+      _ = try publish([cut, keep], at: 10)
+      for item in [cut, keep] {
+        let event = DeskEvent(version: 1, library: "editions", id: item.id, author: Self.author, item: item.id,
+          action: "note", text: "Check", revision: 1, parent: nil, created: 1, anchor: [:], attachments: [])
+        try JSONEncoder().encode(event).write(to: local.appendingPathComponent("event-" + item.id + ".json"))
+      }
+      for (id, parent) in [("reply","cut"), ("follow","reply")] {
+        let event = DeskEvent(version: 1, library: "editions", id: id, author: Self.author, item: keep.id,
+          action: "reply", text: "Follow up", revision: 1, parent: parent, created: 2, anchor: [:], attachments: [])
+        try JSONEncoder().encode(event).write(to: local.appendingPathComponent("event-" + id + ".json"))
+      }
+      try Data("truncated".utf8).write(to: local.appendingPathComponent("event-broken.json"))
+      guard (try? publish([keep], at: 9)) == nil,
+            (try? publish([row("keep","Changed")], at: 11)) == nil
+      else { throw ReviewError("An older or rewritten index was accepted.") }
+      let latest = try publish([keep], at: 11)
+      let active = try DeskStore.events(local, latest)
+      let held = try DeskStore.events(local, latest, removed: true)
+      guard active.map(\.id) == ["keep"], Set(held.map(\.id)) == ["cut","reply","follow"],
+            try DeskStore.feedbackGroups(local, latest).damaged == ["event-broken.json"],
+            (try? publish([keep], at: 9)) == nil,
+            !FileManager.default.fileExists(atPath: shared.appendingPathComponent("event-cut.json").path),
+            FileManager.default.fileExists(atPath: shared.appendingPathComponent("event-keep.json").path),
+            (try? publish([cut, keep], at: 10)) == nil,
+            (try? publish([row("cut","Other"),keep], at: 12)) == nil else {
+        throw ReviewError("Withdrawal blocked a current note, lost feedback or allowed ID reuse.")
+      }
+      let fresh = try publish([keep, row("new", "New review")], at: 13)
+      var hidden = DeskManifest(work: [], acknowledgments: nil, version: 1, id: fresh.id,
+        title: fresh.title, items: [keep, cut])
+      hidden.withdrawnMediaV1 = [cut.id]
+      guard try DeskStore.manifest(JSONEncoder().encode(hidden)).visibleItems == [keep],
+        DeskEpisode.collect(hidden, []).flatMap(\.all) == [keep] else {
+        throw ReviewError("Withdrawn media still appeared in history.")
+      }
+    }
+
     private func checkCheckpoints(_ base: DeskManifest) throws {
+      try checkRemovals()
       let savedDoc = doc, savedNotes = notes
       defer { doc = savedDoc; notes = savedNotes }
       let key = String(repeating: "a", count: 64)
@@ -2938,7 +3052,7 @@
                   abs(stage.a.currentTime().seconds - stage.b.currentTime().seconds) < 0.15
                 else { throw ReviewError("Layers did not play together.") }
                 stage.pause()
-              } else if stage.samples.isEmpty {
+              } else if await ReviewWaveform.peaks(file(row.media[0].file)).isEmpty {
                 throw ReviewError("No waveform.")
               }
             case "catalog", "asset":

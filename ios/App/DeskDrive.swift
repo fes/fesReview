@@ -354,7 +354,7 @@ struct DeskDrive: Codable {
     for (name, f) in remote where name.hasPrefix("event-") || name.hasPrefix("receipt-") {
       try await session.fetch(f, to: mirror, library: doc.id)
       if name.hasPrefix("event-") {
-        let e = try DeskStore.event(DeskStore.bytes(mirror.appendingPathComponent(name)), doc)
+        guard let e = try DeskStore.indexedEvent(DeskStore.bytes(mirror.appendingPathComponent(name)), name: name, doc: doc) else { continue }
         blobs.formUnion(e.attachments)
       }
     }
@@ -559,7 +559,9 @@ struct DriveLibrary: Codable {
           files.allSatisfy({ fresh[$0]?.sha256Checksum == String($0.prefix(64)) }),
           connection.drive.folder == binding.drive.folder, connection.drive.refresh == binding.drive.refresh
     else { throw ReviewError("This review changed. Sync and reopen the current review.") }
-    let saved = damaged.isEmpty ? [] : try DeskStore.events(root, manifest).flatMap(\.attachments)
+    let group = damaged.isEmpty ? DeskStore.FeedbackGroups() : try DeskStore.feedbackGroups(root, manifest)
+    guard group.damaged.isEmpty else { throw ReviewError("Check damaged feedback before replacing this file.") }
+    let saved = (group.active + group.held).flatMap(\.attachments)
     let protected = try await protect()
     guard protected.union(saved).isDisjoint(with: files) else {
       throw ReviewError("This file also belongs to feedback. Keep the original and check the saved submission.")
@@ -633,6 +635,12 @@ extension DriveLibrary {
     guard writable, let replyID, selecting || link != nil else { throw ReviewError("Select this device’s feedback file.") }
     let api = try await session()
     let listing = try await api.list(native: true, library: doc.id)
+    if let latest = listing["production.json"]?.sha256Checksum, doc.reported != nil {
+      let cached = try DeskStore.bytes(root.appendingPathComponent("production.json"))
+      guard DeskStore.hash(cached) == latest else {
+        throw ReviewError("The library changed during delivery. Sync again. Your feedback is saved.")
+      }
+    }
     let file = try returnFile(listing, doc: doc, link: link, selecting: selecting)
     guard let size = Int(file.size ?? ""), (1...64_000_000).contains(size)
     else { throw ReviewError("Reconnect this device’s Drive feedback file.") }

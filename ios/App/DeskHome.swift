@@ -64,6 +64,7 @@ struct DeskHome: View {
   @State private var pickingMedia = false
   @State private var loadingItem: DeskItem?
   @State private var exporting = false
+  @State private var exportingRemoved = false
   @State private var show = ""
   @State private var category = "All"
   @State private var activityTime = Date()
@@ -72,7 +73,7 @@ struct DeskHome: View {
   }
   private var phases: [DeskActivity.Display] {
     guard desk.doc?.activity?.isEmpty == false || desk.doc?.productionWork?.isEmpty == false else { return [.unknown] }
-    return DeskActivity.Display.allCases
+    return DeskActivity.Display.allCases.filter { $0 != .stale }
   }
   @ViewBuilder private var productionSummary: some View {
     let counts = Dictionary(grouping: waiting, by: phase)
@@ -128,7 +129,7 @@ struct DeskHome: View {
   @State private var login = DriveLogin()
   @State private var library = ""
   private var libraryID: String { desk.doc?.id ?? "" }
-  private var items: [DeskItem] { desk.doc?.items ?? [] }
+  private var items: [DeskItem] { desk.doc?.visibleItems ?? [] }
   private var latest: [DeskItem] { desk.doc?.latest ?? [] }
   private func submitted(_ item: DeskItem) -> Bool {
     if item.isCheckpoint { return desk.checkpointEvent(item) != nil }
@@ -185,7 +186,7 @@ struct DeskHome: View {
         status = summary.status
         reportedDue = summary.due
         if let parent {
-          if workOnly, waiting.count == 1, let card = next?.target, card.isCheckpoint,
+          if workOnly, waiting.count == 1, let card = next?.target ?? doc.reviewTarget(parent), card.isCheckpoint,
             DeskScope(card) != episode.scope, doc.requests[card.id]?.state == .action,
             saved.isEmpty, denied.isEmpty {
             // Show the shared decision once. Browse still links every participating episode.
@@ -479,6 +480,14 @@ struct DeskHome: View {
             } else {
               DeskReview(desk: desk, item: item, connectionView: { AnyView(connectionSettings) }).id(item.id)
             }
+          } else {
+            ContentUnavailableView {
+              Label("Review removed", systemImage: "tray")
+            } description: {
+              Text("This copy is no longer in the library. Unsent feedback is kept in Connection.")
+            } actions: {
+              Button("Back to library") { desk.path = [] }
+            }
           }
         }
     }
@@ -519,6 +528,7 @@ struct DeskHome: View {
       }
     }
     .sheet(isPresented: $exporting) { DeskExport(files: desk.outgoing) }
+    .sheet(isPresented: $exportingRemoved) { DeskExport(files: desk.removedFiles) }
     .alert(item: $desk.missing) { item in
       let names = item.media.filter {
         !FileManager.default.fileExists(atPath: desk.file($0.file).path)
@@ -639,8 +649,19 @@ struct DeskHome: View {
         if desk.canRecoverProduction, let info = doc.productionRecovery {
           recoverySection(info)
         }
-        if doc.activity?.isEmpty == false {
+        if doc.activity?.isEmpty == false || doc.workerSeen != nil || doc.productionWork?.isEmpty == false {
           Section("Production activity") { productionSummary }
+        }
+        if desk.damagedFeedbackCount > 0 {
+          Section("Feedback needs repair") {
+            Text("Couldn’t read \(desk.damagedFeedbackCount) saved feedback files. The originals are on this device. Sync to check for a valid copy or contact production.")
+          }
+        }
+        if !desk.removedFeedback.isEmpty {
+          Section("Removed reviews") {
+            Text("Feedback without a receipt · \(desk.removedFeedback.count). These reviews or earlier notes are unavailable. Your notes remain on this device and won’t be sent automatically.")
+            Button("Export saved feedback for removed reviews") { exportingRemoved = true }
+          }
         }
         Section(doc.title) {
           Text(desk.sendIssue ?? desk.indexIssue ?? desk.status)

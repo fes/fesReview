@@ -190,6 +190,24 @@ class FolderSync(unittest.TestCase):
         self.assertEqual(self.sync()["verified"], 3)
         self.assertEqual((self.inbox / "example" / name).read_bytes(), payload)
 
+    def test_explicit_removal_keeps_survivors_and_never_reuses_the_id(self):
+        self.sync(send=True)
+        spec = self.base / "example.json"
+        data = r.read(spec)
+        data["items"] = [row for row in data["items"] if row["id"] != "shape"]
+        data["retiredItemsV1"] = ["shape"]
+        r.put(spec, r.encode(data), replace=True)
+        prior = r.load(self.remote)
+        current = r.publish(self.local, spec)
+        self.sync(send=True)
+        self.assertEqual(current, r.load(self.remote))
+        self.assertEqual(current["items"], [row for row in prior["items"] if row["id"] != "shape"])
+        self.assertEqual(r.publish(self.local, spec), current)
+        with self.assertRaises(ValueError):
+            bridge.compatible(current, prior)
+        with self.assertRaises(ValueError):
+            r.validate(dict(prior, retiredItemsV1=["shape"]))
+
     def test_no_revision_upload_until_selected_and_no_rollback(self):
         self.sync(send=True)
         current = r.load(self.local)

@@ -311,6 +311,14 @@ def validate(doc):
         doc["version"] == 1 and code(doc["id"]) and doc["title"].strip(),
         "Invalid library",
     )
+    retired = doc.get("retiredItemsV1", [])
+    withdrawn = doc.get("withdrawnMediaV1", [])
+    need(all(isinstance(ids, list) and all(code(i) for i in ids)
+             and len(set(ids)) == len(ids) for ids in (retired, withdrawn)), "Invalid removal list")
+    keys = {row["id"] for row in doc["items"]}
+    need(keys.isdisjoint(retired) and set(withdrawn) <= keys
+         and not any(w["item"] in withdrawn for w in doc.get("work", []))
+         and (not withdrawn or "work" in doc), "Removed item is still assigned")
     seen, versions = set(), set()
     links = {}
     for row in doc["items"]:
@@ -743,7 +751,21 @@ def publish(root, spec, *, stage_only=False):
             "applications", "productionWork", "artworkReviews", "executionV1", "administration",
             "producerStages", "productionRecovery", "processingDevices")),
             "Refresh this managed library through its original receiver")
-        doc["items"].extend(old["items"])
+        # The canonical catalog explicitly retires IDs. Omitting an item from
+        # a partial input spec never removes it. Keep receipts and references.
+        retired = old.get("retiredItemsV1", [])
+        if "retiredItemsV1" in raw:
+            requested = raw["retiredItemsV1"]
+            need(isinstance(requested, list) and all(code(i) for i in requested), "Invalid retirement")
+            removed = set(requested) - set(retired)
+            need(removed <= {row["id"] for row in old["items"]}, "Unknown retirement")
+            if removed:
+                need(not any(read(path)["item"] in removed for path in root.glob("event-*.json")),
+                     "Keep items with feedback in history")
+            retired = sorted(set(retired) | removed)
+        if retired:
+            doc["retiredItemsV1"] = retired
+        doc["items"].extend(row for row in old["items"] if row["id"] not in retired)
     if "work" in raw:
         doc["work"] = raw["work"]
         for field in ("activity", "steps", "reported", "workerSeen", "pictureDispatch"):
@@ -792,6 +814,12 @@ def publish(root, spec, *, stage_only=False):
         else:
             doc["items"].append(row)
             by_id[row["id"]] = row
+    marker = root / ".withdrawn-media.json"
+    if marker.exists() or marker.is_symlink():
+        record = read(marker)
+        need(record["library"] == doc["id"] and isinstance(record["items"], dict), "Check withdrawn media")
+        doc["withdrawnMediaV1"] = sorted(record["items"])
+        need(not set(record["items"].values()).intersection(copies), "Withdrawn media is still selected")
     validate(doc)
     need(len(encode(doc)) <= 16000000, "Split this library into smaller indexes")
     for name, path in copies.items():

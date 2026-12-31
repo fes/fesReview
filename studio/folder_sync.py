@@ -77,9 +77,13 @@ def index(path):
 
 
 def compatible(older, newer):
+    retired = set(newer.get("retiredItemsV1", []))
+    surviving = [item for item in older["items"] if item["id"] not in retired]
+    removed = {(item["subject"], item["revision"]) for item in older["items"] if item["id"] in retired}
     r.need(
-        older["id"] == newer["id"]
-        and older["items"] == newer["items"][: len(older["items"])],
+        older["id"] == newer["id"] and set(older.get("retiredItemsV1", [])) <= retired
+        and not any((row["subject"], row["revision"]) in removed for row in newer["items"])
+        and surviving == newer["items"][: len(surviving)],
         "Different library or rewritten history",
     )
 

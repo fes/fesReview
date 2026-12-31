@@ -450,6 +450,7 @@ def validate(doc):
                 len(row["media"]) >= (2 if row["kind"] == "projection" else 1),
                 "Missing media",
             )
+        need(not set(withdrawn).intersection(row["refs"]), "Referenced media cannot be withdrawn")
         links[key] = row["refs"]
     if "work" in doc:
         requests = doc["work"]
@@ -736,6 +737,26 @@ def load(root):
     return doc
 
 
+def withdrawal_history(root, doc, files=None):
+    """Keep private blob exclusions across retirement and empty mirror rebuilds."""
+    if files is None:
+        removed = set(doc.get("withdrawnMediaV1", []))
+        files = {m["file"] for row in doc["items"] if row["id"] not in removed for m in row["media"]}
+    path = root / ".drive-withdrawals.json"
+    previous = set()
+    if path.exists() or path.is_symlink():
+        history = read(path)
+        need(history["library"] == doc["id"] and isinstance(history["blobs"], list)
+               and all(re.fullmatch(BLOB, name) for name in history["blobs"]),
+               "Check private withdrawal history")
+        previous = set(history["blobs"])
+    excluded = previous | ({m["file"] for row in doc["items"] for m in row["media"]} - files)
+    need(files.isdisjoint(excluded), "Previously withdrawn media remains in the catalog")
+    if excluded != previous:
+        put(path, encode(dict(library=doc["id"], blobs=sorted(excluded))), replace=True)
+    return excluded
+
+
 def publish(root, spec, *, stage_only=False):
     root.mkdir(parents=True, exist_ok=True)
     need(
@@ -814,17 +835,25 @@ def publish(root, spec, *, stage_only=False):
         else:
             doc["items"].append(row)
             by_id[row["id"]] = row
+    removed_media = set((old or {}).get("withdrawnMediaV1", []))
     marker = root / ".withdrawn-media.json"
     if marker.exists() or marker.is_symlink():
         record = read(marker)
         need(record["library"] == doc["id"] and isinstance(record["items"], dict), "Check withdrawn media")
-        doc["withdrawnMediaV1"] = sorted(record["items"])
+        removed_media.update(record["items"])
         need(not set(record["items"].values()).intersection(copies), "Withdrawn media is still selected")
+    if removed_media:
+        doc["withdrawnMediaV1"] = sorted(removed_media - set(doc.get("retiredItemsV1", [])))
     validate(doc)
     need(len(encode(doc)) <= 16000000, "Split this library into smaller indexes")
     for name, path in copies.items():
         put(root / name, path)
     if not stage_only:
+        # An offline retirement can remove the only reference to hidden media
+        # before Drive has observed it. Retain the exclusion across rebuilds.
+        if old:
+            withdrawal_history(root, dict(old, withdrawnMediaV1=removed_media))
+        withdrawal_history(root, doc)
         put(root / "production.json", encode(doc), replace=True)
     return doc
 
@@ -925,8 +954,17 @@ def ingest(root, inbox):
     need(not inbox.is_symlink(), "Linked inbox")
     pending = sorted(root.glob("event-*.json"))
     accepted = {}
+    # A prior transport could stage an offline return after an explicit
+    # retirement. Retain its bytes and any dependent replies without a receipt.
+    retired = set(doc.get("retiredItemsV1", []))
+    withheld = set()
     for path in pending:
         event = read(path)
+        if event.get("item") in retired:
+            need(code(event["id"]) and path.name == "event-" + event["id"] + ".json",
+                 "Mismatched retired event")
+            withheld.add(event["id"])
+            continue
         event_check(event, doc)
         need(path.name == "event-" + event["id"] + ".json", "Mismatched event ID")
         accepted[event["id"]] = (path, event)
@@ -935,11 +973,14 @@ def ingest(root, inbox):
         ready = [
             i
             for i, (_, e) in accepted.items()
-            if not e.get("parent") or e["parent"] in done
+            if not e.get("parent") or e["parent"] in done or e["parent"] in withheld
         ]
         need(ready, "Missing parent or cycle. Retry after sync.")
         for ident in ready:
             path, e = accepted.pop(ident)
+            if e.get("parent") in withheld:
+                withheld.add(ident)
+                continue
             if e.get("parent"):
                 prev = read(inbox / ("event-" + e["parent"] + ".json"))
                 rows = {r["id"]: r["subject"] for r in doc["items"]}

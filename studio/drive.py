@@ -165,41 +165,51 @@ class Drive:
         r.need(not old or name == "production.json", "Conflicting Drive object")
         verify_destination(self.service, self.folder, self.owner)
         if old:
-            current = self.api.get(fileId=old["id"], fields=ACCESS).execute()
+            meta = self.api.get(fileId=old["id"], fields=ACCESS+",sha256Checksum")
+            headers = {}
+            meta.add_response_callback(lambda response: headers.update(response))
+            current = meta.execute()
             private_object(current, self.owner)
             if (current.get("id") != old["id"] or current.get("name") != name
                     or current.get("parents") != [self.folder]):
                 raise DestinationError("The exchange index moved or changed. Check the original folder.")
+            r.need(current.get("sha256Checksum") == old["sha256Checksum"] and headers.get("etag"),
+                   "The Drive index changed or lacks a version. Reconcile before publishing.")
         from googleapiclient.http import MediaFileUpload
 
         params = dict(
             media_body=MediaFileUpload(
-                str(path), chunksize=4 * 1024 * 1024, resumable=True
+                str(path), chunksize=4 * 1024 * 1024, resumable=not old
             ),
             fields="id,name,size,sha256Checksum",
         )
         if old:
             job = self.api.update(fileId=old["id"], **params)
+            job.headers["If-Match"] = headers["etag"]
+            response = job.execute()
         else:
             job = self.api.create(
                 body={"name": name, "parents": [self.folder]}, ignoreDefaultVisibility=True, **params
             )
-        response = None
-        while response is None:
-            _, response = job.next_chunk(num_retries=3)
+            response = None
+            while response is None:
+                _, response = job.next_chunk(num_retries=3)
         r.need(response.get("sha256Checksum") == digest, "Unverified Drive upload")
         self.files[name] = response
 
 
 def cycle(remote, root, inbox):
-    doc = r.load(root)
     # Validate each transfer before immutable admission. Reuse folder
     # transport's subject, attachment and out-of-order dependency checks.
     import folder_sync
+    doc, snapshot = folder_sync.index(root)
     failed = set()
     with tempfile.TemporaryDirectory(dir=root.parent) as scratch:
         staged = Path(scratch).resolve()
-        r.put(staged/"production.json",root/"production.json")
+        if "production.json" in remote.files:
+            remote.download(staged, "production.json")
+            folder_sync.compatible(r.load(staged), doc)
+        r.put(staged/"production.json",snapshot,replace=True)
         for name in list(remote.files):
             if not re.fullmatch(r"event-"+r.CODE+r"\.json", name):
                 continue
@@ -219,20 +229,35 @@ def cycle(remote, root, inbox):
         report = folder_sync.returns(root.resolve(),staged,inbox.resolve())
         count = report["verified"]
         waiting = report["waiting_or_conflicting"]
-    items = folder_sync.publication_media(root, doc)
-    for name in sorted(items):
-        r.need(r.digest(root / name) == Path(name).stem, "Source changed")
-        remote.send(root / name)
-    remote.send(root / "production.json")
-    for path in sorted(root.glob("event-*.json")):
-        if path.name in failed:
-            continue
-        for name in r.read(path)["attachments"]:
+        items = folder_sync.publication_media(root, doc)
+        excluded = r.withdrawal_history(root, doc, items)
+        for name in sorted(items):
+            r.need(r.digest(root / name) == Path(name).stem, "Source changed")
             remote.send(root / name)
-        remote.send(path)
-    for path in sorted(root.glob("receipt-*.json")):
-        if re.fullmatch(r"receipt-" + r.CODE + r"\.json", path.name):
-            remote.send(path)
+        r.need(folder_sync.index(root)[1] == snapshot, "Catalog changed. Retry with the new snapshot.")
+        remote.send(staged / "production.json")
+
+    # Do not re-export a withdrawn object under a note, or an orphaned
+    # reply whose predecessor was withheld. Keep the local originals.
+    pending = {path.name: r.read(path) for path in root.glob("event-*.json")}
+    sent = set()
+    while pending:
+        ready = [name for name,event in pending.items() if not event.get("parent") or event["parent"] in sent]
+        if not ready:
+            break
+        for name in ready:
+            event = pending.pop(name)
+            if (name in failed or event["item"] in doc.get("retiredItemsV1", [])
+                    or excluded.intersection(event["attachments"])):
+                continue
+            receipt = root / ("receipt-" + event["id"] + ".json")
+            r.need(r.read(receipt) == dict(event=event["id"], sha256=r.digest(root/name)),
+                   "Changed feedback after validation")
+            for attachment in event["attachments"]:
+                remote.send(root / attachment)
+            remote.send(root / name)
+            remote.send(receipt)
+            sent.add(event["id"])
     # An incomplete dependency is distinct from a rejected transfer.
     # Keep both visible without failing an otherwise successful peer cycle.
     status = inbox/"drive-status.json"

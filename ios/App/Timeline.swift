@@ -74,6 +74,13 @@ struct AuditionTake: Identifiable {
     var start: Double = 0
     var voice: ProjectMedia?
     var voiceStart: Double = 0
+    var remainingVoice: Double { max(0, (voice?.seconds ?? 0) - voiceStart) }
+    mutating func trimVoice(by delta: Double) {
+        guard voice != nil else { return }
+        // An exhausted replacement stays silent. Keep its full source offset
+        // so undoing the trim recovers the same timing on the original.
+        voiceStart = max(0, voiceStart + delta)
+    }
     var rating = 0
     var verdict = ""
     var raw: OTObject = [:]
@@ -222,7 +229,10 @@ struct EditTimeline {
                 if let sound = ref.info["voice"] as? String {
                     item.voice = try await media(sound)
                     item.voiceStart = ref.info["voiceIn"] as? Double ?? 0
-                    guard item.voiceStart >= 0, item.voiceStart < (item.voice?.seconds ?? 0) else {
+                    // An inactive take can be shorter than the amount trimmed.
+                    // Its picture offset is clamped separately from its silent audio tail.
+                    guard item.voiceStart.isFinite, item.voiceStart >= 0,
+                          item.voiceStart < Double(Int64.max) / 600000 else {
                         throw ReviewError("Invalid voice timing.")
                     }
                 }

@@ -395,6 +395,10 @@ extension ProductionDesk {
       }
       if matches.count == 1 { target = matches[0] }
     }
+    if let work, work.isArchive, work.state == .queued, (!review || target != nil), work.reviewCard == nil,
+       target.map({ doc.requests[$0.id]?.state != .action }) ?? true {
+      return DeskNextStep(lane: .queued, status: work.archiveTitle, detail: work.archiveDetail, target: item)
+    }
     if let card = target {
       let live = doc.requests[card.id]?.state == .action
       let receipt = card.isCheckpoint ? checkpointEvent(card) : notes.first {

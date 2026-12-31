@@ -82,6 +82,7 @@ def compatible(older, newer):
     removed = {(item["subject"], item["revision"]) for item in older["items"] if item["id"] in retired}
     r.need(
         older["id"] == newer["id"] and set(older.get("retiredItemsV1", [])) <= retired
+        and set(older.get("withdrawnMediaV1", [])) <= retired | set(newer.get("withdrawnMediaV1", []))
         and not any((row["subject"], row["revision"]) in removed for row in newer["items"])
         and surviving == newer["items"][: len(surviving)],
         "Different library or rewritten history",
@@ -90,7 +91,10 @@ def compatible(older, newer):
 
 def publication_media(root, doc):
     """Keep the append-only index while honoring explicit local withdrawals."""
-    files = {m["file"] for row in doc["items"] for m in row["media"]}
+    removed = set(doc.get("withdrawnMediaV1", []))
+    files = {m["file"] for row in doc["items"] if row["id"] not in removed for m in row["media"]}
+    hidden = {m["file"] for row in doc["items"] if row["id"] in removed for m in row["media"]}
+    r.need(files.isdisjoint(hidden), "Withdrawal conflicts with another edition or assignment")
     marker = root / ".withdrawn-media.json"
     if not marker.exists() and not marker.is_symlink():
         return files
@@ -102,10 +106,12 @@ def publication_media(root, doc):
     for uid, name in record["items"].items():
         owners = [row["id"] for row in doc["items"]
                   if any(m["file"] == name for m in row["media"])]
+        if not owners and uid in doc.get("retiredItemsV1", []):
+            continue
         r.need(owners == [uid] and uid not in active
                and not any(uid in row.get("refs", []) for row in doc["items"]),
                "Withdrawal conflicts with another edition or assignment")
-        files.remove(name)
+        files.discard(name)
     return files
 
 
@@ -292,6 +298,7 @@ def returns(root, shared, inbox):
             )
             event = r.read(path)
             r.event_check(event, published)
+            r.event_check(event, local)
             r.need(
                 type(event["version"]) is int
                 and type(event["revision"]) is int
@@ -372,12 +379,14 @@ def send_reply(root, shared, ident):
     name = f"event-{ident}.json"
     event = r.read(root / name)
     row = r.event_check(event, published)
+    r.event_check(event, local)
     r.need(
         event["id"] == ident and event.get("parent") and not event["attachments"],
         "Choose a text response with a parent",
     )
     parent = "event-" + event["parent"] + ".json"
     original = r.read(shared / parent)
+    r.event_check(original, local)
     r.need(
         original["id"] == event["parent"]
         and r.digest(root / parent) == r.digest(shared / parent)

@@ -590,6 +590,10 @@
           + [.init(item: ballot.id, label: ballot.title, state: .action)],
         acknowledgments: nil, processingDevices: base.processingDevices,
         version: 1, id: base.id, title: base.title, items: [current,other,quote,ballot])
+      index.productionWork = [quote.id: .init(kind: .archive, state: .queued, due: 10,
+        key: ballot.id, openedAt: 1, requestedAt: 2)]
+      doc = try DeskStore.manifest(JSONEncoder().encode(index))
+      try checkNextStep(quote, .queued, target: quote, status: "Checking earlier recordings")
       let ticket = ProductionWork(kind: .casting, state: .overdue, due: 10, key: ballot.id, found: 0, unmatched: 2)
       index.productionWork = [current.id: ticket, other.id: ticket,
         quote.id: .init(kind: .archive, state: .overdue, due: 10, key: ballot.id, found: 0, unmatched: 2)]
@@ -746,6 +750,25 @@
       guard cast.response(answer, played: [])?.anchor == ["checkpointV1":key, "outcome":"changes"],
         exception.response(answer, played: [])?.text == answer.text
       else { throw ReviewError("Changes selected a sample.") }
+      guard let ensemble = DeskCheckpoint(item("cast", ["lead", "guest"], ["lead-7","guest-B"])) else {
+        throw ReviewError("Missing role comparison.")
+      }
+      answer = .init(outcome: "recast", picks: ["lead":"7"], recast: ["lead":"fresh", "guest":"modify:B"])
+      let revision = ensemble.response(answer, played: ["guest-B"])
+      guard ensemble.response(answer, played: ["lead-7"]) == nil,
+        revision?.anchor == ["checkpointV1":key, "outcome":"changes", "recastV1":#"{"guest":"modify:B","lead":"fresh"}"#],
+        revision?.text.contains("new design") == true,
+        revision?.text.contains("variation on B") == true
+      else { throw ReviewError("Recast changed scope or bypassed playback.") }
+      answer.recast = ["lead":"modify:B"]
+      guard ensemble.response(answer, played: ["guest-B","lead-B"]) == nil else {
+        throw ReviewError("Recast accepted another role’s sample.")
+      }
+      answer.recast = ["guest":"fresh"]
+      guard ensemble.response(answer, played: [])?.anchor["recastV1"] == #"{"guest":"fresh"}"#
+      else { throw ReviewError("Recast affected an unselected role.") }
+      answer.recast = [:]
+      guard ensemble.response(answer, played: []) == nil else { throw ReviewError("Empty recast accepted.") }
       answer = .init(outcome: "verify", text: "The bell rings twice.")
       guard mix.response(answer, played: ["Full"]) == nil, story.response(answer, played: []) == nil
       else { throw ReviewError("Independent account missing.") }

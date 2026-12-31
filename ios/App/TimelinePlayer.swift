@@ -34,7 +34,8 @@ private func clockTime(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, p
             let source = CMTimeRange(start: clockTime(take.start), duration: duration)
             try video.insertTimeRange(source, of: picture, at: at)
             let voice = take.voice.map { asset($0.url) } ?? movie
-            if let audio = try await voice.loadTracks(withMediaType: .audio).first {
+            if take.voice == nil || take.remainingVoice > 0,
+               let audio = try await voice.loadTracks(withMediaType: .audio).first {
                 let start = take.voice == nil ? source.start : clockTime(take.voiceStart)
                 let available = try await audio.load(.timeRange)
                 let clipped = CMTimeRangeGetIntersection(
@@ -368,10 +369,7 @@ final class TimelinePlayer: ObservableObject {
             for i in clip.takes.indices {
                 clip.takes[i].start = min(
                     max(0, clip.takes[i].start + d), max(0, clip.takes[i].media.seconds - 1 / project.rate))
-                if let voice = clip.takes[i].voice {
-                    clip.takes[i].voiceStart = min(
-                        max(0, clip.takes[i].voiceStart + d), max(0, voice.seconds - 1 / project.rate))
-                }
+                clip.takes[i].trimVoice(by: d)
             }
             clip.frames -= delta
         } else {
@@ -503,7 +501,7 @@ extension TimelinePlayer {
                     try v.insertTimeRange(try await video.load(.timeRange), of: video, at: .zero)
                     v.preferredTransform = try await video.load(.preferredTransform)
                     let begin = clockTime(item.voiceStart)
-                    let length = clockTime(min(item.remaining, voice.seconds - item.voiceStart))
+                    let length = clockTime(min(item.remaining, item.remainingVoice))
                     let range = CMTimeRangeGetIntersection(
                         CMTimeRange(start: begin, duration: length), otherRange: try await audio.load(.timeRange))
                     if range.duration.seconds > 0 {

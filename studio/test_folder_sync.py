@@ -190,6 +190,37 @@ class FolderSync(unittest.TestCase):
         self.assertEqual(self.sync()["verified"], 3)
         self.assertEqual((self.inbox / "example" / name).read_bytes(), payload)
 
+    def test_offline_note_does_not_poison_other_returns_across_retirement(self):
+        self.sync(send=True)
+        spec = self.base / "example.json"
+        data = r.read(spec)
+        data["items"] = [row for row in data["items"] if row["id"] != "shape"]
+        data["retiredItemsV1"] = ["shape"]
+        r.put(spec, r.encode(data), replace=True)
+        r.publish(self.local, spec)
+        self.event("old", item="shape", revision=1)
+        self.event("good")
+        self.assertEqual(self.sync(), {"verified":1, "waiting_or_conflicting":1})
+        self.assertFalse((self.local/"event-old.json").exists())
+        self.assertTrue((self.remote/"receipt-good.json").is_file())
+        # Simulate a prior importer interrupted after admitting an old event.
+        r.put(self.local/"event-old.json",self.remote/"event-old.json")
+        self.event("second")
+        self.assertEqual(self.sync(), {"verified":2, "waiting_or_conflicting":1})
+        self.assertTrue((self.local/"event-old.json").is_file())
+        self.assertFalse((self.local/"receipt-old.json").exists())
+        self.assertTrue((self.remote/"receipt-second.json").is_file())
+
+    def test_withdrawal_survives_rebuild_and_rejects_live_references(self):
+        doc = dict(r.load(self.local),work=[],withdrawnMediaV1=["shape"])
+        row = next(i for i in doc["items"] if i["id"]=="shape")
+        blob = row["media"][0]["file"]
+        self.assertNotIn(blob,bridge.publication_media(self.local,doc))
+        other = next(i for i in doc["items"] if i["id"]=="colors")
+        other["refs"] = ["shape"]
+        with self.assertRaisesRegex(ValueError,"Referenced media"):
+            r.validate(doc)
+
     def test_explicit_removal_keeps_survivors_and_never_reuses_the_id(self):
         self.sync(send=True)
         spec = self.base / "example.json"

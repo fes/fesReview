@@ -25,6 +25,92 @@ class Remote:
 
 
 class TransportTest(unittest.TestCase):
+    def test_offline_withdrawal_then_retirement_protects_shared_attachments(self):
+        for private in (True, False):
+            with self.subTest(private=private), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp).resolve()
+                doc = fixture(folder)
+                root, spec = folder/"Exchange", folder/"example.json"
+                name = next(i for i in doc["items"] if i["id"]=="shape")["media"][0]["file"]
+                doc["work"] = []
+                if private:
+                    r.put(root/".withdrawn-media.json",r.encode(dict(library=doc["id"],items={"shape": name})))
+                else:
+                    doc["withdrawnMediaV1"] = ["shape"]
+                r.put(root/"production.json",r.encode(doc),replace=True)
+                raw = r.read(spec)
+                raw.update(work=[],retiredItemsV1=["shape"])
+                raw["items"] = [i for i in raw["items"] if i["id"] != "shape"]
+                r.put(spec,r.encode(raw),replace=True)
+                r.publish(root,spec)
+                event = dict(version=1,id="image",library="example",author="mobile",item="words-1",
+                             revision=1,action="note",text="Note",created=1,anchor={},attachments=[name])
+                r.put(root/"event-image.json",r.encode(event))
+                remote = Remote(folder/"remote")
+                drive.cycle(remote,root,folder/"inbox")
+                self.assertIn("production.json", remote.files)
+                self.assertTrue({name,"event-image.json"}.isdisjoint(remote.files))
+
+    def test_rebuild_withholds_retired_thread_and_withdrawn_attachment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            fixture(folder)
+            root = folder/"Exchange"
+            doc = r.load(root)
+            doc.update(retiredItemsV1=["obsolete"],withdrawnMediaV1=["shape"],work=[])
+            name = next(i for i in doc["items"] if i["id"]=="shape")["media"][0]["file"]
+            r.put(root/"production.json",r.encode(doc),replace=True)
+            remote = Remote(folder/"remote")
+            base = dict(library="example",author="mobile",version=1,item="words-1",
+                        revision=1,action="note",text="Note",created=1,attachments=[],anchor={})
+            for eid, extra in [("parent",dict(item="obsolete")), ("reply",dict(parent="parent")),
+                               ("image",dict(attachments=[name])), ("ok",{})]:
+                r.put(root/f"event-{eid}.json",r.encode(dict(base,id=eid,**extra)))
+            drive.cycle(remote,root,folder/"inbox")
+            self.assertIn("event-ok.json",remote.files)
+            hidden = {name,"event-image.json","event-parent.json","event-reply.json"}
+            self.assertTrue(hidden.isdisjoint(remote.files))
+            doc["items"] = [i for i in doc["items"] if i["id"] != "shape"]
+            doc["retiredItemsV1"].append("shape")
+            del doc["withdrawnMediaV1"]
+            r.put(root/"production.json",r.encode(doc),replace=True)
+            restored = Remote(folder/"restored")
+            drive.cycle(restored,root,folder/"inbox")
+            self.assertIn("event-ok.json",restored.files)
+            self.assertTrue(hidden.isdisjoint(restored.files))
+
+    def test_changed_index_before_send_requires_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            fixture(folder)
+            root = folder/"Exchange"
+            remote = Remote(folder/"remote")
+            send = remote.send
+            def concurrent(path):
+                doc = r.load(root)
+                doc["title"] = "Updated"
+                r.put(root/"production.json",r.encode(doc),replace=True)
+                send(path)
+            remote.send = concurrent
+            with self.assertRaisesRegex(ValueError,"Catalog changed"):
+                drive.cycle(remote,root,folder/"inbox")
+            self.assertNotIn("production.json",remote.files)
+
+    def test_stale_snapshot_cannot_replace_retired_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            fixture(folder)
+            root = folder/"Exchange"
+            doc = r.load(root)
+            doc["retiredItemsV1"] = ["shape"]
+            doc["items"] = [m for m in doc["items"] if m["id"]!="shape"]
+            remote = Remote(folder/"remote")
+            r.put(remote.folder/"production.json",r.encode(doc))
+            remote.files["production.json"] = {}
+            with self.assertRaisesRegex(ValueError,"rewritten history"):
+                drive.cycle(remote,root,folder/"inbox")
+            self.assertEqual(r.load(remote.folder),doc)
+
     def test_bad_revision_isolated_before_immutable_admission(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp).resolve()
@@ -188,9 +274,12 @@ class DestinationTest(unittest.TestCase):
         self.api.get.return_value.execute.side_effect = [self.info, self.info, self.index]
         remote = drive.Drive(self.service, self.binding)
         updated = dict(self.index, sha256Checksum=r.digest(path))
-        self.api.update.return_value.next_chunk.return_value = (None, updated)
+        self.api.get.return_value.add_response_callback.side_effect = lambda callback: callback({"etag":"observed"})
+        self.api.update.return_value.headers = {}
+        self.api.update.return_value.execute.return_value = updated
         with patch.dict("sys.modules", {"googleapiclient.http": Mock()}):
             remote.send(path)
             remote.send(path)
         self.api.update.assert_called_once()
+        self.assertEqual(self.api.update.return_value.headers["If-Match"], "observed")
         self.api.create.assert_not_called()

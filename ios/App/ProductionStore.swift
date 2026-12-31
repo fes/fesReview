@@ -3087,6 +3087,8 @@ extension ProductionDesk {
     if let state = confirmedResult(event, delivered: delivered) {
       switch state {
       case .applied: return "Applied to this revision · reported by the library"
+      case .held where event.anchor["recastV1"] != nil:
+        return "Recast request received · current voices retained"
       case .held: return "Library reports a hold · check with production"
       case .rejected: return "Library reports rejection · check with production"
       case .superseded: return "Library reports an earlier revision · check My Work"
@@ -3144,7 +3146,7 @@ extension ProductionDesk {
   func boardHandoff(_ item: DeskItem) -> ExecutionSummary? {
     guard let doc, item.kind == "direction", doc.requests[item.id]?.state == .waiting,
           let work = currentWork(item), work.kind == .scenes, work.reviewCard == nil,
-          work.state != .open, work.overrunCue == nil, !scriptHeld(item),
+          work.state != .open, work.state != .failed, work.overrunCue == nil, !scriptHeld(item),
           let result = storyboardReview(item), result.received, result.choice != .conflict,
           let step = doc.executionV1?[item.id], step.revision == item.revision, step.phase != .review
     else { return nil }
@@ -3187,6 +3189,7 @@ extension ProductionDesk {
         return decisionRestricted(card) ? .access : .review
       }
       if work.state == .queued { return .queued }
+      if work.state == .failed || work.overrunCue != nil { return .stalled }
       if let key = work.key, workEvent(item, key: key) != nil { return .sent }
       if work.reviewerAction { return mayDeliver(item) ? .review : .access }
       if work.kind == .scenes, work.state == .prepared || work.state == .overdue,
@@ -3195,7 +3198,6 @@ extension ProductionDesk {
         return mayDeliver(item) ? .review : .access
       }
       if let step = inspectionStep(item) { return step.display(at: date) }
-      if work.state == .failed || work.overrunCue != nil { return .stalled }
       if work.raised != nil || work.state == .claimed { return .production }
       return .production
     }

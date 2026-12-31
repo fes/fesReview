@@ -38,6 +38,11 @@
             precondition(playing && !preview.playing && preview.url == nil)
             seek(0)
             let m = ProjectMedia(path: "sample.wav", url: url, seconds: 3, rate: 0)
+            var trimmed = AuditionTake(label: "Trim", media: m, voice: m, voiceStart: 0.25)
+            trimmed.trimVoice(by: 3.5)
+            precondition(trimmed.remainingVoice == 0 && trimmed.voiceStart == 3.75)
+            trimmed.trimVoice(by: -3.5)
+            precondition(trimmed.voiceStart == 0.25)
             let takes = ["A", "B"].map { AuditionTake(label: "Voice " + $0, media: m, voice: m, voiceStart: 0.25) }
             let round = CastingRound(role: "Guide", characters: [], characterShotID: nil, voices: 0, looks: nil,
                 cues: [.init(id: "a", text: "Here."), .init(id: "b", text: "There.")],

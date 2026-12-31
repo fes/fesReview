@@ -87,6 +87,7 @@ struct DeskCheckpoint {
     var picks = [String: String]()
     var viewed = Set<String>()
     var marks: [Int] = []
+    var recast: [String: String]?
 
     @discardableResult
     mutating func normalizeMarks(duration: Double) -> Bool {
@@ -132,7 +133,38 @@ struct DeskCheckpoint {
     return answer.picks.values.contains("change") ? "changes" : "verify"
   }
 
+  // A signed revision request is distinct from both a shortlist and an order.
+  // The prompt ID and sample code are stable even if two roles display the same letter.
+  func recastSummary(_ answer: Answer, played: Set<String>) -> [String]? {
+    guard kind == .cast, answer.outcome == "recast", let roles = answer.recast,
+      !roles.isEmpty, Set(roles.keys).isSubset(of: Set(prompts.map(\.id))) else { return nil }
+    var rows = [String]()
+    for role in prompts {
+      guard let choice = roles[role.id] else { continue }
+      if choice == "fresh" {
+        rows.append(role.text + " — new design")
+      } else {
+        guard let sample = voices(role.id).first(where: { choice == "modify:" + $0.code }),
+          played.contains(sample.id) else { return nil }
+        rows.append(role.text + " — variation on " + sample.summary)
+      }
+    }
+    return rows
+  }
+
   func response(_ answer: Answer, played: Set<String>) -> (text: String, anchor: [String: String])? {
+    if answer.outcome == "recast" {
+      guard let rows = recastSummary(answer, played: played), let choices = answer.recast else { return nil }
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys]
+      guard let data = try? encoder.encode(choices), data.count <= 4000,
+        let roles = String(data: data, encoding: .utf8) else { return nil }
+      let direction = answer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      let text = (["New auditions requested"] + rows + (direction.isEmpty ? [] : [direction]))
+        .joined(separator: "\n")
+      guard text.unicodeScalars.count <= 4000 else { return nil }
+      return (text, ["checkpointV1": item.id, "outcome": "changes", "recastV1": roles])
+    }
     let result = outcome(answer)
     guard ["verify", "changes", "hold"].contains(result) else { return nil }
     var anchor = ["checkpointV1": item.id, "outcome": result]
@@ -341,6 +373,7 @@ struct CheckpointReview: View {
     case .cast:
       Text(answer.outcome.isEmpty || answer.outcome == "verify"
         ? "Play a sample in full to unlock Choose. You can change a choice until you submit the ballot."
+        : answer.outcome == "recast" ? "Compare the samples here. Choose the roles to recast below."
         : "No choices will be sent. Select Accept my choices below to choose voices again.")
         .font(.subheadline).foregroundStyle(.secondary)
       BallotVoices(form: form, desk: desk, player: player, answer: $answer)
@@ -359,6 +392,7 @@ struct CheckpointReview: View {
         Picker("Outcome", selection: $answer.outcome) {
           Text("Select outcome").tag("")
           Text(form.kind == .cast ? "Accept my choices" : "Verify").tag("verify")
+          if form.kind == .cast { Text("Recast roles").tag("recast") }
           Text("Request changes").tag("changes")
           Text("Hold").tag("hold")
         }.labelsHidden().pickerStyle(.menu)
@@ -371,7 +405,9 @@ struct CheckpointReview: View {
       }
     }
     if form.kind == .cast {
-      if answer.outcome == "verify" || answer.outcome.isEmpty {
+      if answer.outcome == "recast" {
+        recastOptions(form)
+      } else if answer.outcome == "verify" || answer.outcome.isEmpty {
         Text("Your choices").font(.headline)
         ForEach(form.prompts) { role in
           let selected = form.voices(role.id).first { $0.code == answer.picks[role.id] }
@@ -385,7 +421,8 @@ struct CheckpointReview: View {
       }
     }
     if form.outcome(answer) != "verify" || (form.kind != .cuts && form.kind != .cast) {
-      let prompt = form.kind == .reading ? "Retell what happened in your own words." :
+      let prompt = answer.outcome == "recast" ? "Direction for the new auditions (optional)" :
+        form.kind == .reading ? "Retell what happened in your own words." :
         form.kind == .mix ? "Describe what you heard and any concerns." : "Explain your assessment."
       Text(prompt)
       TextField("Your response", text: $answer.text, axis: .vertical)
@@ -396,21 +433,67 @@ struct CheckpointReview: View {
       Label(requirement(form), systemImage: "info.circle").font(.footnote)
     }
     Button(form.kind != .cast ? "Submit review" : answer.outcome == "hold" ? "Submit hold" :
+      answer.outcome == "recast" ? "Review recast request" :
       answer.outcome == "changes" ? "Request new options" : "Confirm and send choices") {
-      if form.kind == .cast && answer.outcome == "verify" { confirmingCast = true }
+      if form.kind == .cast && ["verify", "recast"].contains(answer.outcome) { confirmingCast = true }
       else { submit() }
     }.buttonStyle(.borderedProminent)
       .disabled(form.response(answer, played: player.completed) == nil)
-      .alert("Confirm these voices?", isPresented: $confirmingCast) {
-        Button("Send choices") { submit() }
+      .alert(answer.outcome == "recast" ? "Request these auditions?" : "Confirm these voices?", isPresented: $confirmingCast) {
+        Button(answer.outcome == "recast" ? "Send request" : "Send choices") { submit() }
         Button("Keep editing", role: .cancel) {}
       } message: {
         Text((form.response(answer, played: player.completed)?.text ?? "") +
-          "\nThis sends one ballot for all listed roles. You can’t edit it after sending.")
+          (answer.outcome == "recast" ? "\nOther roles are unchanged. No voice selection or spending." :
+            "\nThis sends one ballot for all listed roles. You can’t edit it after sending."))
       }
   }
 
+  @ViewBuilder private func recastOptions(_ form: DeskCheckpoint) -> some View {
+    Text("Request new auditions").font(.headline)
+    Text("Only marked roles get new options. Existing choices and recordings stay in place. No booking, cloning or spending is authorized.")
+      .font(.subheadline)
+    if form.prompts.count > 1 {
+      Button("New designs for all roles") {
+        answer.recast = Dictionary(uniqueKeysWithValues: form.prompts.map { ($0.id, "fresh") })
+      }
+    }
+    ForEach(form.prompts) { role in
+      VStack(alignment: .leading) {
+        Text(role.text).font(.headline)
+        Picker(role.text, selection: Binding(
+          get: { answer.recast?[role.id] ?? "" },
+          set: { choice in
+            var draft = answer.recast ?? [:]
+            draft[role.id] = choice.isEmpty ? nil : choice
+            answer.recast = draft
+          }
+        )) {
+          Text("Keep unchanged").tag("")
+          Text("New design").tag("fresh")
+          ForEach(form.voices(role.id)) { voice in
+            Text("Variation on " + voice.summary).tag("modify:" + voice.code)
+          }
+        }.pickerStyle(.menu).labelsHidden()
+          .accessibilityLabel("New audition for " + role.text)
+        if let mode = answer.recast?[role.id], mode.hasPrefix("modify:"),
+          let voice = form.voices(role.id).first(where: { mode == "modify:" + $0.code }),
+          !player.completed.contains(voice.id) {
+          Text("Play " + voice.summary + " for " + role.text + " in full above.")
+            .foregroundStyle(.orange).font(.footnote)
+        }
+      }
+    }
+  }
+
   private func requirement(_ form: DeskCheckpoint) -> String {
+    if answer.outcome == "recast" {
+      if (answer.recast ?? [:]).isEmpty { return "Choose at least one role for a new audition." }
+      if form.recastSummary(answer, played: player.completed) == nil {
+        return "Check your roles and play each reference in full."
+      }
+      return "Shorten the audition request before sending."
+    }
     if form.kind == .mix, !player.completed.contains(item.media[0].label) {
       return "Play the full mix before submitting."
     }

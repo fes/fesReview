@@ -1727,11 +1727,41 @@
       let report = try decode(fixture)
       let start = Date(timeIntervalSince1970: 1000)
       guard report.mode == .active, report.totals == [.waiting: 5], report.lanes.last?.tasks.isEmpty == true,
+        report.warningChanges(after: start.addingTimeInterval(-61)) ==
+          [start.addingTimeInterval(-60), start.addingTimeInterval(300)],
+        report.warningChanges(after: start.addingTimeInterval(289)) == [start.addingTimeInterval(300)],
+        report.warningChanges(after: start.addingTimeInterval(300)).isEmpty,
         report.warning(at: start.addingTimeInterval(299)) == nil,
         report.warning(at: start.addingTimeInterval(300)) != nil,
         report.warning(at: start.addingTimeInterval(-61)) != nil,
         try decode(fixture.replacingOccurrences(of: "waiting", with: "running")).totals == [.running: 5]
       else { throw ReviewError("Production report confused assignments, activity or freshness.") }
+      // A fresh report may describe a queue with no worker pickup.
+      func replacing(_ state: String) throws -> ProductionReport.Snapshot {
+        try decode(fixture.replacingOccurrences(of: "waiting", with: state))
+      }
+      let current = report.summary(previous: false)
+      let mixed = try decode(fixture.replacingOccurrences(of: "waiting", with: "repair",
+        range: fixture.range(of: "waiting")))
+      guard report.summary(previous: true).detail == nil,
+        mixed.totals == [.repair: 3, .waiting: 2],
+        mixed.summary(previous: false).detail?.contains("repair") == true,
+        current.heading == "No running tasks reported", current.detail?.contains("another step") == true,
+        try replacing("queued").summary(previous: false).detail?.contains("no confirmed pickup") == true,
+        try replacing("running").summary(previous: false).heading == "Running tasks reported",
+        try replacing("running").summary(previous: true).heading == "Previous report · Running tasks reported",
+        try replacing("complete").summary(previous: false).detail == nil,
+        try replacing("repair").summary(previous: false).detail?.contains("repair") == true,
+        try replacing("review").summary(previous: false).detail?.contains("review") == true
+      else { throw ReviewError("Misleading worker pickup summary.") }
+      for (mode, title) in [(ProductionReport.Mode.active, "No workers reported"),
+                            (.paused, "System paused"), (.degraded, "System degraded")] {
+        let empty = ProductionReport.Snapshot(checked: 1000, mode: mode, lanes: [])
+        guard empty.summary(previous: true).detail == nil,
+          empty.summary(previous: false).heading == title,
+          empty.summary(previous: true).heading == "Previous report · " + title
+        else { throw ReviewError("Empty report claimed a worker state.") }
+      }
       for (old, bad) in [("Art", "Mix"), ("active", "unknown"), ("active", "paused"),
                          ("active", "degraded"), ("waiting", "failed"),
                          ("Lighting", " "), ("1000", "-1"), ("count\":3", "count\":0"),

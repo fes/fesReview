@@ -427,6 +427,8 @@ On the direct Google Drive connection, the [Production screen](../../ios/README.
 }
 ```
 
+The heading summarizes worker activity at the report time. Only a running assignment confirms pickup. Queued work awaits pickup. Waiting work depends on another step. Counts include checks on saved responses, so several assignments can refer to one episode. A previous report cannot confirm current activity. Refresh to check for updates.
+
 Use the exact library ID and the actual observation time in Unix seconds. Publish one complete file on state changes and check periodically for missed updates. Keep the same file when a check fails, so its original timestamp remains visible. A successful check may report `paused` or `degraded` with an empty lanes array. Only `active` reports describe individual workers.
 
 Use up to 64 unique worker names, each with up to 256 assignment groups. An empty task list means idle. Each group has a state of `running`, `queued`, `waiting`, `repair`, `review` or `complete` and a positive assignment count up to 1,000,000. Reserve running for confirmed starts. Use single-line plain text up to 80 characters for name, 160 for title and 360 for next. Keep the entire report at or below 128 KiB. The app checks the current index checksum and the report checksum before showing updates. If the index changed, sync the library first.

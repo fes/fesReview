@@ -72,11 +72,49 @@ struct ProductionReport: Decodable {
       }
     }
 
+    // Active describes the reporting service. Only a running assignment proves pickup.
+    func summary(previous: Bool) -> (heading: String, icon: String, detail: String?, color: Color) {
+      let heading = previous ? "Previous report · " : ""
+      switch mode {
+      case .paused:
+        return (heading + "System paused", "pause.circle", previous ? nil : "Ask production when work can resume.", .orange)
+      case .degraded:
+        return (heading + "System degraded", "exclamationmark.triangle", previous ? nil : "Ask production to check the receiver.", .orange)
+      case .active:
+        guard !lanes.isEmpty else { return (heading + "No workers reported", "questionmark.circle", nil, .secondary) }
+        let counts = totals
+        let running = counts[.running] != nil
+        let detail: String?
+        if counts[.repair] != nil {
+          detail = "See the repair steps below."
+        } else if counts[.queued] != nil {
+          detail = counts[.waiting] == nil ? "Queued work has no confirmed pickup." :
+            "Queued work has no confirmed pickup. Waiting work depends on another step."
+        } else if counts[.waiting] != nil {
+          detail = "Waiting work depends on another step. See the waiting assignments below."
+        } else if counts[.review] != nil {
+          detail = "See the review assignments below."
+        } else {
+          detail = nil
+        }
+        let repair = counts[.repair] != nil
+        let title = running ? "Running tasks reported" : "No running tasks reported"
+        return (heading + title, repair ? "exclamationmark.triangle" : (running ? "play.circle" : "tray"),
+          previous ? nil : detail, previous ? .secondary : (repair ? .orange : (running ? .accent : .secondary)))
+      }
+    }
+
     var timestamp: Date { Date(timeIntervalSince1970: Double(checked)) }
+    private var earliest: Date { timestamp.addingTimeInterval(-60) }
+    private var expiry: Date { timestamp.addingTimeInterval(300) }
+
+    func warningChanges(after now: Date) -> [Date] {
+      [earliest, expiry].filter { $0 > now }
+    }
+
     func warning(at now: Date) -> String? {
-      let age = now.timeIntervalSince(timestamp)
-      if age < -60 { return "Report time is ahead. Check the device clock." }
-      if age >= 300 { return "Report out of date. Refresh or check the receiver." }
+      if now < earliest { return "Report time is ahead. Check the device clock." }
+      if now >= expiry { return "Report out of date. Refresh or check the receiver." }
       return nil
     }
   }
@@ -104,6 +142,14 @@ struct DeskSystem: View {
   @ScaledMetric(relativeTo: .caption) private var columnWidth: CGFloat = 86
 
   var body: some View {
+    let now = Date.now
+    let changes = desk.productionSystem?.productionSystemV1.warningChanges(after: now) ?? []
+    TimelineView(.explicit([now] + changes)) { time in
+      dashboard(at: max(time.date, .now))
+    }
+  }
+
+  private func dashboard(at now: Date) -> some View {
     List {
       if desk.canSeeProductionSystem {
         if let issue = desk.systemIssue {
@@ -112,14 +158,16 @@ struct DeskSystem: View {
         }
         if let report = desk.productionSystem, report.library == desk.doc?.id, desk.systemReportScopeIsCurrent {
           let snapshot = report.productionSystemV1
-          overview(snapshot)
+          let warning = snapshot.warning(at: now)
+          let previous = warning != nil || desk.systemIssue != nil
+          overview(snapshot, warning: warning, previous: previous)
           ForEach(snapshot.lanes, id: \.name) { worker in
             Section {
               if worker.tasks.isEmpty {
-                Label("Idle", systemImage: "pause.circle").foregroundStyle(.secondary)
+                Label(previous ? "Previously idle" : "Idle", systemImage: "pause.circle").foregroundStyle(.secondary)
               }
               ForEach(Array(worker.tasks.enumerated()), id: \.offset) { _, task in
-                assignment(task)
+                assignment(task, previous: previous)
               }
             } header: {
               Text(verbatim: worker.name).font(.headline).foregroundStyle(.primary).textCase(nil)
@@ -173,66 +221,59 @@ struct DeskSystem: View {
     }
   }
 
-  private func overview(_ report: ProductionReport.Snapshot) -> some View {
+  private func overview(_ report: ProductionReport.Snapshot, warning: String?, previous: Bool) -> some View {
     let totals = report.totals
     return Section {
       VStack(alignment: .leading, spacing: 6) {
-        TimelineView(.periodic(from: .now, by: 15)) { time in
-          let warning = report.warning(at: time.date)
-          VStack(alignment: .leading, spacing: 6) {
-            if let warning {
-              Label(warning, systemImage: "clock.badge.exclamationmark").foregroundStyle(.orange)
-            }
-            let previous = warning != nil || desk.systemIssue != nil || desk.productionSystemRefresh != nil
-            Group {
-              switch report.mode {
-              case .active: Label(previous ? "Last reported active" : "System active", systemImage: "waveform.path.ecg")
-                .foregroundStyle(previous ? Color.secondary : Color.accent)
-              case .paused: Label(previous ? "Last reported paused" : "System paused", systemImage: "pause.circle").foregroundStyle(.orange)
-              case .degraded: Label(previous ? "Last reported degraded" : "System degraded", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-              }
-            }.font(.headline)
-            Text("Last report · \(report.timestamp.formatted(date: .abbreviated, time: .standard))")
-              .font(.footnote).foregroundStyle(.secondary)
-          }
+        if let warning {
+          Label(warning, systemImage: "clock.badge.exclamationmark").foregroundStyle(.orange)
         }
+        let summary = report.summary(previous: previous)
+        Label(summary.heading, systemImage: summary.icon)
+          .font(.headline).foregroundStyle(summary.color)
+        if let detail = summary.detail {
+          Text(detail).font(.subheadline)
+        }
+        Text("As of \(report.timestamp.formatted(date: .abbreviated, time: .standard))")
+          .font(.footnote).foregroundStyle(.secondary)
       }
-      if report.lanes.isEmpty {
-        Group {
-          switch report.mode {
-          case .active: Text("No workers reported")
-          case .paused: Text("Ask production when work can resume.")
-          case .degraded: Text("Ask production to check the receiver.")
-          }
-        }.foregroundStyle(.secondary)
-      } else {
+      if !report.lanes.isEmpty {
         VStack(alignment: .leading, spacing: 10) {
-          Text("Assignments by status").font(.subheadline.weight(.medium))
+          Text(previous ? "Assignments by status · Previous report" : "Assignments by status")
+            .font(.subheadline.weight(.medium))
+          Text("An episode can have several assignments, including checks on saved responses.")
+            .font(.footnote).foregroundStyle(.secondary)
           LazyVGrid(columns: [GridItem(.adaptive(minimum: columnWidth))], spacing: 12) {
             ForEach(ProductionReport.Status.allCases, id: \.self) { state in
               let count = totals[state, default: 0]
               VStack(spacing: 2) {
                 Text(count, format: .number).font(.title3.bold().monospacedDigit())
-                  .foregroundStyle(count > 0 ? state.color : .secondary)
+                  .foregroundStyle(count > 0 && !previous ? state.color : .secondary)
                 Text(state.label).font(.caption)
-              }.accessibilityElement(children: .combine)
+              }.accessibilityElement(children: .ignore)
+                .accessibilityLabel(previous ? "Previous report · " + state.label : state.label)
+                .accessibilityValue(Text(count, format: .number))
             }
           }
         }.padding(.vertical, 4)
       }
     } footer: {
       if !report.lanes.isEmpty {
-        Text("Workers · \(report.lanes.count)").font(.subheadline.weight(.medium))
+        let label = previous ? "Previous report · Workers" : "Workers"
+        Text("\(label) · \(report.lanes.count)").font(.subheadline.weight(.medium))
       }
     }.listRowBackground(Color.panel)
   }
 
-  private func assignment(_ task: ProductionReport.Group) -> some View {
+  private func assignment(_ task: ProductionReport.Group, previous: Bool) -> some View {
     VStack(alignment: .leading, spacing: 5) {
-      Label("\(task.state.label) · \(task.count)", systemImage: task.state.icon)
-        .font(.subheadline.bold()).foregroundStyle(task.state.color)
+      let status = previous ? "Previous report · " + task.state.label : task.state.label
+      Label("\(status) · \(task.count)", systemImage: task.state.icon)
+        .font(.subheadline.bold()).foregroundStyle(previous ? Color.secondary : task.state.color)
       Text(verbatim: task.title)
-      Text("Next · \(task.next)").font(.subheadline).foregroundStyle(.secondary)
+      if !previous {
+        Text("Next · \(task.next)").font(.subheadline).foregroundStyle(.secondary)
+      }
     }.padding(.vertical, 4).accessibilityElement(children: .combine)
   }
 }

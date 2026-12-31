@@ -59,6 +59,7 @@ ios/App/DeskHome.swift
 ios/App/DeskModel.swift
 ios/App/DeskReview.swift
 ios/App/DeskStage.swift
+ios/App/DeskSystem.swift
 ios/App/DriveTransfers.swift
 ios/App/FesReviewApp.swift
 ios/App/IdeaChecks.swift

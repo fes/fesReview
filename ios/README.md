@@ -10,6 +10,12 @@
 
 The app uses SwiftUI and Apple frameworks. Xcode resolves [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) 0.9.21 for ZIP import on the first build. Building it requires no Rust toolchain, API key or server. A development install is local to your device. The source ZIP contains the project and shared Swift file. It contains no movies or reviews.
 
+## Check production across episodes
+
+On a paired owner administrator device, tap **Production** beside the connection status. Check the last report time, then read the assignment totals and each worker’s next action. One episode can have several assignments. An active system can have zero assignments running. A worker with an empty queue is idle.
+
+This read-only screen uses the existing direct Google Drive connection. It checks for a new report on opening, then every 45 seconds while visible in the foreground. Use **Refresh** to check sooner. A report five minutes old is marked out of date. If access has changed, return to the library and sync to check your permissions. A missing report says nothing about whether workers are running.
+
 ## Compare written characters
 
 Open a character casting ZIP directly or through **Productions → Open casting**. A text-only round needs no artwork or voice samples. Tap the character name to switch candidates. **Compare** lines up two descriptions by trait. Missing traits appear as **Unspecified**. Choose **Annotate** under a trait to leave a note. Clear its text and save to remove it.

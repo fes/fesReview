@@ -1699,6 +1699,48 @@
       guard phase() == .sent else { throw ReviewError("Repeated copy approval.") }
     }
 
+    private func checkProductionSystem(_ device: String) throws {
+      let original = doc
+      defer { doc = original }
+      func assign(owner: Bool = true, enabled: Bool = true, admin: Bool = true) {
+        doc?.administration = DeskAdministration(token: "fixture", admins: admin ? [device] : [], scopes: [],
+          members: [.init(id: device, user: "Tester", label: "Device", enabled: enabled,
+                          owner: owner, rules: [:], research: [])], limits: [:], history: [])
+      }
+      for (owner, enabled, admin) in [(false, true, true), (true, false, true), (true, true, false)] {
+        assign(owner: owner, enabled: enabled, admin: admin)
+        guard !canSeeProductionSystem else { throw ReviewError("Production report exposed to another role.") }
+      }
+      assign()
+      guard canSeeProductionSystem else { throw ReviewError("Missing owner production panel.") }
+      doc?.processingDevices = []
+      guard !canSeeProductionSystem else { throw ReviewError("Unpaired production panel.") }
+      let fixture = """
+        {"library":"demo","productionSystemV1":{"checked":1000,"mode":"active","lanes":[
+          {"name":"Mix","tasks":[{"state":"waiting","count":3,"title":"Recordings","next":"Choose takes."}]},
+          {"name":"Art","tasks":[{"state":"waiting","count":2,"title":"Sketches","next":"Check references."}]},
+          {"name":"Lighting","tasks":[]}]}}
+        """
+      func decode(_ raw: String) throws -> ProductionReport.Snapshot {
+        try JSONDecoder().decode(ProductionReport.self, from: Data(raw.utf8)).productionSystemV1
+      }
+      let report = try decode(fixture)
+      let start = Date(timeIntervalSince1970: 1000)
+      guard report.mode == .active, report.totals == [.waiting: 5], report.lanes.last?.tasks.isEmpty == true,
+        report.warning(at: start.addingTimeInterval(299)) == nil,
+        report.warning(at: start.addingTimeInterval(300)) != nil,
+        report.warning(at: start.addingTimeInterval(-61)) != nil,
+        try decode(fixture.replacingOccurrences(of: "waiting", with: "running")).totals == [.running: 5]
+      else { throw ReviewError("Production report confused assignments, activity or freshness.") }
+      for (old, bad) in [("Art", "Mix"), ("active", "unknown"), ("active", "paused"),
+                         ("active", "degraded"), ("waiting", "failed"),
+                         ("Lighting", " "), ("1000", "-1"), ("count\":3", "count\":0"),
+                         ("count\":2", "count\":1000001"), ("Sketches", String(repeating: "A", count: 161))] {
+        guard (try? decode(fixture.replacingOccurrences(of: old, with: bad))) == nil
+        else { throw ReviewError("Invalid production report accepted.") }
+      }
+    }
+
     func checkDesk(_ step: String) async {
       let docs = URL.documentsDirectory
       let source = docs.appendingPathComponent("Exchange")
@@ -1854,6 +1896,8 @@
             await sync(quiet: true)
             guard pollSeconds == 90, status == "Up to date · Auto-Send"
             else { throw ReviewError("Paired feedback did not become idle.") }
+            try checkProductionSystem(link.identifier)
+            try await checkSystemTransport()
             let beforeDisable = doc
             doc?.administration = DeskAdministration(token: "fixture", admins: [], scopes: [],
               members: [.init(id: link.identifier, user: "Tester", label: "Device", enabled: false,

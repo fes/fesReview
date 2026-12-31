@@ -1944,6 +1944,10 @@ final class ProductionDesk: ObservableObject {
     return value
   }
   @Published var doc: DeskManifest?
+  @Published var productionSystem: ProductionReport?
+  @Published var systemIssue: String?
+  @Published var productionSystemRefresh: UUID?
+  var productionSystemScope: String?
   @Published var notes: [DeskEvent] = []
   @Published private(set) var removedFeedback: [DeskEvent] = []
   var removedFiles: [URL] {
@@ -3501,6 +3505,13 @@ extension ProductionDesk {
       default: return true
       }
     }
+  }
+
+  var canSeeProductionSystem: Bool {
+    guard paired, let me = autoLink?.identifier, let panel = doc?.administration,
+      panel.admins.contains(me) else { return false }
+    let members = panel.members.filter { $0.id == me }
+    return members.count == 1 && members[0].owner && members[0].enabled
   }
 
   var canRecoverProduction: Bool {

@@ -406,3 +406,27 @@ new index and restores verified results before replacing the old index.
 Open **Review artwork** and find the shot. On an open redraw, expand **Previous versions** beneath the latest image. Compare the original or a numbered redraw with the latest. Choose the version to use, or choose **Request redraw**. Browsing leaves your saved choice alone. Use **Undo** to clear it.
 
 **Review and send** includes available choices across scenes. Check the totals, then choose **Send artwork choices**. Missing images stay saved for a retry. Sync for confirmation. A conflicting choice needs production review. The selection covers the reference image only. Generation and spending require separate permission. Earlier versions appear when the production desk supplies a verified history for that shot.
+
+## Owner production report
+
+On the direct Google Drive connection, the [Production screen](../../ios/README.md#check-production-across-episodes) reads an optional `production-system.json` beside `production.json`. Publish only in a library whose entire audience can read these details. The app limits the display to a paired, enabled owner administrator. Anyone with Drive folder access can still inspect the file. Exclude private source paths, credentials and unapproved identities.
+
+```json
+{
+  "library": "trial-library",
+  "productionSystemV1": {
+    "checked": 1800000000,
+    "mode": "active",
+    "lanes": [
+      {"name": "Mix", "tasks": [
+        {"state": "queued", "count": 2, "title": "Dialogue edits", "next": "Pick up the oldest edit."}
+      ]},
+      {"name": "Picture", "tasks": []}
+    ]
+  }
+}
+```
+
+Use the exact library ID and the actual observation time in Unix seconds. Publish one complete file on state changes and check periodically for missed updates. Keep the same file when a check fails, so its original timestamp remains visible. A successful check may report `paused` or `degraded` with an empty lanes array. Only `active` reports describe individual workers.
+
+Use up to 64 unique worker names, each with up to 256 assignment groups. An empty task list means idle. Each group has a state of `running`, `queued`, `waiting`, `repair`, `review` or `complete` and a positive assignment count up to 1,000,000. Reserve running for confirmed starts. Use single-line plain text up to 80 characters for name, 160 for title and 360 for next. Keep the entire report at or below 128 KiB. The app checks the current index checksum and the report checksum before showing updates. If the index changed, sync the library first.

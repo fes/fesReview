@@ -68,6 +68,7 @@ struct DeskHome: View {
   @State private var picking = false
   @State private var choosingRoot = false
   @State private var connection = false
+  @State private var showingSystem = false
   @State private var pairingCode = ""
   @State private var recoveryError: String?
   @State private var showPairingID = false
@@ -378,13 +379,21 @@ struct DeskHome: View {
           }.padding(.horizontal)
         }
         if let doc = desk.doc {
-          Button { connection = true } label: {
-            Label(desk.syncSummary, systemImage: desk.paired ? "checkmark.shield" : "link")
-              .font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
-              .foregroundStyle(desk.pending > 0 || desk.indexIssue != nil || desk.sendIssue != nil ||
-                (desk.indexOnly && !desk.paired) ? Color.orange : Color.secondary)
-          }.accessibilityHint("Show connection and pairing settings")
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).padding(.horizontal)
+          HStack {
+            Button { connection = true } label: {
+              Label(desk.syncSummary, systemImage: desk.paired ? "checkmark.shield" : "link")
+                .font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(desk.pending > 0 || desk.indexIssue != nil || desk.sendIssue != nil ||
+                  (desk.indexOnly && !desk.paired) ? Color.orange : Color.secondary)
+            }.accessibilityHint("Show connection and pairing settings")
+              .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            if desk.canSeeProductionSystem {
+              Button { showingSystem = true } label: {
+                Label("Production", systemImage: "cpu")
+                  .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+              }.accessibilityHint("Show workers, queues and next actions")
+            }
+          }.padding(.horizontal)
           Picker("Section", selection: $tab) {
             Text("My Work").tag(0)
             Text("Browse").tag(1)
@@ -471,6 +480,7 @@ struct DeskHome: View {
           if let selected = ProcessInfo.processInfo.environment["REVIEW_DESK_TAB"].flatMap(Int.init) {
             tab = (0...2).contains(selected) ? selected : 0
             connection = ProcessInfo.processInfo.environment["REVIEW_CONNECTION"] != nil
+            showingSystem = ProcessInfo.processInfo.environment["REVIEW_SYSTEM"] != nil
             arranging = ProcessInfo.processInfo.environment["REVIEW_REORDER"] != nil
             if let itemID = ProcessInfo.processInfo.environment["REVIEW_EPISODE"],
                let doc = desk.doc, let episode = DeskEpisode.collect(doc, desk.notes).first(where: {
@@ -489,6 +499,7 @@ struct DeskHome: View {
         .navigationDestination(isPresented: $managing) {
           if let me = desk.autoLink?.identifier { PermissionSettings(desk: desk, me: me) }
         }
+        .navigationDestination(isPresented: $showingSystem) { DeskSystem(desk: desk) }
         .navigationDestination(isPresented: $connection) { connectionSettings }
         .navigationDestination(for: String.self) { id in
           if id.hasPrefix("episode:"), let doc = desk.doc {
@@ -516,6 +527,7 @@ struct DeskHome: View {
     .activityClock(desk.doc, time: $activityTime)
     .onChange(of: desk.doc?.id) { _, _ in
       connection = false
+      showingSystem = false
       arranging = false
       pairingCode = ""
       show = ""

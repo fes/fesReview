@@ -63,8 +63,8 @@ struct DeskReview: View {
   private var castingLinks: [DeskItem] {
     guard item.kind == "casting", let doc = desk.doc else { return [] }
     return doc.items.filter {
-      $0.refs.contains(item.id) && $0.show == item.show && $0.episode == item.episode &&
-        $0.season == item.season && $0.revision == item.revision && DeskCheckpoint($0)?.kind == .cast
+      $0.refs.contains(item.id) && $0.show == item.show && $0.season == item.season &&
+        ($0.episode != item.episode || $0.revision == item.revision) && DeskCheckpoint($0)?.kind == .cast
     }
   }
   private var castingBallot: DeskItem? {
@@ -218,7 +218,7 @@ struct DeskReview: View {
       } else if let status = desk.audioStatus(item, token: offer.token) {
         Label(status, systemImage: "clock")
         if desk.indexOnly && desk.autoLink == nil {
-          Text("Connect Auto-Send from My Reviews or export pending feedback there.")
+          NavigationLink("Set up Auto-Send") { connectionView() }
         } else {
           Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
             .buttonStyle(.borderedProminent).disabled(desk.busy)
@@ -327,7 +327,10 @@ struct DeskReview: View {
   }
 
   @ViewBuilder private func nextStep(_ step: DeskStep) -> some View {
-    if productionPhase == .access {
+    if productionPhase == .access, step.assignment?.deliveryKey != nil, !desk.mayDeliver(item) {
+      Text("The owner needs to approve the private listening copy. You don’t need to request it again.")
+      Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
+    } else if productionPhase == .access {
       pairingHelp
       if !desk.paired, !desk.deviceDisabled, !desk.restricted(item, "audio"),
         let job = step.assignment, job.mobile == nil, job.code != nil {
@@ -416,7 +419,7 @@ struct DeskReview: View {
           try DeskStore.copy(file, from: folder, to: dir, resolved: source)
         }
       } else {
-        throw ReviewError("Connect Google Drive or the review folder in My Reviews, then retry.")
+        throw ReviewError("Connect Google Drive or the review folder, then retry.")
       }
       try await active()
     } ready: {
@@ -547,7 +550,7 @@ struct DeskReview: View {
         Text("The editor has the private work packet. No repeat submission is needed.").font(.footnote)
       } else if work.shotStage == .review {
         Text("Reference preparation follows a confirmed pass.").font(.footnote)
-      } else if work.raised != nil {
+      } else if work.raised != nil || (work.isArchive && work.requestedAt != nil && work.acceptedAt == nil) {
         Text("Request received. No operator has accepted it yet.")
         Text("No further submission is needed.").font(.caption)
       } else if work.isArchive {
@@ -592,7 +595,7 @@ struct DeskReview: View {
       if let step = desk.inspectionStep(item) {
         Text("Since " + Date(timeIntervalSince1970: Double(step.since)).formatted()).font(.footnote)
       }
-      if let key = work.key, !(work.kind == .scenes && work.state == .open) {
+      if let key = work.key, !(work.kind == .scenes && work.state == .open), !(work.isArchive && work.requestedAt != nil) {
         if let event = desk.workEvent(item, key: key) {
           Text(desk.transferStatus(event)).font(.footnote)
         } else if desk.mayDeliver(item) {
@@ -623,7 +626,6 @@ struct DeskReview: View {
         } else { pairingHelp }
       }
       Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
-      addProductionDetails
     }
   }
 
@@ -711,7 +713,8 @@ struct DeskReview: View {
 
   private var handoff: some View {
     Button("Copy handoff for operator", systemImage: "doc.on.doc") {
-      let route = (desk.boardHandoff(item) ?? desk.inspectionStep(item))?.next ?? (desk.doc?.steps?[item.id]?.kind == .inspect ? desk.doc?.requests[item.id]?.label ?? DeskStep.Kind.inspect.handoff :
+      let route = desk.nextStep(for: item, at: activityTime)?.detail ??
+        (desk.boardHandoff(item) ?? desk.inspectionStep(item))?.next ?? (desk.doc?.steps?[item.id]?.kind == .inspect ? desk.doc?.requests[item.id]?.label ?? DeskStep.Kind.inspect.handoff :
         desk.doc?.steps?[item.id]?.kind.handoff ?? "Inspect the assignment, returns and production diagnostics.")
       UIPasteboard.general.setItems([["public.utf8-plain-text":
         "\(item.path) · R\(item.revision) · \(route)"]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
@@ -749,7 +752,56 @@ struct DeskReview: View {
         requests[row.id]?.state == .action && desk.decisionStatus(row) == nil
     }.sorted { $0.title < $1.title }
   }
+  private func stepPanel(_ next: DeskNextStep) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Label(next.status, systemImage: next.lane.icon).font(.headline)
+      if next.status != next.detail { Text(next.detail) }
+      if next.lane == .access {
+        pairingHelp
+      } else if let target = next.target, target.id != item.id {
+        Button(next.button) { Task { await desk.open(target) } }
+          .buttonStyle(.borderedProminent).disabled(desk.busy)
+      } else if next.lane == .stalled, let work = desk.currentWork(item),
+        let key = work.key, desk.mayDeliver(item), work.raised == nil, !work.isArchive, !desk.scriptHeld(item),
+        desk.doc?.reviewTargetsV1?[item.id] == nil {
+        if let event = desk.workEvent(item, key: key) {
+          Text(desk.transferStatus(event))
+        } else {
+          Button("Flag for production", systemImage: "flag") {
+            do { try desk.requestWork(item, key: key) } catch { self.error = error.localizedDescription }
+          }.buttonStyle(.borderedProminent).disabled(desk.busy)
+          Text("Asks production to investigate. No approval or spending.").font(.caption)
+        }
+      } else if next.lane == .stalled {
+        productionHelp
+      }
+      if next.lane != .review && next.lane != .access {
+        Button("Sync for updates", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
+          .buttonStyle(.bordered).disabled(desk.busy)
+      }
+      if let work = desk.currentWork(item) {
+        DisclosureGroup("Production details") {
+          if work.isArchive && next.target?.id == item.id { Text(work.archiveDetail) }
+          if let opened = work.openedAt { Text("Opened · " + Date(timeIntervalSince1970: Double(opened)).formatted()) }
+          if let requested = work.requestedAt ?? work.raised { Text("Requested · " + Date(timeIntervalSince1970: Double(requested)).formatted()) }
+          if let accepted = work.acceptedAt { Text("Accepted · " + Date(timeIntervalSince1970: Double(accepted)).formatted()) }
+          if let step = desk.doc?.steps?[item.id], step.ok == false && step.assignment == nil { checkControl(step) }
+          handoff
+        }.font(.subheadline)
+      }
+    }.padding().frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.panel, in: RoundedRectangle(cornerRadius:12))
+  }
+
   @ViewBuilder private var productionStatus: some View {
+    if let next = desk.nextStep(for: item, at: activityTime) {
+      stepPanel(next)
+    } else {
+      standardProductionStatus
+    }
+  }
+
+  @ViewBuilder private var standardProductionStatus: some View {
     if item.kind == "cut", let result = desk.storyboardReview(item) { reviewResult(result) }
     let checks = episodeChecks
     if let first = checks.first {
@@ -873,20 +925,20 @@ struct DeskReview: View {
                     "Play a sample in full to select it. Confirm all roles together.")
                     .font(.subheadline)
                   Button("Open comparison and notes", systemImage: item.icon) { openProject(media) }
-                  Text("Closing the comparison sends feedback only. Confirm voices on the episode ballot.")
+                  Text("Use Queue saved ballot and notes for comparison feedback only. Back sends nothing.")
                     .font(.footnote).foregroundStyle(.secondary)
                 } else {
                   Button("Open casting comparison", systemImage: item.icon) { openProject(media) }
                     .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
                   Text(castingLinks.isEmpty
-                    ? "Choose Select next to a candidate. Closing the project queues your ballot as feedback. No booking is made."
-                    : "No single current ballot is available. Sync My Work before confirming voices. The comparison sends feedback only.")
+                    ? "Choose Select next to a candidate, then Queue saved ballot and notes. Back sends nothing. No booking is made."
+                    : "No single current ballot is available. Sync to check for a new ballot. The comparison sends feedback only.")
                     .font(.subheadline)
                 }
               } else {
                 Button("Open " + item.kind.capitalized, systemImage: item.icon) { openProject(media) }
                   .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
-                Text("Closing the project sends a feedback snapshot through this production’s exchange.")
+                Text("Save your changes, then tap Queue to return feedback. Back sends nothing.")
                   .font(.footnote).foregroundStyle(.secondary)
               }
             } else if isModel {
@@ -900,11 +952,18 @@ struct DeskReview: View {
               gallery
             }
           }
-          if !item.isEvidence { relationships }
           if !hidden {
-            Divider()
-            Text("Feedback · \(entries.count)").font(.headline)
-            ForEach(entries) { e in entry(e) }
+            if item.kind == "story" {
+              DisclosureGroup("References and feedback · Open after retelling") {
+                relationships
+                ForEach(entries) { e in entry(e) }
+              }
+            } else {
+              if !item.isEvidence { relationships }
+              Divider()
+              Text("Feedback · \(entries.count)").font(.headline)
+              ForEach(entries) { e in entry(e) }
+            }
           }
         }.padding().frame(maxWidth: 900).frame(maxWidth: .infinity)
       }.onChange(of: jump) { _, _ in
@@ -915,7 +974,7 @@ struct DeskReview: View {
       .navigationBarTitleDisplayMode(.inline)
       .safeAreaInset(edge: .bottom) {
         HStack {
-          Button(activity == nil ? "Note" : "Send note to production", systemImage: "square.and.pencil") { start() }
+          Button(activity == nil ? "Note" : "Add note", systemImage: "square.and.pencil") { start() }
           Spacer()
           if photo != nil || isModel || (motion && item.kind != "audio") {
             Button("Mark up", systemImage: "pencil.tip.crop.circle") { capture() }
@@ -1089,7 +1148,7 @@ struct DeskReview: View {
               Label("Open original · \(url.host ?? "")", systemImage: "arrow.up.right.square")
             }
           } else if line.id.hasPrefix("link") {
-            Text("Source link unavailable. Request a replacement in a note.").foregroundStyle(.orange)
+            Text("Source link unavailable. If you can’t verify the claim, choose Decide, then Hold for more evidence.").foregroundStyle(.orange)
           } else {
             Text(line.text).font(line.id.hasPrefix("source") ? .headline : .body)
               .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -1278,7 +1337,13 @@ struct DeskReview: View {
       }
       HStack {
         Button("Reply") { start("reply", "", e.id) }
-        if item.id == e.item {
+        if item.id != e.item, let original = desk.doc?.items.first(where: { $0.id == e.item }) {
+          Button("Open R\(original.revision)") { Task { await desk.open(original) } }
+            .disabled(desk.busy)
+        } else if item.id == e.item, let id = e.anchor["block"], !id.isEmpty,
+                  !item.blocks.contains(where: { $0.id == id }) {
+          Text("Original passage unavailable").font(.caption)
+        } else if item.id == e.item {
           Button("Locate") {
             hidden = false
             block = e.anchor["block"] ?? ""
@@ -1878,11 +1943,16 @@ private struct RightsPanel: View {
         if limitUse {
           DatePicker("Private use through", selection: $useThrough, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: .date)
         } else {
-          Text("Approval expires · Never").font(.subheadline)
+          Text("No added expiry").font(.subheadline)
         }
         if let earliest = ends.min() {
-          Text(ids.count == 1 ? "Source limit · \(earliest)" : "Earliest source limit · \(earliest). Each source keeps its limit.")
+          let chosen = RightsChecklist.Terms.dayFormatter().string(from: useThrough)
+          let end = limitUse ? min(chosen, earliest) : earliest
+          Text(ids.count == 1 ? "Private use through \(end)" : "Earliest expiry · \(end). Each source keeps its limit.")
             .font(.subheadline.bold())
+          if limitUse && earliest < chosen {
+            Text("The earlier source limit still applies.").font(.footnote)
+          }
         }
         if let member = desk.doc?.administration?.members.first(where: { $0.id == desk.autoLink?.identifier }) {
           Text("Submitting from \(member.user) · \(member.label)").font(.caption)
@@ -2752,11 +2822,18 @@ struct TakeDraft {
   private func choiceKey(_ line: AudioDeskOffer.Line) -> String {
     DeskStore.hash(Data([String(line.number),line.role,line.text,line.take ?? ""].joined(separator: "\u{0}").utf8))
   }
-  func load() throws -> (choices: [String:String], note: String) {
-    func read(_ url: URL) throws -> [String:String] {
-      do { return try JSONDecoder().decode([String:String].self, from: Data(contentsOf: url)) }
-      catch CocoaError.fileReadNoSuchFile { return [:] }
+  private func read(_ url: URL) throws -> [String:String] {
+    do { return try JSONDecoder().decode([String:String].self, from: Data(contentsOf: url)) }
+    catch CocoaError.fileReadNoSuchFile { return [:] }
+  }
+  private func notesByOffer(_ saved: [String:String]) -> [String:String] {
+    var notes = saved.filter { $0.key.hasPrefix("$note.") }
+    if let token = saved["$offer"], let note = saved["$note"], !note.isEmpty {
+      notes["$note." + token] = note
     }
+    return notes
+  }
+  func load() throws -> (choices: [String:String], note: String, previousNotes: [String]) {
     let saved = try read(savedTakes)
     // Earlier builds kept missing-line requests in a separate, exact-offer file.
     let exact = saved["$offer"] == nil ? try read(draft) : [:]
@@ -2766,7 +2843,9 @@ struct TakeDraft {
       let value = (line.take != nil || saved["$offer"] == offer.token ? saved[choiceKey(line)] : nil) ?? exact[key]
       if value == "replace" || (value == "use" && line.take != nil) { choices[key] = value }
     }
-    return (choices, saved["$offer"] == offer.token ? saved["$note"] ?? "" : "")
+    var notes = notesByOffer(saved)
+    let note = notes.removeValue(forKey: "$note." + offer.token) ?? ""
+    return (choices, note, notes.values.sorted())
   }
   func complete(_ choices: [String:String], generating: Bool) -> Bool {
     !offer.listen && offer.outcome == nil && choices.count == offer.lines.count &&
@@ -2776,7 +2855,11 @@ struct TakeDraft {
       }
   }
   func save(_ choices: [String:String], note: String) throws {
-    var saved = ["$offer": offer.token, "$note": note]
+    // Keep other offers' notes locally. Only this offer's note is attached.
+    var saved = notesByOffer(try read(savedTakes))
+    saved.removeValue(forKey: "$note." + offer.token)
+    saved["$offer"] = offer.token
+    saved["$note"] = note
     for line in offer.lines { saved[choiceKey(line)] = choices[String(line.number)] }
     try JSONEncoder().encode(saved).write(to: savedTakes, options: [.atomic, .completeFileProtection])
   }
@@ -2991,6 +3074,7 @@ private struct DeskAudioRoom: View {
   @FocusState private var answering: Bool
   @State private var choices = [String: String]()
   @State private var reason = ""
+  @State private var previousNotes = [String]()
   @State private var unsavedChoices = false
   @State private var confirm = false
   @State private var onlyOpen = false
@@ -3258,6 +3342,7 @@ private struct DeskAudioRoom: View {
           let saved = try local.load()
           choices = saved.choices
           reason = saved.note
+          previousNotes = saved.previousNotes
           draftProblem = nil
         } catch { draftProblem = "Couldn’t open the saved choices. Unlock the device and retry. Your draft was kept." }
       }
@@ -3635,6 +3720,7 @@ private struct DeskAudioRoom: View {
         listen.answers["frame"] = String(Int(v))
         saveListen()
       }), in: 0...Double(offer.frames - 1), step: 1)
+        .accessibilityLabel("Marked moment").accessibilityValue(clock(frame / Double(offer.fps)))
       Button("Replay from here") {
         privateStage.moveEpisode(to: frame / Double(offer.fps), resume: true)
       }
@@ -3783,6 +3869,14 @@ private struct DeskAudioRoom: View {
   private var playable: [AudioDeskOffer.Line] { offer.lines.filter { $0.take != nil } }
   @ViewBuilder private var recordingList: some View {
     performanceHistory
+    if !previousNotes.isEmpty {
+      DisclosureGroup("Notes on earlier recordings") {
+        Text("Saved on this device. These notes won’t be sent with your current choices.").font(.footnote)
+        ForEach(previousNotes.indices, id: \.self) { i in
+          Text(verbatim: previousNotes[i]).textSelection(.enabled)
+        }
+      }
+    }
     if playable.isEmpty {
       Section("No recordings to review") {
         Text("Production needs to prepare \(offer.lines.count) readings. You can request them all at once. No credits will be spent.")
@@ -3877,18 +3971,27 @@ private struct DeskAudioRoom: View {
     if line.take != nil {
       if line.flags > 0 { Text("Check for clarity, noise and distortion. Technical review flagged this take.").font(.caption) }
       let key = String(line.number)
-      HStack {
-        Button(player.active == key ? (player.playing ? "Pause" : "Resume") : "Play", systemImage: "play.fill") {
-          begin(line.number)
-        }
-        Button("Flag cue", systemImage: "flag") { markPerformance(line.number) }
-        Button(chosen == "use" ? "Selected ✓" : "Use take") { choose(line.number, "use") }
-          .disabled(!player.completed.contains(key) && chosen != "use")
+      if chosen != "use" && !player.completed.contains(key) {
+        Text("Play the full take to enable Use take.").font(.caption).foregroundStyle(.secondary)
+      }
+      ViewThatFits(in: .horizontal) {
+        HStack { takeButtons(line, key: key, chosen: chosen) }
+        VStack(alignment: .leading) { takeButtons(line, key: key, chosen: chosen) }
       }.buttonStyle(.bordered)
     }
     Button(chosen == "replace" ? "New reading requested ✓" : "Request new reading") {
       choose(line.number, "replace")
     }.buttonStyle(.borderless)
+  }
+
+  @ViewBuilder private func takeButtons(_ line: AudioDeskOffer.Line, key: String, chosen: String?) {
+        Button(player.active == key ? (player.playing ? "Pause" : "Resume") : "Play",
+               systemImage: player.active == key && player.playing ? "pause.fill" : "play.fill") {
+          begin(line.number)
+        }
+        Button("Flag cue", systemImage: "flag") { markPerformance(line.number) }
+        Button(chosen == "use" ? "Selected ✓" : "Use take") { choose(line.number, "use") }
+          .disabled(!player.completed.contains(key) && chosen != "use")
   }
 }
 

@@ -88,11 +88,13 @@ struct DeskEpisode: Identifiable {
       }
       // Library notes can sort before the waiting direction. Only one
       // current production parent can supply an unambiguous episode title.
-      let parents = ordered.filter { row in
+      let waiting = ordered.filter { row in
         current(row) && requests[row.id]?.state == .waiting && row.kind == "direction"
           && row.decisionMode == nil && !row.isEvidence
-          && (doc.inspectionStep(row) != nil ||
-              (doc.productionWork?[row.id]?.boardReview != nil && doc.productionStep(row) != nil))
+      }
+      let parents = waiting.count == 1 ? waiting : waiting.filter { row in
+        doc.inspectionStep(row) != nil ||
+          (doc.productionWork?[row.id]?.boardReview != nil && doc.productionStep(row) != nil)
       }
       return DeskEpisode(scope: scope, current: ordered.filter(current),
         history: ordered.filter { !current($0) && ($0.kind != "classification" || latest.contains($0.id)) },
@@ -133,6 +135,7 @@ struct DeskOverview: Identifiable {
   let status: String
   let badge: String?
   let matches: Set<String>
+  var focus: DeskNextStep? = nil
   var id: DeskScope { episode.scope }
 }
 
@@ -144,6 +147,9 @@ extension ProductionDesk {
     let status: String
     var reportedDue: Int?
     let task = currentWork(row)
+    if let next = nextStep(for: row, at: Date()), state == next.lane {
+      return (state, next.status, nil)
+    }
     if let step = boardHandoff(row) {
       let event = boardFollowUp(row)
       status = event.map { transferStatus($0) } ?? step.next
@@ -162,7 +168,11 @@ extension ProductionDesk {
     } else if state == .review, let heading = doc.steps?[row.id]?.heading {
       status = heading
     } else {
-      status = state.rawValue
+      if state == .stalled || state == .unknown {
+        status = task?.state == .failed ? "Production check stopped" : "Production needs to check this step"
+      } else {
+        status = state.rawValue
+      }
     }
     return (state, status, reportedDue)
   }
@@ -302,5 +312,117 @@ private struct CategoryEditor: View {
         }
       }
     }
+  }
+}
+
+// A server snapshot is context. It cannot reopen an already submitted review,
+// grant access to a ballot, or turn routine production work into an approval.
+struct DeskNextStep {
+  let lane: DeskActivity.Display
+  let status, detail: String
+  let target: DeskItem?
+  var button: String {
+    switch lane {
+    case .review:
+      if let target, let form = DeskCheckpoint(target) {
+        switch form.kind {
+        case .mix: return "Listen and review"
+        case .cast: return "Open voice ballot"
+        case .cuts: return "Compare cuts"
+        case .reading, .exception: return "Review brief"
+        }
+      }
+      return "Open review"
+    case .sent: return "View submission"
+    case .access: return "Check access"
+    default: return "Open production details"
+    }
+  }
+}
+
+extension ProductionDesk {
+  // The featured action already opens this exact item. Keep independent
+  // tasks and explicit search results reachable without duplicating its parent.
+  func representedItems(_ group: DeskEpisode, focus: DeskNextStep?, at date: Date) -> Set<String> {
+    guard let focus, let target = focus.target else { return [] }
+    var ids: Set<String> = [target.id]
+    for parent in group.current where parent.kind == "direction" && parent.id != target.id {
+      if nextStep(for: parent, at: date)?.target?.id == target.id { ids.insert(parent.id) }
+    }
+    return ids
+  }
+
+  func nextStep(for item: DeskItem, at date: Date) -> DeskNextStep? {
+    guard let doc, item.kind == "direction", item.decisionMode == nil,
+      doc.requests[item.id]?.state == .waiting else { return nil }
+    let work = currentWork(item)
+    let step = doc.executionV1?[item.id]
+    let linked = doc.reviewTarget(item)
+    var target = linked
+    let review = step?.revision == item.revision && step?.phase == .review
+    if review && target == nil && doc.reviewTargetsV1?[item.id] == nil {
+      // Compatibility with older snapshots. Never guess across editions or episodes.
+      let requests = doc.requests
+      let matches = doc.items.filter {
+        $0.kind == "direction" && !$0.isEvidence && ($0.decisionMode == .stage || $0.isCheckpoint)
+        && $0.revision == item.revision && DeskScope($0) == DeskScope(item) && requests[$0.id]?.state == .action
+      }
+      if matches.count == 1 { target = matches[0] }
+    }
+    if let card = target {
+      let live = doc.requests[card.id]?.state == .action
+      let receipt = card.isCheckpoint ? checkpointEvent(card) : notes.first {
+        $0.library == doc.id && $0.item == card.id && $0.revision == card.revision &&
+        $0.author == Self.author && $0.action == "decision" && !rejectedDecision($0)
+      }
+      if let receipt, live || review {
+        let status = card.isCheckpoint || !live ? transferStatus(receipt) : decisionStatus(card) ?? transferStatus(receipt)
+        return DeskNextStep(lane: .sent, status: status,
+          detail: "Your response is saved. Sync for production’s latest update. You don’t need to submit again.", target: card)
+      }
+      if live {
+        if decisionRestricted(card) {
+          return DeskNextStep(lane: .access, status: "Review access needed",
+            detail: "Check this device’s pairing and reviewer permissions.", target: nil)
+        }
+        let title = DeskCheckpoint(card)?.kind == .cast ? "Choose voices" : card.title
+        let detail: String
+        switch DeskCheckpoint(card)?.kind {
+        case .mix: detail = "Play the full recording, then submit your assessment."
+        case .cast: detail = card.title
+        case .cuts: detail = "Compare the images and mark each cut before submitting."
+        default: detail = "Review the material and submit your decision."
+        }
+        return DeskNextStep(lane: .review, status: title, detail: detail, target: card)
+      }
+      if review || work?.isArchive == true {
+        return DeskNextStep(lane: .production, status: "Review closed",
+          detail: "Production has closed this round. Sync for the next step.", target: item)
+      }
+    }
+    if let work, work.isArchive, let step = doc.productionStep(item), work.found != nil,
+       work.state != .failed, work.state != .queued, work.reviewCard == nil,
+       doc.steps?[item.id]?.assignment?.mobile == nil, doc.steps?[item.id]?.assignment?.generation == nil {
+      let estimate = work.kind == .archive && (work.unmatched ?? 0) > 0
+      return DeskNextStep(lane: step.display(at: date),
+        status: estimate && step.phase == .operatorWork ? "Production needs recording rates" : step.phase.title,
+        detail: step.next, target: item)
+    }
+    if let work, work.isArchive, work.requestedAt != nil, work.state != .failed, !review {
+      return DeskNextStep(lane: .production, status: "Request received",
+        detail: "Production has the request. Sync for the result.", target: item)
+    }
+    if let work, work.state == .failed, work.overrunCue == nil, !review, work.kind == .mix || work.kind == .inspect {
+      return DeskNextStep(lane: .stalled, status: work.kind == .mix ? "Mix stopped" : "Production check stopped",
+        detail: "Production must check what stopped this attempt before trying again.", target: item)
+    }
+    // Never open an unspecified review or send a second request for one.
+    if review, doc.steps?[item.id]?.assignment?.mobile == nil, doc.steps?[item.id]?.assignment?.generation == nil, doc.artworkReviews?[item.id] == nil,
+       doc.pictureDispatch?[item.id] == nil, work?.reviewCard == nil, doc.soundReview(for: item) == nil,
+       work == nil || work?.kind == .inspect || work?.isArchive == true {
+      return DeskNextStep(lane: .stalled, status: "Review unavailable",
+        detail: "Sync to check for a review. If it’s still missing, ask production to restore it.", target: item)
+    }
+    return nil
   }
 }

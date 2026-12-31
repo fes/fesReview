@@ -133,12 +133,14 @@ struct CheckpointReview: View {
       VStack(alignment: .leading, spacing: 16) {
         Text(item.title).font(.title2.bold())
         if let event = desk.checkpointEvent(item) {
-          Label("Response saved", systemImage: "checkmark.circle.fill").font(.headline)
+          Label(desk.transferStatus(event), systemImage: "tray").font(.headline)
           Text(event.text)
-          Text(desk.transferStatus(event)).foregroundStyle(.secondary)
+          Button("Sync for updates", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
+            .buttonStyle(.bordered).disabled(desk.busy)
           Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
         } else if desk.doc?.requests[item.id]?.state != .action {
-          Text("This review has closed. Check My Work for current assignments.")
+          Text("This review has closed.")
+          Button("Return to episode") { dismiss() }.buttonStyle(.borderedProminent)
         } else if !desk.canReviewCheckpoint(item) {
           Text("Use the paired owner device with production and audio access.")
         } else if let form = DeskCheckpoint(item) {
@@ -148,7 +150,15 @@ struct CheckpointReview: View {
         } else {
           Text("This review is incomplete. Ask production for an updated copy.")
         }
-        if let warning = issue ?? player.issue { Text(warning).foregroundStyle(.orange) }
+        if let warning = issue ?? player.issue {
+          Text(warning).foregroundStyle(.orange)
+          Text("Close and reopen this review to check the files again. Unsaved responses will be lost.")
+            .font(.footnote)
+        }
+        if desk.checkpointEvent(item) == nil && (!desk.checkpointOpen(item) || DeskCheckpoint(item) == nil) {
+          Button("Sync for updates", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
+            .buttonStyle(.bordered).disabled(desk.busy)
+        }
       }.frame(maxWidth: 820, alignment: .leading).padding()
     }
     .navigationTitle("Review").navigationBarTitleDisplayMode(.inline)
@@ -244,6 +254,9 @@ struct CheckpointReview: View {
         .textFieldStyle(.roundedBorder).lineLimit(3...12)
       if answer.text.unicodeScalars.count > 4000 { Text("Limit your response to 4,000 characters.").foregroundStyle(.orange) }
     }
+    if form.response(answer, played: player.completed) == nil {
+      Label(requirement(form), systemImage: "info.circle").font(.footnote)
+    }
     Button(form.kind != .cast ? "Submit review" : answer.outcome == "hold" ? "Submit hold" :
       answer.outcome == "changes" ? "Request new options" : "Confirm and send choices") {
       if form.kind == .cast && answer.outcome == "verify" { confirmingCast = true }
@@ -255,8 +268,25 @@ struct CheckpointReview: View {
         Button("Keep editing", role: .cancel) {}
       } message: {
         Text((form.response(answer, played: player.completed)?.text ?? "") +
-          "\nThis sends one ballot for the episode. You can’t edit it after sending.")
+          "\nThis sends one ballot for all listed roles. You can’t edit it after sending.")
       }
+  }
+
+  private func requirement(_ form: DeskCheckpoint) -> String {
+    if form.kind == .mix, !player.completed.contains(item.media[0].label) {
+      return "Play the full mix before submitting."
+    }
+    if form.perPrompt, let i = form.prompts.firstIndex(where: { answer.picks[$0.id] == nil }) {
+      return form.kind == .cuts ? "Review and mark cut \(i + 1)." : "Choose a result for passage \(i + 1)."
+    }
+    if form.kind == .cast, answer.outcome.isEmpty || answer.outcome == "verify",
+       let role = form.prompts.first(where: { answer.picks[$0.id] == nil }) {
+      return "Listen and choose a voice for " + role.text + ", or request changes or a hold."
+    }
+    if form.independent && !answer.independent { return "Confirm you reviewed independently before submitting." }
+    if !form.perPrompt && answer.outcome.isEmpty { return "Choose an outcome before submitting." }
+    if answer.text.unicodeScalars.count > 4000 { return "Shorten your response before submitting." }
+    return "Enter your response before submitting."
   }
 
   private func submit() {

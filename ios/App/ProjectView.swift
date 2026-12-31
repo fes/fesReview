@@ -41,6 +41,7 @@ struct ProjectView: View {
     @State private var picker = false
     @State private var asShot = false
     @State private var leave = false
+    @State private var confirmFeedback = false
     @State private var remove = false
     @State private var expanded = false
     @State private var screening = false
@@ -209,13 +210,19 @@ struct ProjectView: View {
             FeedbackButton(p: p)
             Button(p.dirty ? "Save •" : "Save") { p.save() }.font(.subheadline.bold()).frame(minHeight: 44)
                 .padding(.horizontal, 4)
+            if connected {
+                Button(p.dirty ? "Save first" : "Queue") { confirmFeedback = true }
+                    .font(.subheadline.bold()).frame(minHeight: 44)
+                    .disabled(p.dirty || p.working)
+                    .confirmationDialog("Return saved feedback?", isPresented: $confirmFeedback, titleVisibility: .visible) {
+                        Button("Queue saved feedback and close") { finish(.submit) }
+                            .disabled(p.dirty || p.working)
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Includes saved timeline choices and notes. Auto-Send may deliver immediately.")
+                    }
+            }
             Menu {
-                if connected {
-                    Button("Queue saved feedback and close", systemImage: "paperplane") { finish(.submit) }
-                        .disabled(p.dirty || p.working)
-                    Text(p.dirty ? "Save changes before sending." : "Includes saved timeline choices and notes. Auto-Send may deliver immediately.")
-                    Divider()
-                }
                 Button("Save New Revision", systemImage: "doc.badge.plus") { p.save(newRevision: true) }
                 Divider()
                 Button("Undo", systemImage: "arrow.uturn.backward") { p.undo() }.disabled(p.history.isEmpty)

@@ -499,6 +499,82 @@ struct DriveLibrary: Codable {
       try ReviewAudioFiles.load(offer, from: verified, root: root)
     }
   }
+  // A downloaded review copy can be restored only to its original content address.
+  // The event store, reply slot and outgoing attachments are never repair targets.
+  static func repairMedia(_ source: URL, target: URL, corrupt: String) throws {
+    let name = target.lastPathComponent, dir = target.deletingLastPathComponent()
+    let library = dir.lastPathComponent
+    // Read fresh filesystem metadata even if this URL was cached before a replacement.
+    let fm = FileManager.default
+    guard DeskStore.valid(library), DeskStore.blob(name),
+          try fm.attributesOfItem(atPath: dir.path)[.type] as? FileAttributeType == .typeDirectory,
+          try fm.attributesOfItem(atPath: target.path)[.type] as? FileAttributeType == .typeRegular,
+          try fm.attributesOfItem(atPath: source.path)[.type] as? FileAttributeType == .typeRegular,
+          dir.standardizedFileURL.path == DeskStore.base.appendingPathComponent(library).standardizedFileURL.path,
+          !name.hasPrefix(corrupt + "."),
+          try Source.identify(Review.regularFile(source), name: name).sha256 == String(name.prefix(64)),
+          try Source.identify(Review.regularFile(URL(fileURLWithPath: target.path)), name: name).sha256 == corrupt
+    else { throw ReviewError("The review copy changed. Sync and reopen the review.") }
+    try Task.checkCancellation()
+    _ = try FileManager.default.replaceItemAt(target, withItemAt: source)
+  }
+
+  // Called only when opening one review. A healthy cached copy needs neither
+  // credentials nor a network connection. Hash each unique file in chunks.
+  static func openMedia(_ item: DeskItem, root: URL, state: DeskRequest.State?,
+                        protect: @escaping @MainActor @Sendable () throws -> Set<String>) async throws {
+    let id = root.lastPathComponent
+    var damaged = [String: String](), missing = Set<String>()
+    for name in Set(item.media.map(\.file)) {
+      guard DeskStore.blob(name) else { throw ReviewError("Check the media reference.") }
+      let file = root.appendingPathComponent(name)
+      if FileManager.default.fileExists(atPath: file.path) {
+        let hash = try Source.identify(Review.regularFile(file), name: name).sha256
+        if hash != String(name.prefix(64)) { damaged[name] = hash }
+      } else { missing.insert(name) }
+    }
+    guard !damaged.isEmpty || !missing.isEmpty else { return }
+    let files = missing.union(damaged.keys)
+    let binding = try load(id)
+    let api = try await binding.session()
+    let listing = try await api.list(native: true, library: id)
+    let stage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try LocalReviews.ensureDirectory(stage)
+    defer { try? FileManager.default.removeItem(at: stage) }
+    for name in files {
+      try Task.checkCancellation()
+      guard let remote = listing[name] else {
+        throw ReviewError("This review file is missing from Drive. Sync and reopen the review.")
+      }
+      try await api.fetch(remote, to: stage, library: id)
+    }
+    // Re-read the live assignment after any lengthy transfer. Unrelated index
+    // updates are harmless, but the selected item and its status must match.
+    let fresh = try await api.list(native: true, library: id)
+    guard let header = fresh["production.json"] else { throw ReviewError("Sync to refresh the review library.") }
+    try await api.fetch(header, to: stage, library: id)
+    let manifest = try DeskStore.manifest(DeskStore.bytes(stage.appendingPathComponent("production.json")))
+    let connection = try load(id)
+    guard manifest.id == id, manifest.items.contains(item), manifest.requests[item.id]?.state == state,
+          files.allSatisfy({ fresh[$0]?.sha256Checksum == String($0.prefix(64)) }),
+          connection.drive.folder == binding.drive.folder, connection.drive.refresh == binding.drive.refresh
+    else { throw ReviewError("This review changed. Sync and reopen the current review.") }
+    let saved = damaged.isEmpty ? [] : try DeskStore.events(root, manifest).flatMap(\.attachments)
+    let protected = try await protect()
+    guard protected.union(saved).isDisjoint(with: files) else {
+      throw ReviewError("This file also belongs to feedback. Keep the original and check the saved submission.")
+    }
+    for name in files {
+      try Task.checkCancellation()
+      let source = stage.appendingPathComponent(name), target = root.appendingPathComponent(name)
+      if let corrupt = damaged[name] {
+        try repairMedia(source, target: target, corrupt: corrupt)
+      } else {
+        try FileManager.default.moveItem(at: source, to: target)
+      }
+    }
+  }
+
   func media(_ item: DeskItem, root: URL, episode: EpisodeDownload? = nil) async throws {
     let api = try await session()
     let listing = try await api.list(native: true, library: root.lastPathComponent)

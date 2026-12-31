@@ -73,7 +73,7 @@ private struct ScreeningView: View {
                                     ? "pause.fill" : (frame >= count - 1 ? "arrow.counterclockwise" : "play.fill")
                             )
                             .font(.title2).frame(width: 44, height: 44)
-                        }.accessibilityLabel(playing ? "Pause" : "Play")
+                        }.accessibilityLabel(playing ? "Pause" : (frame >= count - 1 ? "Restart" : "Play"))
                             .keyboardShortcut(.space, modifiers: [])
                         Slider(
                             value: Binding(get: { Double(frame) }, set: { seek(Int($0.rounded())) }),

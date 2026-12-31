@@ -140,7 +140,7 @@ struct DeskHome: View {
     }
   }
   private var pending: [DeskItem] { due.filter { !desk.decisionRestricted($0) } }
-  private func overviews(_ doc: DeskManifest, workOnly: Bool, filtered: Bool) -> [DeskOverview] {
+  func overviews(_ doc: DeskManifest, workOnly: Bool, filtered: Bool) -> [DeskOverview] {
     let lookup = doc.requests
     let assigned = Set(due.map(\.id))
     let active = Set(pending.map(\.id))
@@ -161,10 +161,22 @@ struct DeskHome: View {
       let board = waiting.compactMap { desk.storyboardReview($0)?.title }.first
       var lane: DeskActivity.Display = .unknown
       let status: String
+      var focus: DeskNextStep?
+      let parent = DeskOverview.waitingLane(waiting.compactMap { phasesByID[$0.id] }).flatMap { state in
+        waiting.first { phasesByID[$0.id] == state }
+      }
+      let next = parent.flatMap { desk.nextStep(for: $0, at: activityTime) }
       var reportedDue: Int?
       if !applicable.isEmpty {
         lane = .review
-        status = applicable.count == 1 ? (lookup[applicable[0].id]?.label ?? "1 review due") : "\(applicable.count) reviews due"
+        if let first = applicable.first, applicable.count == 1 {
+          focus = next?.target?.id == first.id ? next : DeskNextStep(lane: .review,
+            status: lookup[first.id]?.label ?? first.title, detail: first.title, target: first)
+          status = focus?.status ?? first.title
+        } else {
+          status = "\(applicable.count) reviews due"
+          focus = DeskNextStep(lane: lane, status: status, detail: applicable[0].title, target: applicable[0])
+        }
       } else if follow {
         lane = .review
         status = "Ready to verify"
@@ -172,15 +184,30 @@ struct DeskHome: View {
         lane = summary.lane
         status = summary.status
         reportedDue = summary.due
+        if let parent {
+          if workOnly, waiting.count == 1, let card = next?.target, card.isCheckpoint,
+            DeskScope(card) != episode.scope, doc.requests[card.id]?.state == .action,
+            saved.isEmpty, denied.isEmpty {
+            // Show the shared decision once. Browse still links every participating episode.
+            return nil
+          }
+          let detail = summary.lane == .stalled || summary.lane == .unknown
+            ? "Open production details to check the issue or send a follow-up."
+            : summary.lane == .sent ? "Sync for the latest response." : ""
+          focus = next ?? DeskNextStep(lane: lane, status: status, detail: detail, target: parent)
+        }
       } else if !denied.isEmpty {
         lane = .access
         status = "Access needed"
+        focus = DeskNextStep(lane: lane, status: status, detail: "Check your pairing and reviewer role.", target: nil)
       } else if let item = saved.first {
         lane = .sent
-        status = desk.decisionStatus(item) ?? "Saved · Sync for status"
+        status = desk.checkpointEvent(item).map { desk.transferStatus($0) } ?? desk.decisionStatus(item) ?? "Saved · Sync for status"
+        focus = DeskNextStep(lane: lane, status: status, detail: "Sync for the latest response.", target: item)
       } else if resume {
         lane = .review
         status = "Continue reviewing"
+        focus = DeskNextStep(lane: lane, status: status, detail: "", target: last)
       } else {
         if workOnly { return nil }
         status = rows.isEmpty ? "Previous reviews" : "\(rows.count) current " + (rows.count == 1 ? "item" : "items")
@@ -204,7 +231,7 @@ struct DeskHome: View {
       }
       let badge = DeskOverview.badge(board: board, denied: !denied.isEmpty, lane: lane,
                                      due: reportedDue, at: activityTime)
-      return DeskOverview(episode: episode, lane: lane, status: status, badge: badge, matches: matches)
+      return DeskOverview(episode: episode, lane: lane, status: status, badge: badge, matches: matches, focus: focus)
     }
   }
 
@@ -217,8 +244,11 @@ struct DeskHome: View {
           Text(episode.scope.caption).font(.caption).foregroundStyle(.secondary)
         }
         Text(episode.title).font(.headline).foregroundStyle(.primary).lineLimit(2)
-        Label(info.status, systemImage: info.lane == .unknown ? "rectangle.stack" : info.lane.icon)
+        Label(info.status == episode.title ? info.lane.rawValue : info.status, systemImage: info.lane == .unknown ? "rectangle.stack" : info.lane.icon)
           .font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true).foregroundStyle(alert ? Color.orange : Color.accent)
+        if let card = info.focus?.target, card.isCheckpoint, card.title != info.status {
+          Text(card.title).font(.caption).foregroundStyle(.secondary)
+        }
         if let badge = info.badge { Text(badge).font(.caption).foregroundStyle(.secondary) }
       }.padding(.vertical, 4)
     }.accessibilityHint("Open work, assets, notes and history")
@@ -301,7 +331,8 @@ struct DeskHome: View {
         Label("Ideas · \(ideas.inbox.count) in Inbox · \(ideaReplies) to answer", systemImage: "lightbulb")
       }.listRowBackground(Color.panel)
     case .due:
-      Text("No decisions assigned. Open Browse for previous reviews and shared assets.").foregroundStyle(.secondary)
+      Text("No reviews need your attention.").foregroundStyle(.secondary)
+      Button("Browse the library", systemImage: "books.vertical") { browse("") }
     case .events(let rows):
       DeskSection(libraryID, category.key, category.title) {
         ForEach(rows) { entry($0, fromInbox: true) }
@@ -362,16 +393,16 @@ struct DeskHome: View {
           Spacer()
           Image(systemName: "rectangle.stack").font(.system(size: 54)).foregroundStyle(Color.accent)
           Text("Your production library").font(.title2.bold()).padding(.top)
-          Text("Choose the folder containing production.json. If Files won’t select the folder, open production.json instead.")
+          Button("Connect Google Drive", systemImage: "cloud") { nativeDrive = true }
+            .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+          Button("Go to Files for a video or review package", systemImage: "film") { dismiss() }
+            .accessibilityHint("Return to the local library to open a file.")
+          Divider().padding(.vertical, 6)
+          Text("Using a shared folder? Choose the folder containing production.json, or open that file directly.")
             .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 310).padding()
           Button("Connect review folder", systemImage: "folder") { choosingRoot = true }
-            .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
-          Button("Connect Google Drive", systemImage: "cloud") { nativeDrive = true }
           Button("Open production.json", systemImage: "doc") { openingIndex = true }
           Button("Other connections") { connection = true }
-          Divider().padding(.vertical, 6)
-          Button("Open a video or review package", systemImage: "film") { dismiss() }
-            .accessibilityHint("Go to the local library to import a video or package.")
           if desk.busy { ProgressView() }
           Spacer()
         }
@@ -527,10 +558,15 @@ struct DeskHome: View {
     .confirmationDialog(
       "Disconnect this production?", isPresented: $disconnect, titleVisibility: .visible
     ) {
-      Button("Disconnect", role: .destructive) { desk.disconnect() }
+      if desk.pending > 0 {
+        Button("Export pending feedback") { exporting = true }
+      }
+      Button("Disconnect", role: .destructive) { desk.disconnect() }.disabled(desk.busy)
     } message: {
       Text(
-        desk.pairingPending ? pairingWarning : "Local reviews and pending notes stay on this device. Reconnect only to the intended destination."
+        (desk.pending > 0 ? "Awaiting receipt · \(desk.pending). " : "")
+          + "Local reviews and pending notes stay on this device. "
+          + (desk.pairingPending ? pairingWarning : "Reconnect only to the intended destination.")
       )
     }
     .sheet(isPresented: $nativeDrive) { DriveSetup(desk: desk) }
@@ -703,7 +739,11 @@ struct DeskHome: View {
           Button("App-created Drive exchange", systemImage: "icloud") { drive = true }
         }
       }
-    }.disabled(desk.busy).navigationTitle("Connection")
+    }.disabled(desk.busy)
+      .safeAreaInset(edge: .top) {
+        if desk.busy { ProgressView("Sync in progress. Connection settings will be available when it finishes.").padding() }
+      }
+      .navigationTitle("Connection")
       .alert("Trust this device?", isPresented: Binding(get: { confirmation != nil },
         set: { if !$0 { confirmation = nil } }), presenting: confirmation) { code in
         Button("Pair device") {
@@ -726,19 +766,44 @@ struct DeskHome: View {
       : "Waiting for the receiver. Sync to check pairing."
     }
   }
+  private func episodeStep(_ next: DeskNextStep, _ doc: DeskManifest) -> some View {
+    Section("Next step") {
+      VStack(alignment: .leading, spacing: 10) {
+        Label(next.status, systemImage: next.lane.icon).font(.headline)
+        if !next.detail.isEmpty && next.detail != next.status { Text(next.detail) }
+        if next.lane == .access {
+          NavigationLink("Check access") { connectionSettings }
+        } else if let target = next.target {
+          Button(next.button) { Task { await desk.open(target) } }
+            .buttonStyle(.borderedProminent).foregroundStyle(Color.ink).disabled(desk.busy)
+        }
+        if next.lane != .review && next.lane != .access {
+          Button("Sync for updates", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
+            .buttonStyle(.bordered).disabled(desk.busy)
+        }
+        if let reported = doc.reported {
+          Text("Production update · " + Date(timeIntervalSince1970: Double(reported)).formatted())
+            .font(.caption).foregroundStyle(.secondary)
+        }
+      }.padding(.vertical, 4)
+    }
+  }
+
   @ViewBuilder private func episodeView(_ route: String, _ doc: DeskManifest) -> some View {
     let parts = route.split(separator: ":", omittingEmptySubsequences: false)
     let episodes = DeskEpisode.collect(doc, desk.notes)
     if parts.count == 3, let group = episodes.first(where: { $0.scope.token == parts[1] }) {
       let focus = group.selectedNote(route)
+      let overview = overviews(doc, workOnly: false, filtered: false).first { $0.id == group.id }
       let selected = tab == 1 ? overviews(doc, workOnly: false, filtered: true).first { $0.id == group.id }?.matches ?? [] : Set<String>()
       let promoted = group.promoted(selected)
       let history = group.history.filter { !promoted.contains($0.id) }
       let verify = group.verifications.filter { $0.id != focus?.id }
       let outstanding = Set(verify.map(\.id))
       let notes = group.events.filter { $0.id != focus?.id && !outstanding.contains($0.id) }
+      let represented = desk.representedItems(group, focus: overview?.focus, at: activityTime)
       let sections = group.contents(requests: doc.requests, assigned: Set(due.map(\.id)),
-                                    author: ProductionDesk.author, excluding: promoted) {
+                                    author: ProductionDesk.author, excluding: promoted.union(represented)) {
         submitted($0)
       }
       let related = episodes.filter { other in
@@ -753,24 +818,11 @@ struct DeskHome: View {
             Text(group.title).font(.title2.bold())
           }.padding(.vertical, 4)
         }
-        ForEach(group.current) { row in
-          if let step = doc.executionV1?[row.id] {
-            Section("Last reported step") {
-              VStack(alignment: .leading, spacing: 6) {
-                Text("\(row.title) · R\(row.revision)").font(.caption).foregroundStyle(.secondary)
-                Text(step.phase.title).font(.headline)
-                Text(verbatim: step.next)
-                if let reported = doc.reported {
-                  Text("Snapshot · " + Date(timeIntervalSince1970: Double(reported)).formatted()).font(.caption)
-                }
-                if step.phase != .review {
-                  Text("Since " + Date(timeIntervalSince1970: Double(step.since)).formatted()).font(.caption)
-                  if desk.boardHandoff(row) != nil || desk.inspectionStep(row) != nil {
-                    Button("Open production details") { Task { await desk.open(row) } }
-                  } else { Text("Check separate review requests below.").font(.caption) }
-                }
-              }
-            }
+        if let next = overview?.focus {
+          episodeStep(next, doc)
+          if [.stale, .stalled, .unknown].contains(next.lane),
+             desk.canRecoverProduction, let info = doc.productionRecovery {
+            recoverySection(info)
           }
         }
         if let focus {
@@ -835,8 +887,12 @@ struct DeskHome: View {
 
   @ViewBuilder private func episodeItems(_ title: String, _ rows: [DeskItem], _ group: DeskEpisode) -> some View {
     if !rows.isEmpty {
-      DeskSection(libraryID, "episode." + title + group.scope.token, "\(title) · \(rows.count)") {
-        ForEach(rows) { row($0) }
+      if title == "Reviews" {
+        Section("Reviews · \(rows.count)") { ForEach(rows) { row($0) } }
+      } else {
+        DeskSection(libraryID, "episode." + title + group.scope.token, "\(title) · \(rows.count)") {
+          ForEach(rows) { row($0) }
+        }
       }
     }
   }
@@ -878,7 +934,10 @@ struct DeskHome: View {
         Image(systemName: item.icon).frame(width: 26)
         VStack(alignment: .leading, spacing: 4) {
           Text(item.title).font(.headline).foregroundStyle(.white)
-          if item.isCheckpoint, let saved = desk.checkpointEvent(item) {
+          if let next = desk.nextStep(for: item, at: activityTime) {
+            Label(next.status, systemImage: next.lane.icon).font(.caption.bold())
+            if next.detail != next.status { Text(next.detail).font(.caption) }
+          } else if item.isCheckpoint, let saved = desk.checkpointEvent(item) {
             Label(desk.transferStatus(saved), systemImage: "tray").font(.caption.bold())
           } else if let result = desk.storyboardReview(item) {
             Label(result.title, systemImage: result.icon).font(.caption.bold())
@@ -922,9 +981,11 @@ struct DeskHome: View {
             let pendingUpdate = lane == .sent
             let ticket = desk.currentWork(item)
             let description = waitingDetail(item, lane: lane, ticket: ticket, fallback: work.label)
-            Text(desk.pendingAudio(item) ?? (pendingUpdate ? "Wait for production before submitting again." :
-              prepared && lane == .review ? TakeDraft.nextStep : description)).font(.caption.bold()).foregroundStyle(
-              work.state == .action ? Color.accent : Color.white.opacity(0.75))
+            let detail = desk.pendingAudio(item) ?? (pendingUpdate ? "Wait for production before submitting again." :
+              prepared && lane == .review ? TakeDraft.nextStep : description)
+            if detail != item.title {
+              Text(detail).font(.caption.bold()).foregroundStyle(work.state == .action ? Color.accent : Color.white.opacity(0.75))
+            }
           } else if indexed {
             Text("Previous review").font(.caption).foregroundStyle(.secondary)
           }
@@ -943,6 +1004,14 @@ struct DeskHome: View {
           .subheadline)
       }.padding(.vertical, 6)
     }.disabled(desk.busy)
+      .accessibilityHint(!item.media.isEmpty && !desk.available(item) ? "Double tap to download and open. Swipe for offline options." : "")
+      .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+        if !item.media.isEmpty && !desk.available(item) {
+          Button("Keep offline", systemImage: "arrow.down.circle") {
+            Task { await desk.open(item, navigate: false) }
+          }.disabled(desk.busy)
+        }
+      }
       .contextMenu {
         if desk.available(item) && !item.media.isEmpty {
           Button("Remove downloaded media", systemImage: "trash", role: .destructive) {
@@ -958,7 +1027,7 @@ struct DeskHome: View {
               desk.objectWillChange.send()
             } catch { desk.error = error.localizedDescription }
           }
-        } else {
+        } else if !item.media.isEmpty {
           Button("Keep offline", systemImage: "arrow.down.circle") {
             Task { await desk.open(item, navigate: false) }
           }
@@ -1038,7 +1107,8 @@ private struct PermissionSettings: View {
     }
     Section("Episode spending cap · all devices") {
       Text(limits.map { "\($0) credits per episode" } ?? "No additional cap")
-      Text("Zero pauses new orders. This cap limits existing authority. It never creates a spending allowance.").font(.footnote)
+      Text("Zero pauses new orders. Changing the cap cannot cancel existing orders or authorize spending.").font(.footnote)
+      if submitted == view.token { Text("Change queued. Sync to check whether it was applied.").font(.footnote) }
       TextField("Credits per episode", text: $budget).keyboardType(.numberPad)
       Button("Set cap") {
         if let n = Int(budget) { stage(view,me,"limit",String(n),"Set a \(n) credit cap per episode for \(place)?") }

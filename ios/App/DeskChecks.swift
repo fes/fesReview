@@ -101,6 +101,47 @@
   }
 
   extension ProductionDesk {
+    private func checkDriveMediaRepair() throws {
+      let fm = FileManager.default
+      let cache = DeskStore.base.appendingPathComponent(UUID().uuidString, isDirectory: true)
+      try LocalReviews.ensureDirectory(cache)
+      defer { try? fm.removeItem(at: cache) }
+      let audio = Data("test recording".utf8), damaged = Data("incomplete".utf8)
+      let old = DeskStore.hash(damaged)
+      let target = cache.appendingPathComponent(DeskStore.hash(audio) + ".wav")
+      let source = cache.appendingPathComponent("incoming")
+      try damaged.write(to: target)
+      try damaged.write(to: source)
+      guard (try? DriveLibrary.repairMedia(source, target: target, corrupt: old)) == nil,
+            try Data(contentsOf: target) == damaged
+      else { throw ReviewError("Unverified media replaced the cached recording.") }
+      try audio.write(to: source)
+      guard (try? DriveLibrary.repairMedia(source, target: target, corrupt: DeskStore.hash(audio))) == nil,
+            try Data(contentsOf: target) == damaged
+      else { throw ReviewError("An old repair replaced changed media.") }
+      try fm.removeItem(at: target)
+      let other = cache.appendingPathComponent("other")
+      try damaged.write(to: other)
+      try fm.createSymbolicLink(at: target, withDestinationURL: other)
+      try audio.write(to: source)
+      guard (try? DriveLibrary.repairMedia(source, target: target, corrupt: old)) == nil,
+            try fm.attributesOfItem(atPath: target.path)[.type] as? FileAttributeType == .typeSymbolicLink,
+            try Data(contentsOf: other) == damaged
+      else { throw ReviewError("Media repair followed a link.") }
+      try fm.removeItem(at: target)
+      try fm.createDirectory(at: target, withIntermediateDirectories: false)
+      try audio.write(to: source)
+      guard (try? DriveLibrary.repairMedia(source, target: target, corrupt: old)) == nil,
+            try fm.attributesOfItem(atPath: target.path)[.type] as? FileAttributeType == .typeDirectory
+      else { throw ReviewError("Media repair replaced a directory.") }
+      try fm.removeItem(at: target)
+      try damaged.write(to: target)
+      try audio.write(to: source)
+      try DriveLibrary.repairMedia(source, target: target, corrupt: old)
+      guard try Data(contentsOf: target) == audio, try Data(contentsOf: other) == damaged
+      else { throw ReviewError("The verified recording was not repaired in isolation.") }
+    }
+
     private func checkDriveResume(_ binding: DriveLibrary, doc: DeskManifest, blank: Data,
                                   expected: FeedbackLink) async throws {
       let fixture = DeskDrive.network
@@ -350,6 +391,180 @@
       }
     }
 
+    // Exercise the same exact manifest, saved event and receipt across the
+    // overview, episode destination and production row, including at relaunch.
+    private func checkNextStep(_ parent: DeskItem, _ expected: DeskActivity.Display,
+                               target: DeskItem, status: String? = nil) throws {
+      let now = Date(timeIntervalSince1970: 80)
+      guard let doc, let next = nextStep(for: parent, at: now),
+            next.lane == expected, next.target == target,
+            !next.status.isEmpty, !next.detail.isEmpty,
+            status == nil || next.status == status,
+            productionPhase(parent, at: now) == expected,
+            let summary = waitingSummary(doc, [parent], [parent.id: expected]),
+            summary.lane == expected, summary.status == next.status
+      else { throw ReviewError("Episode and production row disagree on \(parent.id) · \(expected.rawValue).") }
+      let home = DeskHome(desk: self) { _ in }
+      let scope = DeskScope(parent)
+      let work = home.overviews(doc, workOnly: true, filtered: false).filter { $0.id == scope }
+      let browse = home.overviews(doc, workOnly: false, filtered: false).filter { $0.id == scope }
+      let shared = target.isCheckpoint && DeskScope(target) != scope
+      guard work.count == (shared ? 0 : 1), browse.count == 1,
+            (work + browse).allSatisfy({ row in
+              row.episode.title == parent.title && row.status == next.status &&
+                row.lane == expected && row.focus?.target == target && row.focus?.lane == expected
+            })
+      else { throw ReviewError("My Work and Browse do not point to the same task for \(parent.id).") }
+      let group = browse[0].episode
+      let featured = representedItems(group, focus: browse[0].focus, at: now)
+      let remaining = group.contents(requests: doc.requests, assigned: [target.id],
+        author: Self.author, excluding: featured) { _ in false }
+      guard featured == Set([parent.id, target.id]), remaining.reviews.isEmpty,
+            remaining.production.isEmpty, remaining.submissions.isEmpty
+      else { throw ReviewError("A featured review left a second prompt in the episode.") }
+    }
+
+    private func checkStageNavigation(_ base: DeskManifest, _ stage: DeskItem, _ vote: DeskEvent) throws {
+      let savedDoc = doc, savedEvents = notes
+      defer { doc = savedDoc; notes = savedEvents }
+      func row(_ id: String, _ title: String) -> DeskItem {
+        DeskItem(id: id, subject: id, title: title, kind: "direction",
+          show: stage.show, season: stage.season, episode: stage.episode, details: "", revision: stage.revision,
+          refs: [], blocks: stage.blocks, questions: nil, decisionMode: nil, media: [], reviewAccess: nil)
+      }
+      let note = row("000-notes", "Revision notes")
+      let parent = row("current-level", "The Windmill")
+      let old = "Open the current review."
+      let receipt = file("receipt-" + vote.id + ".json")
+      let bytes = try Data(contentsOf: file("event-" + vote.id + ".json"))
+      let hash = DeskStore.hash(bytes)
+      func fixture(_ result: ApplicationResult.State? = nil, retired: Bool = false) throws -> DeskManifest {
+        var index = DeskManifest(administration: base.administration,
+          producerStages: retired ? nil : base.producerStages,
+          work: [.init(item: note.id, label: note.title, state: .library),
+                 .init(item: parent.id, label: old, state: .waiting),
+                 .init(item: stage.id, label: stage.title, state: retired ? .history : .action)],
+          acknowledgments: result == nil ? nil : [vote.id: hash], processingDevices: base.processingDevices,
+          version: 1, id: base.id, title: base.title, items: [note, parent, stage])
+        index.activity = [parent.id: .init(state: .stalled, since: 1, checked: 10)]
+        index.executionV1 = [parent.id: .init(revision: parent.revision, phase: retired ? .running : .review,
+          next: retired ? "Checking the next map." : old, since: 1, due: 2)]
+        if retired { index.productionWork = [parent.id: .init(kind: .inspect, state: .open, due: 10)] }
+        if let result { index.applications = [vote.id: .init(state: result, sha256: hash)] }
+        return try DeskStore.manifest(JSONEncoder().encode(index))
+      }
+      let first = try fixture()
+      doc = first
+      notes = []
+      guard DeskEpisode.collect(first, []).first?.title == parent.title else {
+        throw ReviewError("A note sorted ahead of the episode title.")
+      }
+      try checkNextStep(parent, .review, target: stage)
+      notes = [try DeskStore.event(bytes, first)]
+      try checkNextStep(parent, .sent, target: stage, status: decisionStatus(stage))
+      let proof = DeskStore.Receipt(event: vote.id, sha256: hash)
+      try DeskStore.acceptReceipt(JSONEncoder().encode(proof), id: vote.id, in: root)
+      defer { try? FileManager.default.removeItem(at: receipt) }
+      guard decisionStatus(stage) == "Decision received",
+            nextStep(for: parent, at: Date())?.detail != old
+      else { throw ReviewError("A receipt revived the obsolete review prompt.") }
+      try checkNextStep(parent, .sent, target: stage, status: decisionStatus(stage))
+      doc = try fixture(.pending)
+      try checkNextStep(parent, .sent, target: stage)
+      doc = try fixture(.held)
+      try checkNextStep(parent, .sent, target: stage, status: transferStatus(vote))
+      doc = try fixture(.rejected)
+      try checkNextStep(parent, .review, target: stage)
+      doc?.producerStages = [stage.id: []]
+      guard productionPhase(parent, at: Date()) == .access,
+            nextStep(for: parent, at: Date())?.target == nil
+      else { throw ReviewError("The reopened decision bypassed a device restriction.") }
+      doc = try fixture(.applied, retired: true)
+      guard productionPhase(parent, at: Date()) == .running,
+            doc?.assigned(notes, author: Self.author, rejected: rejectedDecision).isEmpty == true
+      else { throw ReviewError("A retired decision displaced the current worker.") }
+    }
+
+    private func checkMixNavigation(_ base: DeskManifest, _ mix: DeskItem) throws {
+      let savedDoc = doc, savedEvents = notes
+      defer { doc = savedDoc; notes = savedEvents }
+      notes = []
+      let parent = DeskItem(id: "route", subject: "route", title: "The Bell", kind: "direction",
+        show: mix.show, season: mix.season, episode: mix.episode, details: "", revision: mix.revision,
+        refs: [], blocks: [.init(id: "line", text: "The bell rings.")],
+        questions: nil, decisionMode: nil, media: [], reviewAccess: nil)
+      let hold = ProductionWork.Kind.inspect.title
+      let key = String(repeating: "d", count: 64)
+      var index = DeskManifest(administration: base.administration,
+        work: [.init(item: parent.id, label: hold, state: .waiting),
+               .init(item: mix.id, label: mix.title, state: .action)],
+        acknowledgments: nil, processingDevices: base.processingDevices,
+        version: 1, id: base.id, title: base.title, items: [parent,mix])
+      index.activity = [parent.id: .init(state: .stalled, since: 1, checked: 10)]
+      index.productionWork = [parent.id: .init(kind: .inspect, state: .failed, due: 10, key: key)]
+      index.executionV1 = [parent.id: .init(revision: parent.revision, phase: .operatorWork,
+        next: hold, since: 1, due: 10)]
+      index.reviewTargetsV1 = [parent.id: mix.id]
+      doc = try DeskStore.manifest(JSONEncoder().encode(index))
+      try checkNextStep(parent, .review, target: mix, status: mix.title)
+      guard checkpointOpen(mix), doc?.assigned(notes, author: Self.author) == [mix],
+            (try? requestWork(parent, key: key)) == nil, notes.isEmpty
+      else { throw ReviewError("A production hold introduced a second action beside the mix review.") }
+      let account = DeskCheckpoint.Answer(outcome: "verify", text: "Two bells.", independent: true)
+      try submitCheckpoint(mix, account, played: ["Full"])
+      guard let sent = checkpointEvent(mix) else { throw ReviewError("The mix review was lost.") }
+      defer { try? FileManager.default.removeItem(at: file("event-" + sent.id + ".json")) }
+      try checkNextStep(parent, .sent, target: mix)
+      guard !checkpointOpen(mix), (try? requestWork(parent, key: key)) == nil, notes.count == 1
+      else { throw ReviewError("A saved mix review revived the old production hold.") }
+    }
+
+    private func checkSharedBallot(_ base: DeskManifest, _ ballot: DeskItem) throws {
+      let savedDoc = doc, savedEvents = notes
+      defer { doc = savedDoc; notes = savedEvents }
+      notes = []
+      func episode(_ number: String, _ name: String) -> DeskItem {
+        DeskItem(id: number, subject: number, title: name, kind: "direction",
+          show: ballot.show, season: ballot.season, episode: number, details: "",
+          revision: number == ballot.episode ? ballot.revision : 3,
+          refs: [], blocks: [.init(id: "line", text: "Find the key.")],
+          questions: nil, decisionMode: nil, media: [], reviewAccess: nil)
+      }
+      let current = episode(ballot.episode, "The Key"), other = episode("E02", "The Cave")
+      let quote = episode("E03", "The Ship")
+      var index = DeskManifest(administration: base.administration,
+        work: [current,other,quote].map { DeskRequest(item: $0.id, label: "Waiting", state: .waiting) }
+          + [.init(item: ballot.id, label: ballot.title, state: .action)],
+        acknowledgments: nil, processingDevices: base.processingDevices,
+        version: 1, id: base.id, title: base.title, items: [current,other,quote,ballot])
+      let ticket = ProductionWork(kind: .casting, state: .overdue, due: 10, key: ballot.id, found: 0, unmatched: 2)
+      index.productionWork = [current.id: ticket, other.id: ticket,
+        quote.id: .init(kind: .archive, state: .overdue, due: 10, key: ballot.id, found: 0, unmatched: 2)]
+      index.executionV1 = [quote.id: .init(revision: quote.revision, phase: .operatorWork,
+        next: "Production needs recording rates.", since: 1, due: 10)]
+      doc = try DeskStore.manifest(JSONEncoder().encode(index))
+      guard nextStep(for: other, at: Date())?.target != ballot
+      else { throw ReviewError("An unlinked episode inferred a casting decision.") }
+      index.reviewTargetsV1 = [current.id: ballot.id, other.id: ballot.id]
+      doc = try DeskStore.manifest(JSONEncoder().encode(index))
+      try checkNextStep(current, .review, target: ballot)
+      try checkNextStep(other, .review, target: ballot)
+      try checkNextStep(quote, .production, target: quote)
+      guard doc?.assigned(notes, author: Self.author) == [ballot] else {
+        throw ReviewError("One shared ballot created duplicate decisions.")
+      }
+      let answer = DeskCheckpoint.Answer(outcome: "verify", picks: ["role":"B2"])
+      try submitCheckpoint(ballot, answer, played: ["role-B2"])
+      guard let event = checkpointEvent(ballot) else { throw ReviewError("Lost the shared ballot.") }
+      defer { try? FileManager.default.removeItem(at: file("event-" + event.id + ".json")) }
+      try checkNextStep(current, .sent, target: ballot)
+      try checkNextStep(other, .sent, target: ballot)
+      guard !checkpointOpen(ballot) else { throw ReviewError("Second parent reopened a saved choice.") }
+      index.reviewTargetsV1 = [other.id: "absent"]
+      guard (try? DeskStore.manifest(JSONEncoder().encode(index))) == nil
+      else { throw ReviewError("Missing review destination accepted.") }
+    }
+
     private func checkCheckpoints(_ base: DeskManifest) throws {
       let savedDoc = doc, savedNotes = notes
       defer { doc = savedDoc; notes = savedNotes }
@@ -374,6 +589,8 @@
         DeskCheckpoint(item("cast", ["role"], ["other-B2"])) == nil,
         DeskCheckpoint(item("mix", ["outcome"], ["Full"])) == nil
       else { throw ReviewError("Invalid checkpoint mapping.") }
+      try checkMixNavigation(base, mix.item)
+      try checkSharedBallot(base, cast.item)
       var answer = DeskCheckpoint.Answer()
       answer.viewed = ["c001", "c002"]
       guard cuts.unmarkedCuts(answer) == ["c001"] else { throw ReviewError("Batch included a focus cut.") }
@@ -2145,6 +2362,7 @@
             setBackground(true)
             guard backgroundEnabled else { throw ReviewError("Missing background access.") }
             let fixture = DeskDrive.network
+            try checkDriveMediaRepair()
             let binding = DriveLibrary(drive: DeskDrive(client: "test", folder: "selected", refresh: "test"),
               writable: true, replyID: "slot")
             guard !DriveLibrary.validID("../elsewhere"), !DriveLibrary.reviewName("secret.wav"),
@@ -2400,6 +2618,7 @@
             try add(producer, action: "decision", text: clean.text, anchor: clean.anchor)
             guard let vote = notes.first, vote.item == producer.id, decisionStatus(producer) != nil
             else { throw ReviewError("Producer save did not retire the action.") }
+            try checkStageNavigation(assigned, producer, vote)
             try FileManager.default.removeItem(at: file("event-"+vote.id+".json"))
             notes.removeFirst()
             doc?.producerStages = [producer.id: []]

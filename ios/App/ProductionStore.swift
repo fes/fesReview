@@ -946,7 +946,7 @@ struct ProductionWork: Codable, Equatable {
       case .changes: "Review the requested changes"
       case .conflict: "Reconcile conflicting decisions"
       case .script: "Prepare the revised script"
-      case .inspect: "Resolve the production hold"
+      case .inspect: "Production check"
       }
     }
   }
@@ -1045,7 +1045,7 @@ struct ProductionWork: Codable, Equatable {
   var reviewerAction: Bool {
     guard dispatchStage == nil, shotStage == nil, key != nil, acceptedAt == nil, raised == nil, state != .claimed, state != .failed, state != .queued,
           overrunCue == nil else { return false }
-    if isArchive { return state == .open || found != nil }
+    if isArchive { return requestedAt == nil && (state == .open || found != nil) }
     if kind == .scenes { return state != .open && boardReview != nil }
     return (kind == .preview || kind == .mix) && state == .open
   }
@@ -1097,7 +1097,7 @@ struct ProductionWork: Codable, Equatable {
     return count + (found == 0 ? " New recordings are needed." : " Production needs to verify the matches.")
   }
   var button: String {
-    if shotStage != nil || acceptedAt != nil { return "Follow up with production" }
+    if shotStage != nil || acceptedAt != nil || (isArchive && requestedAt != nil) { return "Follow up with production" }
     if raised == nil && state != .claimed {
       if kind == .scenes, let boardReview {
         if boardReview != .pass { return "Request feedback review" }
@@ -1306,6 +1306,24 @@ extension ExecutionSummary {
 
 struct DeskManifest: Codable {
   var executionV1: [String: ExecutionSummary]? = nil
+  // A route locates the review. Only the assignment and device permissions enable a decision.
+  var reviewTargetsV1: [String: String]? = nil
+  func reviewTarget(_ parent: DeskItem) -> DeskItem? {
+    guard let id = reviewTargetsV1?[parent.id], id != parent.id, parent.kind == "direction",
+      parent.decisionMode == nil, requests[parent.id]?.state == .waiting,
+      let state = requests[id]?.state, state == .action || state == .history,
+      let card = items.first(where: { $0.id == id }), card.kind == "direction",
+      parent.show == card.show, parent.season == card.season, !parent.episode.isEmpty,
+      !items.contains(where: { $0.subject == card.subject && $0.revision > card.revision })
+    else { return nil }
+    if let form = DeskCheckpoint(card) {
+      if card.episode == parent.episode { return card.revision == parent.revision ? card : nil }
+      return form.kind == .cast && !card.episode.isEmpty ? card : nil
+    }
+    guard !card.isCheckpoint, card.decisionMode == .stage, !card.isEvidence,
+          card.episode == parent.episode, card.revision == parent.revision else { return nil }
+    return card
+  }
   var artworkReviews: [String: ArtworkReview]? = nil
   var productionWork: [String: ProductionWork]? = nil
   func preview(for row: DeskItem) -> DeskItem? {
@@ -1522,6 +1540,9 @@ struct DeskStore {
               && ids.count <= lines.count && Set(ids).isSubset(of: lines)
           }) else { throw bad }
       }
+    }
+    for (id, _) in doc.reviewTargetsV1 ?? [:] {
+      guard let parent = doc.items.first(where: { $0.id == id }), doc.reviewTarget(parent) != nil else { throw bad }
     }
     for (id, step) in doc.executionV1 ?? [:] {
       guard requests[id]?.state == .waiting, let row = doc.items.first(where: { $0.id == id }),
@@ -2063,12 +2084,22 @@ final class ProductionDesk: ObservableObject {
   func open(_ item: DeskItem, navigate: Bool = true) async {
     let transfer = !available(item) ? BackgroundTransfer.hold("Download review") : nil
     defer { transfer?.finish() }
-    if !available(item), usesDrive, let id = doc?.id {
-      guard !busy, doc?.items.contains(item) == true else { return }
+    if usesDrive, !item.media.isEmpty, let id = doc?.id {
+      guard !busy, doc?.items.contains(item) == true else {
+        error = busy ? "A transfer is in progress. Open this review when it finishes." : "Sync and open the current review."
+        return
+      }
       busy = true
       defer { busy = false }
-      do { try await DriveLibrary.load(id).media(item, root: root) }
-      catch { self.error = error.localizedDescription; return }
+      let generation = sendingGeneration
+      do {
+        try await DriveLibrary.openMedia(item, root: root, state: doc?.requests[item.id]?.state) {
+          guard self.sendingGeneration == generation, self.doc?.id == id, self.doc?.items.contains(item) == true
+          else { throw CancellationError() }
+          return Set(self.notes.flatMap(\.attachments))
+        }
+        guard generation == sendingGeneration, doc?.id == id, doc?.items.contains(item) == true else { return }
+      } catch { self.error = error.localizedDescription; return }
     }
     if !available(item) && indexOnly, let id = doc?.id, let grant = ReviewLibraryFolder.saved(id) {
       guard !busy, doc?.items.contains(item) == true else { return }
@@ -2979,6 +3010,7 @@ extension ProductionDesk {
   }
 
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
+    if let next = nextStep(for: item, at: date) { return next.lane }
     if let step = boardHandoff(item) {
       if boardFollowUp(item) != nil { return .sent }
       return step.display(at: date)
@@ -3242,6 +3274,8 @@ extension ProductionDesk {
   func requestWork(_ row: DeskItem, key: String, approvingCopy: Bool = false) throws {
     guard doc?.items.contains(row) == true, mayDeliver(row), doc?.requests[row.id]?.state == .waiting,
           let step = currentWork(row), step.key == key,
+          doc?.reviewTargetsV1?[row.id] == nil,
+          !(step.isArchive && nextStep(for: row, at: Date()) != nil),
           !(step.kind == .scenes && step.state == .open),
           approvingCopy == (step.kind == .preview && step.state == .open),
           !scriptHeld(row) || step.kind == .script, workEvent(row, key: key) == nil else {

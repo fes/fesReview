@@ -316,7 +316,7 @@ When every cue has a choice, **Ready to submit** replaces the audition prompt. *
 
 ### Owner controls and recovery
 
-Open **My Reviews → … → Users & Permissions** on a receiver-enrolled owner device. Choose a device and a show or episode. An episode setting takes precedence over a show setting. Inherit removes the selected override. A cap constrains future recording orders across the episode. It never authorizes a purchase. Check Recent changes after syncing. Drive file sharing is managed separately.
+Open **… → Users & Permissions** from the production library on a receiver-enrolled owner device. Choose a device and a show or episode. An episode setting takes precedence over a show setting. Inherit removes the selected override. A cap constrains future recording orders across the episode. It never authorizes a purchase. Check Recent changes after syncing. Drive file sharing is managed separately.
 
 A rate-limited order lists saved and missing readings. Retry sends a request for the missing readings only. If the receiver cannot reconcile provider history, leave generation on hold. When all receipts exist, Resume audio checks uses the local recordings.
 

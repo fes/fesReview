@@ -27,14 +27,22 @@ def separate(*paths):
             )
 
 
-def shared_write(target, source, *, previous=None):
+def shared_write(target, source, *, previous=None, defer_media=False):
     """Cloud providers need same-directory rename instead of hard links."""
+    if defer_media:
+        r.need(isinstance(source, Path) and source.name == target.name
+               and re.fullmatch(r.BLOB, target.name) and not source.is_symlink()
+               and not target.is_symlink(), "Check deferred media")
+        if not source.exists():
+            return
     expected = (
         r.digest(source)
         if isinstance(source, Path)
         else hashlib.sha256(source).hexdigest()
     )
     if re.fullmatch(r.BLOB, target.name):
+        if defer_media and expected != target.stem:
+            return
         r.need(target.stem == expected, "Media digest changed")
     r.need(not target.is_symlink(), "Linked destination")
     if target.exists() and r.digest(target) == expected:
@@ -115,6 +123,27 @@ def publication_media(root, doc):
     return files
 
 
+def deferred_media(doc):
+    """Only explicitly staged work can defer unneeded catalog copies."""
+    if "work" not in doc:
+        return set()
+    required = {w["item"] for w in doc["work"] if w["state"] == "action"}
+    required.update(t["preview"] for t in doc.get("productionWork", {}).values()
+                    if "preview" in t and "boardReview" not in t)
+    for review in doc.get("artworkReviews", {}).values():
+        for row in review["rows"]:
+            if "choice" not in row:
+                required.add(row["gallery"])
+                required.update(v["gallery"] for v in row.get("previous", []))
+    all_names, needed = set(), set()
+    for row in doc["items"]:
+        names = {m["file"] for m in row["media"]}
+        all_names.update(names)
+        if row["id"] in required:
+            needed.update(names)
+    return all_names - needed
+
+
 def publish(root, shared):
     """Explicit operator step. Never publish local events, notes, secrets or loose files."""
     separate(root, shared)
@@ -139,8 +168,10 @@ def publish(root, shared):
     else:
         r.need(shared.parent.is_dir(), "Connect the provider before publishing")
         shared.mkdir(mode=0o700)
+    deferred = deferred_media(doc)
     for name in sorted(files):
-        shared_write(shared / name, root / name)
+        # A temporary gap never enters the permanent withdrawal ledger.
+        shared_write(shared / name, root / name, defer_media=name in deferred)
     shared_write(shared / "production.json", raw, previous=previous)
     return len(doc["items"])
 

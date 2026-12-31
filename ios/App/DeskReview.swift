@@ -3984,7 +3984,7 @@ private struct DeskAudioRoom: View {
     }.buttonStyle(.borderless)
   }
 
-  @ViewBuilder private func takeButtons(_ line: AudioDeskOffer.Line, key: String, chosen: String?) {
+  @ViewBuilder private func takeButtons(_ line: AudioDeskOffer.Line, key: String, chosen: String?) -> some View {
         Button(player.active == key ? (player.playing ? "Pause" : "Resume") : "Play",
                systemImage: player.active == key && player.playing ? "pause.fill" : "play.fill") {
           begin(line.number)

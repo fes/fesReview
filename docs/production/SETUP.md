@@ -409,7 +409,11 @@ the next production task. Sync to see a later result without voting again.
 
 The optional executionV1 map is read-only. Each key identifies a waiting
 direction item. Each entry carries its revision, phase, a short next step
-and Unix seconds for since and due. Omit the map on older exchanges.
+and Unix seconds for since and due. Include the concrete dependency and
+responsible party in the next step. My Work, Browse and the episode show
+this report after a checkpoint closes or production takes over a recording
+or casting search. Use the operator phase for a production dependency.
+Reserve verification for an actual check. Omit the map on older exchanges.
 Managed libraries must refresh through their receiver, which stages the
 new index and restores verified results before replacing the old index.
 
@@ -440,7 +444,7 @@ On the direct Google Drive connection, the [Production screen](../../ios/README.
 }
 ```
 
-The heading summarizes activity at the report time. Only a running assignment confirms pickup. Queued work awaits pickup. For waiting assignments, name the dependency and who can resolve it. Put the last finished step in the title and the next owner and action in the next field. Completed groups appear in History. Several assignments can refer to one episode.
+The heading summarizes activity at the report time. Only a running assignment confirms pickup. Queued work awaits pickup. For waiting assignments, name the dependency and who can resolve it. Put the last finished step in the title and the next owner and action in the next field. Completed groups appear in History. Several assignments can refer to one episode. When all reported steps are complete, open Browse for the current episode status.
 
 On active reports, use the optional `returns` object for saved responses. Include all three counts, each from zero to 1,000,000. Count earlier editions under `prior`, applications awaiting confirmation under `unverified` and holds under `held`. Exclude these records from lanes and assignment totals. Older reports can include checks on saved responses in their lanes. A previous report cannot confirm current activity. Refresh to check for updates.
 

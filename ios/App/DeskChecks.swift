@@ -449,7 +449,8 @@
       guard work.count == (shared ? 0 : 1), browse.count == 1,
             (work + browse).allSatisfy({ row in
               row.episode.title == parent.title && row.status == next.status &&
-                row.lane == expected && row.focus?.target == target && row.focus?.lane == expected
+                row.lane == expected && row.focus?.target == target && row.focus?.lane == expected &&
+                row.focus?.status == next.status && row.focus?.detail == next.detail
             })
       else { throw ReviewError("My Work and Browse do not point to the same task for \(parent.id).") }
       let group = browse[0].episode
@@ -570,6 +571,18 @@
       guard sent.text.contains(timecode(1.7)), nextStep(for: parent, at: Date())?.detail == revision,
             productionPhase(parent, at: Date()) == .production, !checkpointOpen(mix)
       else { throw ReviewError("A returned edit hid the next production action.") }
+      try checkNextStep(parent, .production, target: parent, status: revision)
+      // A saved answer and a previous activity sample must not obscure the
+      // current handoff or bring the answer back into the review queue.
+      returned.activity = [parent.id: .init(state: .checking, since: 1, checked: 2)]
+      for phase in [ExecutionSummary.Phase.operatorWork, .verify, .reconcile, .retry] {
+        let report = ExecutionSummary(revision: parent.revision, phase: phase,
+          next: "The sound editor needs the replacement take.", since: 10, due: 20)
+        returned.executionV1 = [parent.id: report]
+        doc = try DeskStore.manifest(JSONEncoder().encode(returned))
+        try checkNextStep(parent, report.display(at: Date()), target: parent, status: report.productionReport)
+        guard !checkpointOpen(mix), notes.count == 1 else { throw ReviewError("A handoff reopened a decision.") }
+      }
     }
 
     private func checkSharedBallot(_ base: DeskManifest, _ ballot: DeskItem, exception: DeskItem) throws {
@@ -648,6 +661,15 @@
       doc = try DeskStore.manifest(JSONEncoder().encode(index))
       guard nextStep(for: other, at: Date())?.target != ballot
       else { throw ReviewError("An unlinked episode inferred a casting decision.") }
+      let casting = "Production needs permission to use the selected voice."
+      index.executionV1?[other.id] = .init(revision: other.revision, phase: .operatorWork,
+        next: casting, since: 1, due: 10)
+      index.activity = [other.id: .init(state: .checking, since: 1, checked: 2)]
+      doc = try DeskStore.manifest(JSONEncoder().encode(index))
+      try checkNextStep(other, .production, target: other, status: casting)
+      guard nextStep(for: other, at: Date())?.detail == casting else {
+        throw ReviewError("The inventory check hid the current casting dependency.")
+      }
       index.reviewTargetsV1 = [current.id: ballot.id, other.id: ballot.id]
       doc = try DeskStore.manifest(JSONEncoder().encode(index))
       try checkNextStep(current, .review, target: ballot)
@@ -1815,7 +1837,7 @@
         try replacing("queued").summary(previous: false).detail?.contains("no confirmed pickup") == true,
         try replacing("running").summary(previous: false).heading == "Work in progress",
         try replacing("running").summary(previous: true).heading == "Previous report · Work in progress",
-        try replacing("complete").summary(previous: false).detail == nil,
+        try replacing("complete").summary(previous: false).detail?.contains("Browse") == true,
         try replacing("review").summary(previous: false).detail?.contains("My Work") == true
       else { throw ReviewError("Misleading worker pickup summary.") }
       func withReturns(_ fields: String) throws -> ProductionReport.Snapshot {
@@ -1824,7 +1846,8 @@
       let groups = try withReturns(#""prior":9,"held":2,"unverified":3"#)
       var closed = try replacing("complete")
       closed.returns = groups.returns
-      guard closed.summary(previous: false).heading == "No active assignments",
+      guard closed.summary(previous: false).heading == "No active assignments reported",
+        closed.summary(previous: true).detail == nil,
         groups.returns?.count == 14, groups.totals == report.totals,
         groups.areas(completed: false).count == 2, groups.areas(completed: true).isEmpty,
         try replacing("complete").areas(completed: false).isEmpty,

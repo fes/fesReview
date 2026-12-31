@@ -109,7 +109,7 @@ struct ProductionReport: Decodable {
         case .running: title = "Work in progress"
         case .queued: title = "Waiting for pickup"
         case .waiting: title = "Waiting on prerequisites"
-        case .complete: title = "No active assignments"
+        case .complete: title = "No active assignments reported"
         case nil: title = lanes.isEmpty ? "No work areas reported" : "No assignments reported"
         }
         if counts[.review] != nil {
@@ -118,6 +118,8 @@ struct ProductionReport: Decodable {
           detail = "Queued assignments have no confirmed pickup."
         } else if counts[.waiting] != nil && counts[.running] == nil && counts[.repair] == nil {
           detail = "No tasks running or queued."
+        } else if state == .complete {
+          detail = "Completed assignments are individual steps. Open Browse for episode status."
         } else {
           detail = nil
         }

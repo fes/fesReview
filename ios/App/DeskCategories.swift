@@ -347,6 +347,14 @@ struct DeskNextStep {
   let lane: DeskActivity.Display
   let status, detail: String
   let target: DeskItem?
+
+  // My Work shows status. The episode and item also show detail. Give all
+  // three the current report, which DeskStepLabel renders only once.
+  static func progress(_ step: ExecutionSummary, for item: DeskItem, at date: Date) -> Self {
+    let report = step.productionReport
+    return Self(lane: step.display(at: date), status: report, detail: report, target: item)
+  }
+
   var button: String {
     switch lane {
     case .review:
@@ -439,7 +447,7 @@ extension ProductionDesk {
         return DeskNextStep(lane: .review, status: title, detail: detail, target: card)
       }
       if card.isCheckpoint, let step, step.revision == item.revision, step.phase != .review {
-        return DeskNextStep(lane: step.display(at: date), status: step.phase.title, detail: step.next, target: item)
+        return .progress(step, for: item, at: date)
       }
       if review || work?.isArchive == true {
         return DeskNextStep(lane: .production, status: "Review closed",
@@ -449,10 +457,7 @@ extension ProductionDesk {
     if let work, work.isArchive, let step = doc.productionStep(item), work.found != nil,
        work.state != .failed, work.state != .queued, work.reviewCard == nil,
        doc.steps?[item.id]?.assignment?.mobile == nil, doc.steps?[item.id]?.assignment?.generation == nil {
-      let estimate = work.kind == .archive && (work.unmatched ?? 0) > 0
-      return DeskNextStep(lane: step.display(at: date),
-        status: estimate && step.phase == .operatorWork ? step.next : step.phase.title,
-        detail: step.next, target: item)
+      return .progress(step, for: item, at: date)
     }
     if let work, work.isArchive, work.requestedAt != nil, work.state != .failed, !review {
       return DeskNextStep(lane: .production, status: "Request received",

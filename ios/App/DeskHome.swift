@@ -391,7 +391,7 @@ struct DeskHome: View {
               Button { showingSystem = true } label: {
                 Label("Production", systemImage: "cpu")
                   .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
-              }.accessibilityHint("Show workers, queues and next actions")
+              }.accessibilityHint("Show work areas, queues and saved responses")
             }
           }.padding(.horizontal)
           Picker("Section", selection: $tab) {

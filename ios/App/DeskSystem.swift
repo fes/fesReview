@@ -46,10 +46,26 @@ struct ProductionReport: Decodable {
     let tasks: [Group]
   }
 
+  // Receiver bookkeeping is separate from episode assignments. Only the
+  // publisher can make this distinction, never infer it from a lane name.
+  struct Returns: Decodable {
+    let prior, unverified, held: Int
+    var valid: Bool { [prior, unverified, held].allSatisfy { (0...1_000_000).contains($0) } }
+    var count: Int { prior + unverified + held }
+  }
+
   struct Snapshot: Decodable {
     let checked: Int
     let mode: Mode
     let lanes: [Lane]
+    var returns: Returns?
+
+    func areas(completed: Bool) -> [Lane] {
+      lanes.compactMap { lane in
+        let tasks = lane.tasks.filter { ($0.state == .complete) == completed }
+        return tasks.isEmpty ? nil : Lane(name: lane.name, tasks: tasks)
+      }
+    }
 
     var valid: Bool {
       func label(_ value: String, limit: Int) -> Bool {
@@ -57,7 +73,8 @@ struct ProductionReport: Decodable {
           value.unicodeScalars.count <= limit &&
           value.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
       }
-      return (1...253402300799).contains(checked) && (mode == .active || lanes.isEmpty) &&
+      return (1...253402300799).contains(checked) && (mode == .active || (lanes.isEmpty && returns == nil)) &&
+        returns?.valid != false &&
         lanes.count <= 64 &&
         Set(lanes.map(\.name)).count == lanes.count && lanes.allSatisfy { lane in
           label(lane.name, limit: 80) && lane.tasks.count <= 256 && lane.tasks.allSatisfy {
@@ -81,26 +98,36 @@ struct ProductionReport: Decodable {
       case .degraded:
         return (heading + "System degraded", "exclamationmark.triangle", previous ? nil : "Ask production to check the receiver.", .orange)
       case .active:
-        guard !lanes.isEmpty else { return (heading + "No workers reported", "questionmark.circle", nil, .secondary) }
         let counts = totals
-        let running = counts[.running] != nil
+        let title: String
         let detail: String?
-        if counts[.repair] != nil {
-          detail = "See the repair steps below."
-        } else if counts[.queued] != nil {
-          detail = counts[.waiting] == nil ? "Queued work has no confirmed pickup." :
-            "Queued work has no confirmed pickup. Waiting work depends on another step."
-        } else if counts[.waiting] != nil {
-          detail = "Waiting work depends on another step. See the waiting assignments below."
+        if counts[.running] != nil {
+          title = "Work in progress"
+        } else if counts[.repair] != nil {
+          title = "Production needs repair"
         } else if counts[.review] != nil {
-          detail = "See the review assignments below."
+          title = "Review requested"
+        } else if counts[.queued] != nil {
+          title = "Waiting for pickup"
+        } else if counts[.waiting] != nil {
+          title = "Waiting on prerequisites"
+        } else if counts[.complete] != nil {
+          title = "Reported work complete"
+        } else {
+          title = lanes.isEmpty ? "No work areas reported" : "No assignments reported"
+        }
+        if counts[.review] != nil {
+          detail = "Check My Work for assigned reviews."
+        } else if counts[.queued] != nil {
+          detail = "Queued assignments have no confirmed pickup."
+        } else if counts[.waiting] != nil && counts[.running] == nil && counts[.repair] == nil {
+          detail = "No tasks running or queued."
         } else {
           detail = nil
         }
-        let repair = counts[.repair] != nil
-        let title = running ? "Running tasks reported" : "No running tasks reported"
-        return (heading + title, repair ? "exclamationmark.triangle" : (running ? "play.circle" : "tray"),
-          previous ? nil : detail, previous ? .secondary : (repair ? .orange : (running ? .accent : .secondary)))
+        let state: Status? = [.repair, .review, .running, .queued, .waiting, .complete].first { counts[$0] != nil }
+        return (heading + title, state?.icon ?? "tray", previous ? nil : detail,
+                previous ? .secondary : state?.color ?? .secondary)
       }
     }
 
@@ -161,16 +188,41 @@ struct DeskSystem: View {
           let warning = snapshot.warning(at: now)
           let previous = warning != nil || desk.systemIssue != nil
           overview(snapshot, warning: warning, previous: previous)
-          ForEach(snapshot.lanes, id: \.name) { worker in
+          ForEach(snapshot.areas(completed: false), id: \.name) { area in
             Section {
-              if worker.tasks.isEmpty {
-                Label(previous ? "Previously idle" : "Idle", systemImage: "pause.circle").foregroundStyle(.secondary)
-              }
-              ForEach(Array(worker.tasks.enumerated()), id: \.offset) { _, task in
-                assignment(task, previous: previous)
-              }
+              assignments(area, previous: previous)
             } header: {
-              Text(verbatim: worker.name).font(.headline).foregroundStyle(.primary).textCase(nil)
+              Text(verbatim: area.name).font(.headline).foregroundStyle(.primary).textCase(nil)
+            }.listRowBackground(Color.panel)
+          }
+          if let returns = snapshot.returns, returns.count > 0 {
+            Section {
+              LabeledContent("Earlier editions", value: returns.prior.formatted())
+              LabeledContent("Application unconfirmed", value: returns.unverified.formatted())
+              LabeledContent("On hold", value: returns.held.formatted())
+            } header: {
+              Text(previous ? "Previous report · Saved responses" : "Saved responses")
+            } footer: {
+              Text("Production checks saved responses separately. No resubmission needed.")
+            }.listRowBackground(Color.panel)
+          }
+          let history = snapshot.areas(completed: true)
+          if !history.isEmpty {
+            Section {
+              DisclosureGroup(previous ? "Previous report · History" : "History") {
+                ForEach(history, id: \.name) { area in
+                  Text(verbatim: area.name).font(.headline)
+                  assignments(area, previous: previous)
+                }
+              }
+            }.listRowBackground(Color.panel)
+          }
+          let idle = snapshot.lanes.filter { $0.tasks.isEmpty }
+          if !idle.isEmpty {
+            Section {
+              DisclosureGroup(previous ? "Previously idle" : "Idle work areas") {
+                ForEach(idle, id: \.name) { area in Text(verbatim: area.name) }
+              }
             }.listRowBackground(Color.panel)
           }
         } else if desk.productionSystemRefresh != nil {
@@ -241,7 +293,8 @@ struct DeskSystem: View {
         VStack(alignment: .leading, spacing: 10) {
           Text(previous ? "Assignments by status · Previous report" : "Assignments by status")
             .font(.subheadline.weight(.medium))
-          Text("An episode can have several assignments, including checks on saved responses.")
+          Text(report.returns == nil ? "An episode can have several assignments, including checks on saved responses." :
+            "An episode can have several assignments. Saved responses are counted separately.")
             .font(.footnote).foregroundStyle(.secondary)
           LazyVGrid(columns: [GridItem(.adaptive(minimum: columnWidth))], spacing: 12) {
             ForEach(ProductionReport.Status.allCases, id: \.self) { state in
@@ -258,11 +311,18 @@ struct DeskSystem: View {
         }.padding(.vertical, 4)
       }
     } footer: {
-      if !report.lanes.isEmpty {
-        let label = previous ? "Previous report · Workers" : "Workers"
-        Text("\(label) · \(report.lanes.count)").font(.subheadline.weight(.medium))
+      let count = report.areas(completed: false).count
+      if count > 0 {
+        let label = previous ? "Previous report · Work areas" : "Work areas"
+        Text("\(label) · \(count)").font(.subheadline.weight(.medium))
       }
     }.listRowBackground(Color.panel)
+  }
+
+  private func assignments(_ area: ProductionReport.Lane, previous: Bool) -> some View {
+    ForEach(Array(area.tasks.enumerated()), id: \.offset) { _, task in
+      assignment(task, previous: previous)
+    }
   }
 
   private func assignment(_ task: ProductionReport.Group, previous: Bool) -> some View {
@@ -271,7 +331,7 @@ struct DeskSystem: View {
       Label("\(status) · \(task.count)", systemImage: task.state.icon)
         .font(.subheadline.bold()).foregroundStyle(previous ? Color.secondary : task.state.color)
       Text(verbatim: task.title)
-      if !previous {
+      if !previous && task.state != .complete {
         Text("Next · \(task.next)").font(.subheadline).foregroundStyle(.secondary)
       }
     }.padding(.vertical, 4).accessibilityElement(children: .combine)

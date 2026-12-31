@@ -12,7 +12,11 @@ The app uses SwiftUI and Apple frameworks. Xcode resolves [ZIPFoundation](https:
 
 ## Check production across episodes
 
-On a paired owner administrator device, tap **Production** beside the connection status. Check the last report time, then read the assignment totals and each worker’s next action. One episode can have several assignments. An active system can have zero assignments running. A worker with an empty queue is idle.
+On a paired owner administrator device, tap **Production** beside the connection status. Check the last report time, then read the assignment totals and each work area’s next action. Only **Running** confirms pickup. One episode can have several assignments. Expand **History** for completed work.
+
+When available, **Saved responses** groups earlier editions, unconfirmed applications and holds separately from assignments. No resubmission is needed. Older reports can include these checks in the assignment totals.
+
+To answer a shared exception, open the proposal once in **My Work** or from any linked episode in **Browse**. Read its scope and include a note. **Verify** confirms the stated private proposal only. **Request changes** asks for revision and **Hold** pauses the proposal.
 
 This read-only screen uses the existing direct Google Drive connection. It checks for a new report on opening, then every 45 seconds while visible in the foreground. Use **Refresh** to check sooner. A report five minutes old is marked out of date. If access has changed, return to the library and sync to check your permissions. A missing report says nothing about whether workers are running.
 

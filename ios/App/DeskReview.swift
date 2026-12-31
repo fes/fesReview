@@ -762,7 +762,7 @@ struct DeskReview: View {
           .buttonStyle(.borderedProminent).disabled(desk.busy)
       } else if next.lane == .stalled, let work = desk.currentWork(item),
         let key = work.key, desk.mayDeliver(item), work.raised == nil, !work.isArchive, !desk.scriptHeld(item),
-        desk.doc?.reviewTargetsV1?[item.id] == nil {
+        desk.doc?.reviewTarget(item) == nil {
         if let event = desk.workEvent(item, key: key) {
           Text(desk.transferStatus(event))
         } else {

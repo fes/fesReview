@@ -386,7 +386,7 @@ extension ProductionDesk {
     let linked = doc.reviewTarget(item)
     var target = linked
     let review = step?.revision == item.revision && step?.phase == .review
-    if review && target == nil && doc.reviewTargetsV1?[item.id] == nil {
+    if review && target == nil && doc.reviewTargetsV1?[item.id] == nil && doc.groupedReviewTargetsV1?[item.id] == nil {
       // Compatibility with older snapshots. Never guess across editions or episodes.
       let requests = doc.requests
       let matches = doc.items.filter {
@@ -431,6 +431,7 @@ extension ProductionDesk {
         let detail: String
         switch DeskCheckpoint(card)?.kind {
         case .mix: detail = "Play the full recording, then submit your assessment."
+        case .exception: detail = "Review the proposal, choose an outcome and include a note."
         case .cast: detail = card.title
         case .cuts: detail = "Compare the images and mark each cut before submitting."
         default: detail = "Review the material and submit your decision."

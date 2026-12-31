@@ -397,6 +397,12 @@ struct CheckpointReview: View {
           Text("Hold").tag("hold")
         }.labelsHidden().pickerStyle(.menu)
       }
+      if form.kind == .exception {
+        Text(answer.outcome == "changes" ? "Ask production to revise this proposal." :
+          answer.outcome == "hold" ? "Pause this proposal until you give new direction." :
+          "Verify confirms only this private proposal. It grants no spending, licensing or release rights.")
+          .font(.footnote)
+      }
       if form.kind == .mix {
         Text(answer.outcome == "changes" ? "Send feedback for a revised edit. This keeps the review on hold." :
           answer.outcome == "hold" ? "Pause the review and explain why." :
@@ -422,6 +428,7 @@ struct CheckpointReview: View {
     }
     if form.outcome(answer) != "verify" || (form.kind != .cuts && form.kind != .cast) {
       let prompt = answer.outcome == "recast" ? "Direction for the new auditions (optional)" :
+        form.kind == .exception ? "Your note is required." :
         form.kind == .reading ? "Retell what happened in your own words." :
         form.kind == .mix ? "Describe what you heard and any concerns." : "Explain your assessment."
       Text(prompt)

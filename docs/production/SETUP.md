@@ -417,6 +417,7 @@ On the direct Google Drive connection, the [Production screen](../../ios/README.
   "productionSystemV1": {
     "checked": 1800000000,
     "mode": "active",
+    "returns": {"prior": 2, "unverified": 1, "held": 0},
     "lanes": [
       {"name": "Mix", "tasks": [
         {"state": "queued", "count": 2, "title": "Dialogue edits", "next": "Pick up the oldest edit."}
@@ -427,8 +428,15 @@ On the direct Google Drive connection, the [Production screen](../../ios/README.
 }
 ```
 
-The heading summarizes worker activity at the report time. Only a running assignment confirms pickup. Queued work awaits pickup. Waiting work depends on another step. Counts include checks on saved responses, so several assignments can refer to one episode. A previous report cannot confirm current activity. Refresh to check for updates.
+The heading summarizes activity at the report time. Only a running assignment confirms pickup. Queued work awaits pickup. For waiting assignments, name the dependency and who can resolve it. Put the last finished step in the title and the next owner and action in the next field. Completed groups appear in History. Several assignments can refer to one episode.
 
-Use the exact library ID and the actual observation time in Unix seconds. Publish one complete file on state changes and check periodically for missed updates. Keep the same file when a check fails, so its original timestamp remains visible. A successful check may report `paused` or `degraded` with an empty lanes array. Only `active` reports describe individual workers.
+On active reports, use the optional `returns` object for saved responses. Include all three counts, each from zero to 1,000,000. Count earlier editions under `prior`, applications awaiting confirmation under `unverified` and holds under `held`. Exclude these records from lanes and assignment totals. Older reports can include checks on saved responses in their lanes. A previous report cannot confirm current activity. Refresh to check for updates.
 
-Use up to 64 unique worker names, each with up to 256 assignment groups. An empty task list means idle. Each group has a state of `running`, `queued`, `waiting`, `repair`, `review` or `complete` and a positive assignment count up to 1,000,000. Reserve running for confirmed starts. Use single-line plain text up to 80 characters for name, 160 for title and 360 for next. Keep the entire report at or below 128 KiB. The app checks the current index checksum and the report checksum before showing updates. If the index changed, sync the library first.
+Use the exact library ID and the actual observation time in Unix seconds. Publish one complete file on state changes and check periodically for missed updates. Keep the same file when a check fails, so its original timestamp remains visible. A successful check may report `paused` or `degraded` with an empty lanes array. Only `active` reports describe work areas and saved responses.
+
+Use up to 64 unique work area names, each with up to 256 assignment groups. An empty task list means idle. Each group has a state of `running`, `queued`, `waiting`, `repair`, `review` or `complete` and a positive assignment count up to 1,000,000. Reserve running for confirmed starts. Use single-line plain text up to 80 characters for name, 160 for title and 360 for next. Keep the entire report at or below 128 KiB. The app checks the current index checksum and the report checksum before showing updates. If the index changed, sync the library first.
+
+
+### Shared review links
+
+A waiting episode can link to a review card by item ID in `reviewTargetsV1`. For a shared exception or casting review, set a direct link from the primary episode at the same revision. Map each companion episode ID to the same card ID in `groupedReviewTargetsV1`. All episodes must share a show and season. Remove companion links when a card retires. The app ignores unresolved companion links. Links provide navigation only. The card assignment and device permissions still govern submission. For an exception, state the proposal and scope explicitly. Verify requires a note and confirms only the private proposal.

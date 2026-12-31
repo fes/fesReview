@@ -1342,14 +1342,28 @@ struct DeskManifest: Codable {
   var executionV1: [String: ExecutionSummary]? = nil
   // A route locates the review. Only the assignment and device permissions enable a decision.
   var reviewTargetsV1: [String: String]? = nil
+  var groupedReviewTargetsV1: [String: String]? = nil
   func reviewTarget(_ parent: DeskItem) -> DeskItem? {
-    guard let id = reviewTargetsV1?[parent.id], id != parent.id, parent.kind == "direction",
+    let direct = reviewTargetsV1?[parent.id]
+    guard let id = direct ?? groupedReviewTargetsV1?[parent.id], id != parent.id, parent.kind == "direction",
       parent.decisionMode == nil, requests[parent.id]?.state == .waiting,
       let state = requests[id]?.state, state == .action || state == .history,
       let card = items.first(where: { $0.id == id }), card.kind == "direction",
       parent.show == card.show, parent.season == card.season, !parent.episode.isEmpty,
       !items.contains(where: { $0.subject == card.subject && $0.revision > card.revision })
     else { return nil }
+    if direct == nil {
+      // A companion link can only navigate to a checkpoint already anchored
+      // to its primary edition. A retired companion must not prevent sync.
+      guard !card.episode.isEmpty, card.episode != parent.episode,
+        let form = DeskCheckpoint(card), form.kind == .exception || form.kind == .cast,
+        items.contains(where: { primary in
+          primary.show == card.show && primary.season == card.season &&
+          primary.episode == card.episode && primary.revision == card.revision &&
+          reviewTargetsV1?[primary.id] == id && requests[primary.id]?.state == .waiting
+        }) else { return nil }
+      return card
+    }
     if let form = DeskCheckpoint(card) {
       if card.episode == parent.episode { return card.revision == parent.revision ? card : nil }
       return form.kind == .cast && !card.episode.isEmpty ? card : nil
@@ -3447,7 +3461,7 @@ extension ProductionDesk {
   func requestWork(_ row: DeskItem, key: String, approvingCopy: Bool = false) throws {
     guard doc?.items.contains(row) == true, mayDeliver(row), doc?.requests[row.id]?.state == .waiting,
           let step = currentWork(row), step.key == key,
-          doc?.reviewTargetsV1?[row.id] == nil,
+          doc?.reviewTarget(row) == nil,
           !(step.isArchive && nextStep(for: row, at: Date()) != nil),
           !(step.kind == .scenes && step.state == .open),
           approvingCopy == (step.kind == .preview && step.state == .open),

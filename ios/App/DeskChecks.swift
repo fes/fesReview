@@ -572,7 +572,7 @@
       else { throw ReviewError("A returned edit hid the next production action.") }
     }
 
-    private func checkSharedBallot(_ base: DeskManifest, _ ballot: DeskItem) throws {
+    private func checkSharedBallot(_ base: DeskManifest, _ ballot: DeskItem, exception: DeskItem) throws {
       let savedDoc = doc, savedEvents = notes
       defer { doc = savedDoc; notes = savedEvents }
       notes = []
@@ -590,6 +590,25 @@
           + [.init(item: ballot.id, label: ballot.title, state: .action)],
         acknowledgments: nil, processingDevices: base.processingDevices,
         version: 1, id: base.id, title: base.title, items: [current,other,quote,ballot])
+      var grouped = DeskManifest(administration: base.administration, work: index.work,
+        acknowledgments: nil, processingDevices: base.processingDevices,
+        version: 1, id: base.id, title: base.title, items: [current,other,quote,exception])
+      grouped.reviewTargetsV1 = [current.id: exception.id]
+      grouped.groupedReviewTargetsV1 = [other.id: exception.id]
+      doc = try DeskStore.manifest(JSONEncoder().encode(grouped))
+      try checkNextStep(current, .review, target: exception)
+      try checkNextStep(other, .review, target: exception)
+      guard doc?.assigned(notes, author: Self.author) == [exception],
+        DeskCheckpoint(exception)?.response(.init(outcome: "verify"), played: []) == nil,
+        DeskCheckpoint(exception)?.response(.init(outcome: "verify", text: "Keep the ending."), played: [])?.anchor ==
+          ["checkpointV1": exception.id, "outcome": "verify"]
+      else { throw ReviewError("Shared proposal changed decision scope.") }
+      grouped.reviewTargetsV1 = nil
+      doc = try DeskStore.manifest(JSONEncoder().encode(grouped))
+      guard doc?.reviewTarget(other) == nil else { throw ReviewError("Missing primary link accepted.") }
+      grouped.groupedReviewTargetsV1 = [other.id: "removed"]
+      doc = try DeskStore.manifest(JSONEncoder().encode(grouped))
+      guard doc?.reviewTarget(other) == nil else { throw ReviewError("Missing companion card accepted.") }
       index.productionWork = [quote.id: .init(kind: .archive, state: .queued, due: 10,
         key: ballot.id, openedAt: 1, requestedAt: 2)]
       doc = try DeskStore.manifest(JSONEncoder().encode(index))
@@ -728,7 +747,7 @@
         DeskCheckpoint(item("mix", ["outcome"], ["Full"])) == nil
       else { throw ReviewError("Invalid checkpoint mapping.") }
       try checkMixNavigation(base, mix.item)
-      try checkSharedBallot(base, cast.item)
+      try checkSharedBallot(base, cast.item, exception: exception.item)
       var answer = DeskCheckpoint.Answer()
       answer.viewed = ["c001", "c002"]
       guard cuts.unmarkedCuts(answer) == ["c001"] else { throw ReviewError("Batch included a focus cut.") }
@@ -1743,18 +1762,29 @@
       let current = report.summary(previous: false)
       let mixed = try decode(fixture.replacingOccurrences(of: "waiting", with: "repair",
         range: fixture.range(of: "waiting")))
-      guard report.summary(previous: true).detail == nil,
+      guard report.summary(previous: true).detail == nil, report.returns == nil,
         mixed.totals == [.repair: 3, .waiting: 2],
-        mixed.summary(previous: false).detail?.contains("repair") == true,
-        current.heading == "No running tasks reported", current.detail?.contains("another step") == true,
+        mixed.summary(previous: false).heading == "Production needs repair",
+        current.heading == "Waiting on prerequisites", current.detail == "No tasks running or queued.",
         try replacing("queued").summary(previous: false).detail?.contains("no confirmed pickup") == true,
-        try replacing("running").summary(previous: false).heading == "Running tasks reported",
-        try replacing("running").summary(previous: true).heading == "Previous report · Running tasks reported",
+        try replacing("running").summary(previous: false).heading == "Work in progress",
+        try replacing("running").summary(previous: true).heading == "Previous report · Work in progress",
         try replacing("complete").summary(previous: false).detail == nil,
-        try replacing("repair").summary(previous: false).detail?.contains("repair") == true,
-        try replacing("review").summary(previous: false).detail?.contains("review") == true
+        try replacing("review").summary(previous: false).detail?.contains("My Work") == true
       else { throw ReviewError("Misleading worker pickup summary.") }
-      for (mode, title) in [(ProductionReport.Mode.active, "No workers reported"),
+      func withReturns(_ fields: String) throws -> ProductionReport.Snapshot {
+        try decode(fixture.replacingOccurrences(of: #""checked":1000"#, with: #""checked":1000,"returns":{\#(fields)}"#))
+      }
+      let groups = try withReturns(#""prior":9,"held":2,"unverified":3"#)
+      guard groups.returns?.count == 14, groups.totals == report.totals,
+        groups.areas(completed: false).count == 2, groups.areas(completed: true).isEmpty,
+        try replacing("complete").areas(completed: false).isEmpty,
+        try replacing("complete").areas(completed: true).count == 2,
+        (try? withReturns(#""prior":-1,"held":0,"unverified":3"#)) == nil,
+        (try? withReturns(#""prior":0,"held":1000001,"unverified":3"#)) == nil,
+        (try? withReturns(#""held":0,"unverified":3"#)) == nil
+      else { throw ReviewError("Saved responses were mixed with active work.") }
+      for (mode, title) in [(ProductionReport.Mode.active, "No work areas reported"),
                             (.paused, "System paused"), (.degraded, "System degraded")] {
         let empty = ProductionReport.Snapshot(checked: 1000, mode: mode, lanes: [])
         guard empty.summary(previous: true).detail == nil,

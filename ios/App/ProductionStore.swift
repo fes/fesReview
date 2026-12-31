@@ -2448,9 +2448,12 @@ final class ProductionDesk: ObservableObject {
     }
   }
 
+  func canReviewCheckpoint(_ item: DeskItem) -> Bool {
+    mayDeliver(item) && (item.blocks.first?.text != "cast" || !restricted(item, "creative"))
+  }
   func checkpointOpen(_ item: DeskItem) -> Bool {
     doc?.items.contains(item) == true && doc?.requests[item.id]?.state == .action &&
-      mayDeliver(item) && checkpointEvent(item) == nil
+      canReviewCheckpoint(item) && checkpointEvent(item) == nil
   }
   func submitCheckpoint(_ row: DeskItem, _ answer: DeskCheckpoint.Answer, played: Set<String>) throws {
     guard checkpointOpen(row), let form = DeskCheckpoint(row),
@@ -2915,7 +2918,7 @@ extension ProductionDesk {
     return panel.denies(member, role: role, show: item.show, episode: item.episode)
   }
   func decisionRestricted(_ item: DeskItem) -> Bool {
-    if item.isCheckpoint { return !mayDeliver(item) }
+    if item.isCheckpoint { return !canReviewCheckpoint(item) }
     guard let mode = item.decisionMode else { return false }
     if mode == .stage, !item.isEvidence, let devices = doc?.producerStages?[item.id] {
       guard let id = autoLink?.identifier, devices.contains(id) else { return true }

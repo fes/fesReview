@@ -108,7 +108,9 @@ struct DeskCheckpoint {
     }
     var text = answer.text.trimmingCharacters(in: .whitespacesAndNewlines)
     if result == "verify" && (kind == .cast || kind == .cuts) {
-      text = kind == .cast ? "Selected a sample for each role." : "Checked every cut."
+      text = kind == .cast ? "Selected voices · " + prompts.map {
+        $0.text + " — " + (answer.picks[$0.id] ?? "")
+      }.joined(separator: ", ") : "Checked every cut."
     }
     guard text.unicodeScalars.count <= 4000, text.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
     return (text, anchor)
@@ -119,6 +121,7 @@ struct CheckpointReview: View {
   @ObservedObject var desk: ProductionDesk
   let item: DeskItem
   @StateObject private var player = DeskAudition()
+  @State private var confirmingCast = false
   @State private var answer = DeskCheckpoint.Answer()
   @State private var index = 0
   @State private var ready = false
@@ -136,7 +139,7 @@ struct CheckpointReview: View {
           Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
         } else if desk.doc?.requests[item.id]?.state != .action {
           Text("This review has closed. Check My Work for current assignments.")
-        } else if !desk.mayDeliver(item) {
+        } else if !desk.canReviewCheckpoint(item) {
           Text("Use the paired owner device with production and audio access.")
         } else if let form = DeskCheckpoint(item) {
           if !item.details.isEmpty { Text(item.details) }
@@ -184,6 +187,8 @@ struct CheckpointReview: View {
         disposition(prompt.id)
       }
     case .cast:
+      Text("Play a sample in full to unlock Choose. You can change a choice until you submit the ballot.")
+        .font(.subheadline).foregroundStyle(.secondary)
       ForEach(form.prompts) { role in
         Text(verbatim: role.text).font(.headline)
         ForEach(form.samples(role.id), id: \.label) { sample in
@@ -191,8 +196,12 @@ struct CheckpointReview: View {
           HStack {
             playback(sample, title: "Sample " + code)
             Spacer()
-            Button(answer.picks[role.id] == code ? "Selected" : "Choose") { answer.picks[role.id] = code }
-              .buttonStyle(.bordered).disabled(!player.completed.contains(sample.label))
+            Button(answer.picks[role.id] == code ? "Selected" : "Choose") {
+              answer.picks[role.id] = code
+              if answer.outcome.isEmpty { answer.outcome = "verify" }
+            }
+              .buttonStyle(.bordered).disabled(!player.completed.contains(sample.label) ||
+                (!answer.outcome.isEmpty && answer.outcome != "verify"))
               .accessibilityLabel("Choose sample " + code + " for " + role.text)
           }
         }
@@ -209,10 +218,23 @@ struct CheckpointReview: View {
     } else {
       Picker("Outcome", selection: $answer.outcome) {
         Text("Choose").tag("")
-        Text("Verify").tag("verify")
+        Text(form.kind == .cast ? "Accept my choices" : "Verify").tag("verify")
         Text("Request changes").tag("changes")
         Text("Hold").tag("hold")
       }.pickerStyle(.inline)
+    }
+    if form.kind == .cast {
+      if answer.outcome == "verify" || answer.outcome.isEmpty {
+        Text("Your choices").font(.headline)
+        ForEach(form.prompts) { role in
+          Text(role.text + " — " + (answer.picks[role.id] ?? "Choose a voice"))
+        }
+        Text("Submit one choice for every role. Production receives the selected samples for comparison. No booking or spending is authorized.")
+      } else {
+        Text(answer.outcome == "changes" ?
+          "Request new options and explain what to change. No voice choices will be submitted." :
+          "Pause this casting round and explain why. No voice choices will be submitted.")
+      }
     }
     if form.outcome(answer) != "verify" || (form.kind != .cuts && form.kind != .cast) {
       let prompt = form.kind == .reading ? "Retell what happened in your own words." :
@@ -222,12 +244,25 @@ struct CheckpointReview: View {
         .textFieldStyle(.roundedBorder).lineLimit(3...12)
       if answer.text.unicodeScalars.count > 4000 { Text("Limit your response to 4,000 characters.").foregroundStyle(.orange) }
     }
-    Button("Submit review") {
-      player.stop()
-      do { try desk.submitCheckpoint(item, answer, played: player.completed); issue = nil }
-      catch { issue = error.localizedDescription }
+    Button(form.kind != .cast ? "Submit review" : answer.outcome == "hold" ? "Submit hold" :
+      answer.outcome == "changes" ? "Request new options" : "Confirm and send choices") {
+      if form.kind == .cast && answer.outcome == "verify" { confirmingCast = true }
+      else { submit() }
     }.buttonStyle(.borderedProminent)
       .disabled(form.response(answer, played: player.completed) == nil)
+      .alert("Confirm these voices?", isPresented: $confirmingCast) {
+        Button("Send choices") { submit() }
+        Button("Keep editing", role: .cancel) {}
+      } message: {
+        Text((form.response(answer, played: player.completed)?.text ?? "") +
+          "\nThis sends one ballot for the episode. You can’t edit it after sending.")
+      }
+  }
+
+  private func submit() {
+    player.stop()
+    do { try desk.submitCheckpoint(item, answer, played: player.completed); issue = nil }
+    catch { issue = error.localizedDescription }
   }
 
   private func playback(_ media: DeskItem.Media, title: String) -> some View {
@@ -297,6 +332,7 @@ private struct CutPair: View {
           ForEach(0..<2, id: \.self) { i in
             Text(i == 0 ? "Before cut" : "After cut").font(.caption)
             Image(uiImage: images[i]).resizable().scaledToFit()
+              .containerRelativeFrame(.vertical) { height, _ in height * 0.8 }
               .onGeometryChange(for: Bool.self) { proxy in
                 guard let viewport = proxy.bounds(of: .scrollView), proxy.size.height > 0 else { return false }
                 return viewport.intersection(CGRect(origin: .zero, size: proxy.size)).height >= proxy.size.height * 0.75

@@ -387,7 +387,8 @@
       guard cuts.response(answer, played: []) == nil else { throw ReviewError("Unseen cut accepted.") }
       answer = .init(outcome: "verify", picks: ["role":"B2"])
       guard cast.response(answer, played: ["role-A1"]) == nil,
-        cast.response(answer, played: ["role-B2"])?.anchor["role"] == "B2"
+        cast.response(answer, played: ["role-B2"])?.anchor["role"] == "B2",
+        cast.response(answer, played: ["role-B2"])?.text.contains("B2") == true
       else { throw ReviewError("Cast choice lost its recording.") }
       answer.outcome = "changes"
       answer.text = "Use a softer voice."

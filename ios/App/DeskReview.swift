@@ -60,6 +60,23 @@ struct DeskReview: View {
   @State private var marking = false
   @State private var confirmListener: AudioDeskOffer?
   @State private var activityTime = Date()
+  private var castingLinks: [DeskItem] {
+    guard item.kind == "casting", let doc = desk.doc else { return [] }
+    return doc.items.filter {
+      $0.refs.contains(item.id) && $0.show == item.show && $0.episode == item.episode &&
+        $0.season == item.season && $0.revision == item.revision && DeskCheckpoint($0)?.kind == .cast
+    }
+  }
+  private var castingBallot: DeskItem? {
+    let active = castingLinks.filter { desk.doc?.requests[$0.id]?.state == .action }
+    if !active.isEmpty { return active.count == 1 ? active.first : nil }
+    return castingLinks.last { desk.checkpointEvent($0) != nil }
+  }
+  private var castingRole: String? {
+    guard let ballot = castingBallot, let form = DeskCheckpoint(ballot),
+      let i = ballot.refs.firstIndex(of: item.id), form.prompts.count == ballot.refs.count else { return nil }
+    return form.prompts[i].text
+  }
   private var activity: DeskActivity? { desk.doc?.activity?[item.id] }
   private var productionPhase: DeskActivity.Display { desk.productionPhase(item, at: activityTime) }
   @State private var block = ""
@@ -847,12 +864,31 @@ struct DeskReview: View {
           if !item.isEvidence && !item.blocks.isEmpty { script }
           if let media {
             if ["zip", "fesrev"].contains(ext) {
-              Button("Open " + item.kind.capitalized, systemImage: item.icon) { openProject(media) }
-                .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
-              Text(
-                "Closing the project sends a feedback snapshot through this production’s exchange."
-              )
-              .font(.footnote).foregroundStyle(.secondary)
+              if item.kind == "casting" {
+                if let ballot = castingBallot {
+                  Button(desk.checkpointEvent(ballot) == nil ? "Choose voices and submit" : "View submitted choices",
+                         systemImage: "checkmark.circle") { Task { await desk.open(ballot) } }
+                    .buttonStyle(.borderedProminent).foregroundStyle(Color.ink).disabled(desk.busy)
+                  Text((castingRole.map { $0 + " is part of this episode ballot. " } ?? "") +
+                    "Play a sample in full to select it. Confirm all roles together.")
+                    .font(.subheadline)
+                  Button("Open comparison and notes", systemImage: item.icon) { openProject(media) }
+                  Text("Closing the comparison sends feedback only. Confirm voices on the episode ballot.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                  Button("Open casting comparison", systemImage: item.icon) { openProject(media) }
+                    .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+                  Text(castingLinks.isEmpty
+                    ? "Choose Select next to a candidate. Closing the project queues your ballot as feedback. No booking is made."
+                    : "No single current ballot is available. Sync My Work before confirming voices. The comparison sends feedback only.")
+                    .font(.subheadline)
+                }
+              } else {
+                Button("Open " + item.kind.capitalized, systemImage: item.icon) { openProject(media) }
+                  .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+                Text("Closing the project sends a feedback snapshot through this production’s exchange.")
+                  .font(.footnote).foregroundStyle(.secondary)
+              }
             } else if isModel {
               DeskModelView(model: model, url: desk.file(media.file))
             } else if motion {
@@ -892,6 +928,14 @@ struct DeskReview: View {
           if let status = desk.decisionStatus(item) {
             if activity == nil {
               Text(status).font(.caption.bold()).foregroundStyle(.secondary)
+            }
+          } else if item.kind == "casting" && item.decisionMode == nil {
+            if let ballot = castingBallot {
+              Button(desk.checkpointEvent(ballot) == nil ? "Choose voices" : "View choices") {
+                Task { await desk.open(ballot) }
+              }.disabled(desk.busy)
+            } else if let media {
+              Button("Compare") { openProject(media) }
             }
           } else if item.kind != "classification" {
             Menu {

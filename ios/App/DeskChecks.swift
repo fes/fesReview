@@ -101,6 +101,46 @@
   }
 
   extension ProductionDesk {
+    private func checkDriveResume(_ binding: DriveLibrary, doc: DeskManifest, blank: Data,
+                                  expected: FeedbackLink) async throws {
+      let fixture = DeskDrive.network
+      let api = try await binding.session()
+      let mirror = DeskStore.base.appendingPathComponent(".remote-" + api.folder, isDirectory: true)
+      try LocalReviews.ensureDirectory(mirror)
+      let copy = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try LocalReviews.ensureDirectory(copy)
+      defer { try? FileManager.default.removeItem(at: copy) }
+      for prefix in ["receipt-", "event-"] {
+        let name = prefix + UUID().uuidString + ".json"
+        let target = mirror.appendingPathComponent(name)
+        defer { try? FileManager.default.removeItem(at: target) }
+        let local = copy.appendingPathComponent(name)
+        let stale = Data("stale".utf8), fresh = Data("repaired".utf8)
+        try stale.write(to: target)
+        try stale.write(to: local)
+        await fixture.set([name:fresh])
+        guard let file = try await api.list(library: doc.id)[name] else { throw ReviewError("Missing mirror file.") }
+        try await api.fetch(file, to: mirror, library: doc.id)
+        guard try Data(contentsOf: target) == fresh,
+          (try? await api.fetch(file, to: copy, library: doc.id)) == nil,
+          try Data(contentsOf: local) == stale else { throw ReviewError("Drive overwrote local feedback.") }
+      }
+      let before = outgoing
+      let updates = await fixture.updates
+      // Relaunch after saving enrollment, then again after Drive accepted
+      // the first write but before a successful reply reached the app.
+      let saved = try JSONEncoder().encode(binding.initialLink(doc.id))
+      func reopen() throws -> FeedbackLink { try JSONDecoder().decode(FeedbackLink.self, from: saved) }
+      await fixture.set(["phone-feedback.json":blank], loseReply:true)
+      guard try reopen().delivered == nil, try reopen().identifier == expected.identifier,
+        (try? await binding.send(doc, root: root, author: Self.author, link: reopen())) == nil,
+        await fixture.updates == updates + 1 else { throw ReviewError("Enrollment lost its slot.") }
+      let resumed = try await binding.send(doc, root: root, author: Self.author, link: reopen())
+      guard resumed.identifier == expected.identifier, resumed.delivered == expected.delivered,
+        before == outgoing, await fixture.updates == updates + 1
+      else { throw ReviewError("Interrupted enrollment duplicated feedback.") }
+    }
+
     private func checkTransferScope(_ library: String, binding: DriveLibrary, bytes: Data) async throws {
       let transport = DriveTransfers.shared
       let network = DeskDrive.network
@@ -308,6 +348,93 @@
         guard DeskOrder(defaults.string(forKey: key)!).sorted(standard).map(\.id) == standard.map(\.id)
         else { throw ReviewError("Default order was not restored.") }
       }
+    }
+
+    private func checkCheckpoints(_ base: DeskManifest) throws {
+      let savedDoc = doc, savedNotes = notes
+      defer { doc = savedDoc; notes = savedNotes }
+      let key = String(repeating: "a", count: 64)
+      func item(_ type: String, _ ids: [String], _ labels: [String] = []) -> DeskItem {
+        let suffix = type == "cuts" ? ".png" : ".wav"
+        return DeskItem(id: key, subject: key, title: "Review", kind: "direction",
+          show: "Example", season: "", episode: "E01", details: "Review this edition.", revision: 1,
+          refs: [], blocks: [.init(id: "checkpointV1", text: type)] + ids.map {
+            DeskItem.Block(id: $0, text: $0 == "c002" ? "Focus on the doorway." : "A bell rings.")
+          }, questions: nil, decisionMode: nil, media: labels.map { .init(file: key + suffix, label: $0) },
+          reviewAccess: nil)
+      }
+      let labels = ["c001-left", "c001-right", "c002-left", "c002-right"]
+      let reading = item("reading", ["line"])
+      guard let cuts = DeskCheckpoint(item("cuts", ["c001", "c002"], labels)),
+        let cast = DeskCheckpoint(item("cast", ["role"], ["role-A1", "role-B2"])),
+        let mix = DeskCheckpoint(item("mix", [], ["Full"])),
+        let edits = DeskCheckpoint(item("mix", ["m001"], ["Full"])),
+        let story = DeskCheckpoint(reading), let exception = DeskCheckpoint(item("exception", ["issue"])),
+        DeskCheckpoint(item("cuts", ["c001"], ["c001-left", "c001-left"])) == nil,
+        DeskCheckpoint(item("cast", ["role"], ["other-B2"])) == nil,
+        DeskCheckpoint(item("mix", ["outcome"], ["Full"])) == nil
+      else { throw ReviewError("Invalid checkpoint mapping.") }
+      var answer = DeskCheckpoint.Answer()
+      answer.viewed = ["c001", "c002"]
+      guard cuts.unmarkedCuts(answer) == ["c001"] else { throw ReviewError("Batch included a focus cut.") }
+      answer.picks = ["c001":"change", "c002":"hold"]
+      guard cuts.unmarkedCuts(answer).isEmpty, cuts.response(answer, played: []) == nil
+      else { throw ReviewError("Changed cuts lost their notes.") }
+      answer.text = "The bell jumps."
+      guard cuts.response(answer, played: [])?.anchor == ["checkpointV1": key, "outcome":"hold",
+        "c001":"change", "c002":"hold"] else { throw ReviewError("Mixed cut outcomes lost.") }
+      answer.viewed = ["c001"]
+      guard cuts.response(answer, played: []) == nil else { throw ReviewError("Unseen cut accepted.") }
+      answer = .init(outcome: "verify", picks: ["role":"B2"])
+      guard cast.response(answer, played: ["role-A1"]) == nil,
+        cast.response(answer, played: ["role-B2"])?.anchor["role"] == "B2"
+      else { throw ReviewError("Cast choice lost its recording.") }
+      answer.outcome = "changes"
+      answer.text = "Use a softer voice."
+      guard cast.response(answer, played: [])?.anchor == ["checkpointV1":key, "outcome":"changes"],
+        exception.response(answer, played: [])?.text == answer.text
+      else { throw ReviewError("Changes selected a sample.") }
+      answer = .init(outcome: "verify", text: "The bell rings twice.")
+      guard mix.response(answer, played: ["Full"]) == nil, story.response(answer, played: []) == nil
+      else { throw ReviewError("Independent account missing.") }
+      answer.picks = ["m001":"checked"]
+      guard edits.response(answer, played: []) == nil,
+        edits.response(answer, played: ["Full"])?.anchor == ["checkpointV1":key, "outcome":"verify", "m001":"checked"]
+      else { throw ReviewError("Incomplete mix review.") }
+      answer.independent = true
+      answer.picks = [:]
+      guard mix.response(answer, played: []) == nil,
+        mix.response(answer, played: ["Full"])?.anchor["independent"] == "yes"
+      else { throw ReviewError("Playback missing.") }
+
+      func load(_ state: DeskRequest.State) throws -> DeskManifest {
+        let index = DeskManifest(administration: base.administration,
+          work: [.init(item: key, label: "Review", state: state)], acknowledgments: nil,
+          processingDevices: base.processingDevices, version: 1, id: base.id, title: base.title, items: [reading])
+        return try DeskStore.manifest(JSONEncoder().encode(index))
+      }
+      doc = try load(.history)
+      guard (try? submitCheckpoint(reading, answer, played: [])) == nil else { throw ReviewError("Archived review accepted.") }
+      doc = try load(.action)
+      doc?.processingDevices = []
+      guard (try? submitCheckpoint(reading, answer, played: [])) == nil else { throw ReviewError("Unpaired review accepted.") }
+      doc = try load(.action)
+      doc?.administration = nil
+      guard (try? submitCheckpoint(reading, answer, played: [])) == nil else { throw ReviewError("Owner missing.") }
+      let current = try load(.action)
+      doc = current
+      guard (try? add(reading, action: "decision", text: "Pass", anchor: [:])) == nil,
+        (try? add(reading, action: "note", text: "Pass", anchor: ["checkpointV1":key])) == nil
+      else { throw ReviewError("Ordinary action bypassed review.") }
+      try submitCheckpoint(reading, answer, played: [])
+      guard let event = checkpointEvent(reading) else { throw ReviewError("Review not saved.") }
+      let url = file("event-" + event.id + ".json")
+      defer { try? FileManager.default.removeItem(at: url) }
+      notes = [try DeskStore.event(Data(contentsOf: url), current)]
+      guard notes[0].action == "note", notes[0].text == answer.text,
+        notes[0].anchor == ["checkpointV1":key, "outcome":"verify", "independent":"yes"],
+        checkpointEvent(reading)?.id == event.id, (try? submitCheckpoint(reading, answer, played: [])) == nil
+      else { throw ReviewError("A saved review changed or was repeated after reopening.") }
     }
 
     private func checkSoundNotes(_ parent: DeskItem) throws {
@@ -2118,6 +2245,7 @@
               recovered.delivered == saved.delivered, await fixture.updates == 2 else {
               throw ReviewError("Restoring the return file changed the device.")
             }
+            try await checkDriveResume(checked, doc: current, blank: blank, expected: recovered)
             await fixture.set([listening.filename:second])
             guard (try? await binding.audio(listening, root: root)) == nil else { throw ReviewError("Wrong Drive audio accepted.") }
             await fixture.set(sampleFiles)
@@ -2215,6 +2343,7 @@
             var assigned = DeskManifest(administration: doc?.administration, producerStages: [producer.id: [link.identifier]],
               work: [.init(item: producer.id, label: "Review", state: .action)], acknowledgments: nil,
               processingDevices: [link.identifier], version: d.version, id: d.id, title: d.title, items: [producer])
+            try checkCheckpoints(assigned)
             let previousDoc = doc
             let recoveryKey = String(repeating: "b", count: 64)
             assigned.productionRecovery = DeskRecovery(token: recoveryKey, state: .ready, checked: 0, shows: 0, failed: 0)

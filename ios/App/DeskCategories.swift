@@ -44,7 +44,7 @@ struct DeskEpisode: Identifiable {
   }
 
   func contents(requests: [String: DeskRequest], assigned: Set<String>, author: String,
-                excluding: Set<String> = [], submittedSound: (DeskItem) -> Bool) -> Contents {
+                excluding: Set<String> = [], submitted: (DeskItem) -> Bool) -> Contents {
     var result = Contents()
     let decisions = Set(events.filter { $0.action == "decision" && $0.author == author }.map(\.item))
     for item in current where !excluding.contains(item.id) {
@@ -53,7 +53,7 @@ struct DeskEpisode: Identifiable {
       } else if assigned.contains(item.id) {
         result.reviews.append(item)
       } else if requests[item.id]?.state != .library &&
-                  (decisions.contains(item.id) || (item.soundNotes && submittedSound(item))) {
+                  (decisions.contains(item.id) || submitted(item)) {
         result.submissions.append(item)
       } else {
         result.assets.append(item)

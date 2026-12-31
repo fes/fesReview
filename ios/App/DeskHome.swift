@@ -130,9 +130,13 @@ struct DeskHome: View {
   private var libraryID: String { desk.doc?.id ?? "" }
   private var items: [DeskItem] { desk.doc?.items ?? [] }
   private var latest: [DeskItem] { desk.doc?.latest ?? [] }
+  private func submitted(_ item: DeskItem) -> Bool {
+    if item.isCheckpoint { return desk.checkpointEvent(item) != nil }
+    return item.soundNotes && desk.soundEvent(item) != nil
+  }
   private var due: [DeskItem] {
     (desk.doc?.assigned(desk.notes, author: ProductionDesk.author, rejected: desk.rejectedDecision) ?? []).filter {
-      !$0.soundNotes || desk.soundEvent($0) == nil
+      !submitted($0)
     }
   }
   private var pending: [DeskItem] { due.filter { !desk.decisionRestricted($0) } }
@@ -150,7 +154,7 @@ struct DeskHome: View {
       let denied = rows.filter { assigned.contains($0.id) && !active.contains($0.id) }
       let waiting = rows.filter { phasesByID[$0.id] != nil }
       let saved = episode.contents(requests: lookup, assigned: assigned, author: ProductionDesk.author) {
-        desk.soundEvent($0) != nil
+        submitted($0)
       }.submissions
       let follow = !episode.verifications.isEmpty
       let resume = rows.contains { $0.id == last?.id && ($0.decisionMode == nil || desk.decisionStatus($0) == nil) }
@@ -436,7 +440,10 @@ struct DeskHome: View {
           if id.hasPrefix("episode:"), let doc = desk.doc {
             episodeView(id, doc)
           } else if let item = items.first(where: { $0.id == id }) {
-            if item.soundNotes {
+            if item.isCheckpoint {
+              CheckpointReview(desk: desk, item: item)
+                .id([libraryID, item.id, String(item.revision), desk.autoLink?.identifier ?? ""])
+            } else if item.soundNotes {
               SoundNotesReview(desk: desk, item: item).id(item.id)
             } else {
               DeskReview(desk: desk, item: item, connectionView: { AnyView(connectionSettings) }).id(item.id)
@@ -732,7 +739,7 @@ struct DeskHome: View {
       let notes = group.events.filter { $0.id != focus?.id && !outstanding.contains($0.id) }
       let sections = group.contents(requests: doc.requests, assigned: Set(due.map(\.id)),
                                     author: ProductionDesk.author, excluding: promoted) {
-        desk.soundEvent($0) != nil
+        submitted($0)
       }
       let related = episodes.filter { other in
         !group.scope.episode.isEmpty && other.scope.episode.isEmpty && !other.all.isEmpty &&
@@ -871,7 +878,9 @@ struct DeskHome: View {
         Image(systemName: item.icon).frame(width: 26)
         VStack(alignment: .leading, spacing: 4) {
           Text(item.title).font(.headline).foregroundStyle(.white)
-          if let result = desk.storyboardReview(item) {
+          if item.isCheckpoint, let saved = desk.checkpointEvent(item) {
+            Label(desk.transferStatus(saved), systemImage: "tray").font(.caption.bold())
+          } else if let result = desk.storyboardReview(item) {
             Label(result.title, systemImage: result.icon).font(.caption.bold())
               .foregroundStyle(result.choice == .pass ? Color.accent : Color.orange)
             Text(result.detail).font(.caption)

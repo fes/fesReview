@@ -227,12 +227,17 @@ struct DeskDrive: Codable {
         !DeskStore.blob(f.name) || f.name.hasPrefix(sha + ".")
       else { throw ReviewError("Drive hasn’t verified the current file. Retry Sync.") }
       let target = root.appendingPathComponent(f.name)
+      // Only the app-created exchange's disposable mirror may refresh repaired
+      // feedback. The local outbox still requires byte-for-byte identity.
+      let mirror = DeskStore.base.appendingPathComponent(".remote-" + folder, isDirectory: true)
+      let replaceable = f.name == "production.json" || (root == mirror &&
+        f.name.range(of: #"^(event|receipt)-[A-Za-z0-9_-]{1,96}\.json\z"#, options: .regularExpression) != nil)
       if FileManager.default.fileExists(atPath: target.path) {
         if try Source.identify(Review.regularFile(target), name: f.name).sha256 == f.sha256Checksum
         {
           return
         }
-        guard f.name == "production.json" else {
+        guard replaceable else {
           throw ReviewError("A published Drive file changed.")
         }
       }
@@ -251,7 +256,7 @@ struct DeskDrive: Codable {
       guard (res as? HTTPURLResponse)?.statusCode == 200,
         let info = try? Source.identify(tmp, name: f.name), info.sha256 == sha, info.size_bytes == size
       else { throw ReviewError("Drive download failed verification.") }
-      if f.name == "production.json" {
+      if replaceable {
         try DeskStore.bytes(tmp).write(to: target, options: .atomic)
       } else {
         try FileManager.default.moveItem(at: tmp, to: target)
@@ -387,8 +392,22 @@ struct DriveLibrary: Codable {
     else { throw ReviewError("Google Drive needs sign-in. Open Connection and reconnect the same folder.") }
     return binding
   }
-  func save(_ id: String) throws {
+  func initialLink(_ id: String) throws -> FeedbackLink {
+    guard writable, replyID != nil, let replyName, Self.feedbackName(replyName),
+      let replySlot, UUID(uuidString: replySlot) != nil else { throw ReviewError("Select your dedicated feedback file.") }
+    let key = try FeedbackLink.key(id).publicKey.derRepresentation
+    let code = String(DeskStore.hash(key).prefix(20)).uppercased()
+    return FeedbackLink(bookmark: Data(), slot: replySlot, code: code, direct: true)
+  }
+  func save(_ id: String, enrolling: Bool = false) throws {
+    // Only explicit selection may enable sending. A crash before the first
+    // confirmed PUT must leave the same slot resumable, with no delivered IDs.
+    let initial: Data?
+    if enrolling, try FeedbackLink.stored(id) == nil {
+      initial = try JSONEncoder().encode(initialLink(id))
+    } else { initial = nil }
     try DeskCredential.save(Self.key(id), JSONEncoder().encode(self))
+    if let initial { UserDefaults.standard.set(initial, forKey: "send." + id) }
     UserDefaults.standard.set(true, forKey: Self.key(id))
   }
   static func forget(_ id: String) {

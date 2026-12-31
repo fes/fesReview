@@ -1874,7 +1874,9 @@ final class ProductionDesk: ObservableObject {
     }
   }
   @discardableResult
-  func readIndex(_ url: URL, expected: String? = nil, stale: Bool = false, reuse: Bool = false, directory: Bool = false, native: DriveLibrary? = nil) async throws -> Bool {
+  func readIndex(_ url: URL, expected: String? = nil, stale: Bool = false, reuse: Bool = false,
+                 directory: Bool = false, native: DriveLibrary? = nil, enrolling: Bool = false) async throws -> Bool {
+    let generation = sendingGeneration
     let previous = reuse && !stale && expected == doc?.id && expected != nil ? verifiedIndex : nil
     let cached = file("production.json")
     let result = try await Task.detached { () throws -> (DeskManifest, Data)? in
@@ -1930,7 +1932,10 @@ final class ProductionDesk: ObservableObject {
     }.value
     indexIssue = nil
     guard let (current, bytes) = result else { return false }
-    if let native, !DriveLibrary.active(current.id) || !reuse { try native.save(current.id) }
+    if let native, !DriveLibrary.active(current.id) || !reuse {
+      guard generation == sendingGeneration else { throw CancellationError() }
+      try native.save(current.id, enrolling: enrolling)
+    }
     if expected == nil { path = [] }
     if doc?.id != current.id { sendIssue = nil }
     doc = current
@@ -2171,6 +2176,7 @@ final class ProductionDesk: ObservableObject {
   }
 
   func refreshDrive(_ binding: DriveLibrary, connecting: Bool, quiet: Bool) async throws {
+    let generation = sendingGeneration
     let api = try await binding.session()
     let files = try await api.list(native: true, library: connecting ? nil : doc?.id)
     guard let manifest = files["production.json"] else { throw ReviewError("No accessible production.json in this Drive folder.") }
@@ -2201,8 +2207,15 @@ final class ProductionDesk: ObservableObject {
       checked = verified
     }
     try Task.checkCancellation()
+    guard generation == sendingGeneration else { throw CancellationError() }
+    let enrolling = connecting && checked.replyID != nil
     let reuse = !connecting && quiet && canIdle && checked.replyName == binding.replyName
-    let changed = try await readIndex(path, expected: doc?.id, reuse: reuse, native: checked)
+    let changed = try await readIndex(path, expected: doc?.id, reuse: reuse, native: checked, enrolling: enrolling)
+    guard generation == sendingGeneration else { throw CancellationError() }
+    if autoLink == nil, checked.replyID != nil {
+      status = "Index refreshed · Auto-Send off. Choose your Drive feedback file to resume."
+      return
+    }
     if quiet && !changed && canIdle {
       unchangedChecks = min(3, unchangedChecks + 1)
       status = "Google Drive up to date"
@@ -2210,7 +2223,7 @@ final class ProductionDesk: ObservableObject {
     }
     unchangedChecks = 0
     do {
-      try await sendFeedback(enrollDrive: connecting && binding.replyID != nil)
+      try await sendFeedback(enrollDrive: enrolling)
       status = "Google Drive up to date"
     } catch {
       sendIssue = error.localizedDescription
@@ -2418,6 +2431,35 @@ final class ProductionDesk: ObservableObject {
   }
 
   func add(
+    _ row: DeskItem, action: String, text: String, anchor: [String: String], parent: String? = nil,
+    attachments: [String] = []
+  ) throws {
+    guard anchor["checkpointV1"] == nil, !row.isCheckpoint || action != "decision" else {
+      throw ReviewError("Open the assigned review to record your response.")
+    }
+    try saveEvent(row, action: action, text: text, anchor: anchor, parent: parent, attachments: attachments)
+  }
+
+  func checkpointEvent(_ item: DeskItem) -> DeskEvent? {
+    notes.first { event in
+      event.library == doc?.id && event.item == item.id && event.revision == item.revision &&
+        event.author == Self.author && event.action == "note" && event.anchor["checkpointV1"] == item.id &&
+        confirmedResult(event, delivered: received(event)) != .rejected
+    }
+  }
+
+  func checkpointOpen(_ item: DeskItem) -> Bool {
+    doc?.items.contains(item) == true && doc?.requests[item.id]?.state == .action &&
+      mayDeliver(item) && checkpointEvent(item) == nil
+  }
+  func submitCheckpoint(_ row: DeskItem, _ answer: DeskCheckpoint.Answer, played: Set<String>) throws {
+    guard checkpointOpen(row), let form = DeskCheckpoint(row),
+      let response = form.response(answer, played: played)
+    else { throw ReviewError("Complete the review and check that it’s still assigned to this device.") }
+    try saveEvent(row, action: "note", text: response.text, anchor: response.anchor)
+  }
+
+  private func saveEvent(
     _ row: DeskItem, action: String, text: String, anchor: [String: String], parent: String? = nil,
     attachments: [String] = []
   ) throws {
@@ -2873,6 +2915,7 @@ extension ProductionDesk {
     return panel.denies(member, role: role, show: item.show, episode: item.episode)
   }
   func decisionRestricted(_ item: DeskItem) -> Bool {
+    if item.isCheckpoint { return !mayDeliver(item) }
     guard let mode = item.decisionMode else { return false }
     if mode == .stage, !item.isEvidence, let devices = doc?.producerStages?[item.id] {
       guard let id = autoLink?.identifier, devices.contains(id) else { return true }

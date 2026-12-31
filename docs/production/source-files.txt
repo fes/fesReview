@@ -52,6 +52,7 @@ ios/App/CastingView.swift
 ios/App/CloudFilePicker.swift
 ios/App/DeskBackground.swift
 ios/App/DeskCategories.swift
+ios/App/DeskCheckpoint.swift
 ios/App/DeskChecks.swift
 ios/App/DeskDrive.swift
 ios/App/DeskHome.swift

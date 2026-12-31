@@ -144,6 +144,7 @@ struct DeskDrive: Codable {
     let transfer = BackgroundTransfer.hold("Authorize Drive transfer")
     defer { transfer.finish() }
     let (data, response) = try await network.data(for: request)
+    try DriveAccessDenied.check(response, oauth: true)
     guard (response as? HTTPURLResponse)?.statusCode == 200,
       let result = try JSONSerialization.jsonObject(with: data) as? OTObject
     else { throw ReviewError("Drive access expired. Sign in again.") }
@@ -198,6 +199,7 @@ struct DeskDrive: Codable {
         ].map(URLQueryItem.init)
         if let cursor { parts.queryItems?.append(URLQueryItem(name: "pageToken", value: cursor)) }
         let (data, response) = try await DriveTransfers.shared.metadata(request(parts.url!), library: library ?? setupScope)
+        try DriveAccessDenied.check(response)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
           throw ReviewError("Drive folder not accessible.")
         }
@@ -718,6 +720,7 @@ extension ProductionDesk {
     guard !busy, let id = doc?.id else { return }
     setBackground(false)
     DriveTransfers.shared.cancel(library: id)
+    clearProductionSystem()
     DriveLibrary.forget(id)
     indexIssue = nil
     sendIssue = nil
@@ -874,9 +877,17 @@ struct DriveSetup: View {
 
 // Optional, read-only owner display. This query never participates in index
 // admission, feedback selection or authority to make a production decision.
+struct DriveAccessDenied: LocalizedError {
+  var errorDescription: String? { "Drive access is unavailable. Check the connection and folder permissions." }
+  static func check(_ response: URLResponse, oauth: Bool = false) throws {
+    guard let code = (response as? HTTPURLResponse)?.statusCode else { return }
+    if [401, 403, 404].contains(code) || (oauth && code == 400) { throw DriveAccessDenied() }
+  }
+}
+
 private enum SystemScopeError: Error { case changed }
 
-private struct SystemFile: Equatable {
+struct SystemFile: Equatable {
   static let name = "production-system.json"
   static let limit = 128 * 1024
   let id, hash: String
@@ -922,7 +933,8 @@ private extension DeskDrive.Session {
     ].map(URLQueryItem.init)
     var query = try request(parts.url!)
     query.cachePolicy = .reloadIgnoringLocalCacheData
-    let (data, response) = try await DriveTransfers.shared.metadata(query, library: library)
+    let (data, response) = try await DriveTransfers.shared.metadata(query, library: library, transient: true)
+    try DriveAccessDenied.check(response)
     guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ReviewError("Drive lookup failed.") }
     let page = try JSONDecoder().decode(DeskDrive.Page.self, from: data)
     let manifests = page.files.filter { $0.name == "production.json" }
@@ -938,9 +950,10 @@ private extension DeskDrive.Session {
     if let cached, file.matches(cached) { return cached }
     try Task.checkCancellation()
     let url = URL(string: DeskDrive.api + "/" + file.id + "?alt=media&supportsAllDrives=true")!
-    let (tmp, result) = try await DriveTransfers.shared.download(request(url), library: library, checksum: file.hash)
-    defer { try? FileManager.default.removeItem(at: tmp) }
-    let bytes = try SystemFile.read(tmp)
+    // Unlike immutable review assets this transient owner report must never
+    // be adopted by a background transfer or retained after disconnection.
+    let (bytes, result) = try await DriveTransfers.shared.productionStatus(request(url), library: library)
+    try Task.checkCancellation()
     guard (result as? HTTPURLResponse)?.statusCode == 200, file.matches(bytes),
           try await systemFile(library: library, index: index) == file
     else { throw ReviewError("System report changed.") }
@@ -963,35 +976,40 @@ extension ProductionDesk {
     return productionSystemScope == reportScope(binding, library: library, device: device)
   }
 
+  func clearProductionSystem(_ issue: String? = nil) {
+    productionSystemTransfer?.cancel()
+    productionSystemTransfer = nil
+    productionSystemRefresh = nil
+    productionSystemScope = nil
+    productionSystemData = nil
+    productionSystem = nil
+    systemIssue = issue
+  }
+
   func refreshProductionSystem() async {
     guard canSeeProductionSystem, let library = doc?.id, let device = autoLink?.identifier,
           usesDrive else {
-      productionSystem = nil
-      productionSystemScope = nil
-      productionSystemRefresh = nil
-      systemIssue = "Connect the owner’s Google Drive library to see production."
+      clearProductionSystem("Connect the owner’s Google Drive library to see production.")
       return
     }
     guard let binding = try? DriveLibrary.load(library) else {
-      systemIssue = "Reconnect Google Drive to refresh production."
+      clearProductionSystem("Reconnect Google Drive to refresh production.")
       return
     }
     let scope = reportScope(binding, library: library, device: device)
-    let cache = file(".production-system-" + scope + ".json")
     if productionSystemScope != scope {
-      productionSystem = nil
+      clearProductionSystem()
       productionSystemScope = scope
-      productionSystemRefresh = nil
-      systemIssue = nil
     }
     guard productionSystemRefresh == nil else { return }
     let token = UUID()
     productionSystemRefresh = token
-    defer { if productionSystemRefresh == token { productionSystemRefresh = nil } }
-    let cached = try? SystemFile.read(cache)
-    // Cache hits save a download only after a live authority check. Never
-    // surface a prior session's bytes while verifying access after relaunch.
-    let prior = cached.flatMap { try? SystemFile.decode($0, library: library) }
+    defer {
+      if productionSystemRefresh == token {
+        productionSystemRefresh = nil
+        productionSystemTransfer = nil
+      }
+    }
     func current() -> Bool {
       productionSystemRefresh == token && doc?.id == library && autoLink?.identifier == device &&
         systemReportScopeIsCurrent
@@ -1003,21 +1021,29 @@ extension ProductionDesk {
       // report after access has changed without first syncing the catalog.
       let local = file("production.json")
       let index = try await Task.detached { try DeskStore.hash(DeskStore.bytes(local)) }.value
-      let bytes = try await session.systemBytes(library: library, index: index, cached: cached)
+      guard current(), !Task.isCancelled else { return }
+      let transfer = Task { [cached = productionSystemData] in
+        try await session.systemBytes(library: library, index: index, cached: cached)
+      }
+      productionSystemTransfer = transfer
+      let bytes = try await withTaskCancellationHandler {
+        try await transfer.value
+      } onCancel: { transfer.cancel() }
       guard current(), !Task.isCancelled else { return }
       let report = try SystemFile.decode(bytes, library: library)
       let latest = Int(Date().timeIntervalSince1970) + 60
-      let previous = (productionSystem ?? prior)?.productionSystemV1.checked ?? 0
+      let previous = productionSystem?.productionSystemV1.checked ?? 0
       let checked = report.productionSystemV1.checked
       guard checked <= latest, previous > latest || checked >= previous
       else { throw ReviewError("Report is older than the saved copy or ahead of the device clock.") }
-      if bytes != cached { try bytes.write(to: cache, options: [.atomic, .completeFileProtection]) }
+      productionSystemData = bytes
       productionSystem = report
       systemIssue = nil
+    } catch let denial as DriveAccessDenied {
+      if productionSystemRefresh == token { clearProductionSystem(denial.localizedDescription) }
     } catch SystemScopeError.changed {
-      if current(), !Task.isCancelled {
-        productionSystem = nil
-        systemIssue = "Sync the review library to check current production access."
+      if productionSystemRefresh == token {
+        clearProductionSystem("Sync the review library to check current production access.")
       }
     } catch {
       if current(), !Task.isCancelled {
@@ -1032,6 +1058,19 @@ extension ProductionDesk {
 extension ProductionDesk {
   func checkSystemTransport() async throws {
     let bytes = Data(#"{"library":"example","productionSystemV1":{"checked":100,"mode":"active","lanes":[]}}"#.utf8)
+    for code in [200, 401, 403, 404, 503] {
+      let response = HTTPURLResponse(url: URL(string: DeskDrive.api)!, statusCode: code,
+        httpVersion: nil, headerFields: nil)!
+      let allowed = (try? DriveAccessDenied.check(response)) != nil
+      guard allowed == (code == 200 || code == 503) else { throw ReviewError("Drive access check lost.") }
+    }
+    productionSystemData = bytes
+    productionSystem = try SystemFile.decode(bytes, library: "example")
+    productionSystemScope = "fixture"
+    productionSystemRefresh = UUID()
+    clearProductionSystem()
+    guard productionSystemData == nil, productionSystem == nil, productionSystemScope == nil,
+          productionSystemRefresh == nil else { throw ReviewError("Protected report survived disconnection.") }
     let hash = DeskStore.hash(bytes)
     var row = DeskDrive.File(name: SystemFile.name, id: "test", sha256Checksum: hash, size: String(bytes.count),
       parents: ["folder"], mimeType: "application/json", trashed: false)

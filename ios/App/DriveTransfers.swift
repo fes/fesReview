@@ -98,10 +98,37 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
     try FileManager.default.moveItem(at: location, to: cache.appendingPathComponent(key))
   }
 
-  func download(_ request: URLRequest, library: String, checksum: String, episode: EpisodeDownload? = nil) async throws -> (URL, URLResponse) {
+  private func mediaURL(_ request: URLRequest) throws -> URL {
     guard let url = request.url, url.absoluteString == DeskDrive.api + "/" + url.lastPathComponent + "?alt=media&supportsAllDrives=true",
       DriveLibrary.validID(url.lastPathComponent), request.httpMethod == "GET"
     else { throw ReviewError("Unexpected Drive download.") }
+    return url
+  }
+
+  // The system deletes the download location when its callback returns. Read
+  // status there, without adopting a file or creating an app-owned copy.
+  func productionStatus(_ request: URLRequest, library: String) async throws -> (Data, URLResponse) {
+    _ = try mediaURL(request)
+    try permitted(library)
+    #if REVIEW_SMOKE && targetEnvironment(simulator)
+    let (file, response) = try await DeskDrive.network.download(for: request)
+    defer { try? FileManager.default.removeItem(at: file) }
+    try DriveAccessDenied.check(response)
+    return (try SystemFile.read(file), response)
+    #else
+    return try await transientRead(request, library: library)
+    #endif
+  }
+
+  private func transientRead(_ request: URLRequest, library: String) async throws -> (Data, URLResponse) {
+    let key = transferKey(library, UUID().uuidString) + ".transient"
+    let (_, bytes, response) = try await run(session.downloadTask(with: request), key: key)
+    try DriveAccessDenied.check(response)
+    return (bytes, response)
+  }
+
+  func download(_ request: URLRequest, library: String, checksum: String, episode: EpisodeDownload? = nil) async throws -> (URL, URLResponse) {
+    let url = try mediaURL(request)
     let base = downloadKey(url, library: library, checksum: checksum)
     let key = base + (episode != nil ? ".episode" : Self.requested ? ".manual" : "")
     let cached = cache.appendingPathComponent(key)
@@ -152,6 +179,7 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
       if Self.explicit(key) { try? FileManager.default.removeItem(at: marker) }
     }
     let (file, _, response) = try await run(task, key: key)
+    try DriveAccessDenied.check(response)
     guard let file else { throw ReviewError("Drive download interrupted. Retry Sync.") }
     return (file, response)
     #endif
@@ -159,7 +187,7 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
 
   // Listings and version checks must be fresh. Never adopt an orphaned
   // metadata response as authority to send feedback or select a folder.
-  func metadata(_ request: URLRequest, library: String) async throws -> (Data, URLResponse) {
+  func metadata(_ request: URLRequest, library: String, transient: Bool = false) async throws -> (Data, URLResponse) {
     guard let url = request.url, request.httpMethod == "GET", url.scheme == "https",
       url.host == "www.googleapis.com", url.user == nil, url.password == nil, url.port == nil,
       url.fragment == nil, url.path.range(of: #"^/drive/v[23]/files(/[A-Za-z0-9_-]{1,256})?\z"#,
@@ -170,6 +198,7 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
     #if REVIEW_SMOKE && targetEnvironment(simulator)
     return try await DeskDrive.network.data(for: request)
     #else
+    if transient { return try await transientRead(request, library: library) }
     let key = transferKey(library, UUID().uuidString + url.absoluteString)
     let (file, _, response) = try await run(session.downloadTask(with: request), key: key)
     guard let file else { return (Data(), response) }
@@ -265,6 +294,12 @@ final class DriveTransfers: NSObject, @preconcurrency URLSessionDownloadDelegate
   func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
     guard let response = task.response as? HTTPURLResponse, response.statusCode == 200,
       response.url == task.originalRequest?.url else { return }
+    if task.taskDescription?.hasSuffix(".transient") == true {
+      guard let job = pending[task.taskIdentifier] else { return }
+      do { job.bytes = try SystemFile.read(location) }
+      catch { pending.removeValue(forKey: task.taskIdentifier)?.result.resume(throwing: error) }
+      return
+    }
     if let job = pending[task.taskIdentifier] {
       let temp = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       do {

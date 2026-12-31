@@ -1943,11 +1943,17 @@ final class ProductionDesk: ObservableObject {
     UserDefaults.standard.set(value, forKey: key)
     return value
   }
-  @Published var doc: DeskManifest?
+  @Published var doc: DeskManifest? {
+    didSet {
+      if productionSystemScope != nil, !systemReportScopeIsCurrent { clearProductionSystem() }
+    }
+  }
   @Published var productionSystem: ProductionReport?
   @Published var systemIssue: String?
   @Published var productionSystemRefresh: UUID?
   var productionSystemScope: String?
+  var productionSystemData: Data?
+  var productionSystemTransfer: Task<Data, Error>?
   @Published var notes: [DeskEvent] = []
   @Published private(set) var removedFeedback: [DeskEvent] = []
   var removedFiles: [URL] {
@@ -2442,6 +2448,7 @@ final class ProductionDesk: ObservableObject {
         }
         do { try await refreshDrive(DriveLibrary.load(id), connecting: false, quiet: quiet) }
         catch {
+          if error is DriveAccessDenied { clearProductionSystem(error.localizedDescription) }
           if sendIssue == nil { indexIssue = error.localizedDescription }
           if !quiet { self.error = error.localizedDescription }
         }
@@ -2941,6 +2948,7 @@ extension ProductionDesk {
     return try? FeedbackLink.stored(id)
   }
   func stopSending() {
+    clearProductionSystem()
     sendingGeneration = UUID()
     unchangedChecks = 0
     guard let id = doc?.id else { return }

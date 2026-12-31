@@ -1343,25 +1343,31 @@ struct DeskManifest: Codable {
   // A route locates the review. Only the assignment and device permissions enable a decision.
   var reviewTargetsV1: [String: String]? = nil
   var groupedReviewTargetsV1: [String: String]? = nil
-  func reviewTarget(_ parent: DeskItem) -> DeskItem? {
+  func reviewTarget(_ parent: DeskItem, validating: Bool = false) -> DeskItem? {
     let direct = reviewTargetsV1?[parent.id]
+    let requests = self.requests
     guard let id = direct ?? groupedReviewTargetsV1?[parent.id], id != parent.id, parent.kind == "direction",
-      parent.decisionMode == nil, requests[parent.id]?.state == .waiting,
+      parent.decisionMode == nil,
       let state = requests[id]?.state, state == .action || state == .history,
       let card = items.first(where: { $0.id == id }), card.kind == "direction",
       parent.show == card.show, parent.season == card.season, !parent.episode.isEmpty,
       !items.contains(where: { $0.subject == card.subject && $0.revision > card.revision })
     else { return nil }
+    if requests[parent.id]?.state != .waiting {
+      // A primary episode may advance while the shared checkpoint is still
+      // offered to another episode. Never show its archived link as work.
+      guard validating, requests[parent.id]?.state == .history, state == .action,
+        direct != nil, groupedReviewTargetsV1?.values.contains(id) == true,
+        parent.episode == card.episode, parent.revision == card.revision,
+        let kind = DeskCheckpoint(card)?.kind, kind == .exception || kind == .cast else { return nil }
+      return card
+    }
     if direct == nil {
-      // A companion link can only navigate to a checkpoint already anchored
-      // to its primary edition. A retired companion must not prevent sync.
+      // Companion editions have their own revision numbers. Follow the
+      // explicit link to the current checkpoint independently of its siblings.
       guard !card.episode.isEmpty, card.episode != parent.episode,
-        let form = DeskCheckpoint(card), form.kind == .exception || form.kind == .cast,
-        items.contains(where: { primary in
-          primary.show == card.show && primary.season == card.season &&
-          primary.episode == card.episode && primary.revision == card.revision &&
-          reviewTargetsV1?[primary.id] == id && requests[primary.id]?.state == .waiting
-        }) else { return nil }
+        !items.contains(where: { $0.subject == parent.subject && $0.revision > parent.revision }),
+        let kind = DeskCheckpoint(card)?.kind, kind == .exception || kind == .cast else { return nil }
       return card
     }
     if let form = DeskCheckpoint(card) {
@@ -1599,7 +1605,7 @@ struct DeskStore {
       }
     }
     for (id, _) in doc.reviewTargetsV1 ?? [:] {
-      guard let parent = doc.items.first(where: { $0.id == id }), doc.reviewTarget(parent) != nil else { throw bad }
+      guard let parent = doc.items.first(where: { $0.id == id }), doc.reviewTarget(parent, validating: true) != nil else { throw bad }
     }
     for (id, step) in doc.executionV1 ?? [:] {
       guard requests[id]?.state == .waiting, let row = doc.items.first(where: { $0.id == id }),

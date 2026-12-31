@@ -603,9 +603,36 @@
         DeskCheckpoint(exception)?.response(.init(outcome: "verify", text: "Keep the ending."), played: [])?.anchor ==
           ["checkpointV1": exception.id, "outcome": "verify"]
       else { throw ReviewError("Shared proposal changed decision scope.") }
-      grouped.reviewTargetsV1 = nil
-      doc = try DeskStore.manifest(JSONEncoder().encode(grouped))
-      guard doc?.reviewTarget(other) == nil else { throw ReviewError("Missing primary link accepted.") }
+      // The primary episode may advance before a companion. Keep the
+      // actionable shared checkpoint reachable without a second request.
+      var advanced = DeskManifest(administration: base.administration,
+        work: [.init(item: current.id, label: "Done", state: .history),
+          .init(item: other.id, label: "Waiting", state: .waiting),
+          .init(item: exception.id, label: exception.title, state: .action)],
+        acknowledgments: nil, processingDevices: base.processingDevices,
+        version: 1, id: base.id, title: base.title, items: [current, other, exception])
+      advanced.reviewTargetsV1 = grouped.reviewTargetsV1
+      advanced.groupedReviewTargetsV1 = grouped.groupedReviewTargetsV1
+      advanced.productionWork = [other.id: .init(kind: .casting, state: .overdue, due: 10,
+        key: exception.id, found: 0, unmatched: 2)]
+      doc = try DeskStore.manifest(JSONEncoder().encode(advanced))
+      try checkNextStep(other, .review, target: exception)
+      guard doc?.reviewTarget(current) == nil, (try? requestWork(other, key: exception.id)) == nil
+      else { throw ReviewError("Archived episode reopened or duplicate work requested.") }
+      advanced.reviewTargetsV1 = nil
+      doc = try DeskStore.manifest(JSONEncoder().encode(advanced))
+      try checkNextStep(other, .review, target: exception)
+      guard doc?.assigned(notes, author: Self.author) == [exception] else {
+        throw ReviewError("Shared proposal lost its assignment.")
+      }
+      let latest = DeskItem(id: "updated", subject: other.subject, title: other.title, kind: "direction",
+        show: other.show, season: other.season, episode: other.episode, details: "",
+        revision: other.revision + 1, refs: [], blocks: other.blocks,
+        questions: nil, decisionMode: nil, media: [], reviewAccess: nil)
+      var stale = DeskManifest(work: advanced.work, acknowledgments: nil, version: 1, id: base.id,
+        title: base.title, items: [other, latest, exception])
+      stale.groupedReviewTargetsV1 = advanced.groupedReviewTargetsV1
+      guard stale.reviewTarget(other) == nil else { throw ReviewError("Superseded companion accepted.") }
       grouped.groupedReviewTargetsV1 = [other.id: "removed"]
       doc = try DeskStore.manifest(JSONEncoder().encode(grouped))
       guard doc?.reviewTarget(other) == nil else { throw ReviewError("Missing companion card accepted.") }
@@ -1762,7 +1789,12 @@
       let current = report.summary(previous: false)
       let mixed = try decode(fixture.replacingOccurrences(of: "waiting", with: "repair",
         range: fixture.range(of: "waiting")))
-      guard report.summary(previous: true).detail == nil, report.returns == nil,
+      let runningRepair = try decode(fixture.replacingOccurrences(of: "waiting", with: "repair",
+        range: fixture.range(of: "waiting")).replacingOccurrences(of: "waiting", with: "running"))
+      guard runningRepair.totals == [.running: 2, .repair: 3],
+        runningRepair.summary(previous: false).heading == "Production needs repair",
+        runningRepair.summary(previous: false).icon == ProductionReport.Status.repair.icon,
+        report.summary(previous: true).detail == nil, report.returns == nil,
         mixed.totals == [.repair: 3, .waiting: 2],
         mixed.summary(previous: false).heading == "Production needs repair",
         current.heading == "Waiting on prerequisites", current.detail == "No tasks running or queued.",
@@ -1776,7 +1808,10 @@
         try decode(fixture.replacingOccurrences(of: #""checked":1000"#, with: #""checked":1000,"returns":{\#(fields)}"#))
       }
       let groups = try withReturns(#""prior":9,"held":2,"unverified":3"#)
-      guard groups.returns?.count == 14, groups.totals == report.totals,
+      var closed = try replacing("complete")
+      closed.returns = groups.returns
+      guard closed.summary(previous: false).heading == "No active assignments",
+        groups.returns?.count == 14, groups.totals == report.totals,
         groups.areas(completed: false).count == 2, groups.areas(completed: true).isEmpty,
         try replacing("complete").areas(completed: false).isEmpty,
         try replacing("complete").areas(completed: true).count == 2,

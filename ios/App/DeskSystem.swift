@@ -101,20 +101,16 @@ struct ProductionReport: Decodable {
         let counts = totals
         let title: String
         let detail: String?
-        if counts[.running] != nil {
-          title = "Work in progress"
-        } else if counts[.repair] != nil {
-          title = "Production needs repair"
-        } else if counts[.review] != nil {
-          title = "Review requested"
-        } else if counts[.queued] != nil {
-          title = "Waiting for pickup"
-        } else if counts[.waiting] != nil {
-          title = "Waiting on prerequisites"
-        } else if counts[.complete] != nil {
-          title = "Reported work complete"
-        } else {
-          title = lanes.isEmpty ? "No work areas reported" : "No assignments reported"
+        let order: [Status] = [.repair, .review, .running, .queued, .waiting, .complete]
+        let state = order.first { counts[$0] != nil }
+        switch state {
+        case .repair: title = "Production needs repair"
+        case .review: title = "Review requested"
+        case .running: title = "Work in progress"
+        case .queued: title = "Waiting for pickup"
+        case .waiting: title = "Waiting on prerequisites"
+        case .complete: title = "No active assignments"
+        case nil: title = lanes.isEmpty ? "No work areas reported" : "No assignments reported"
         }
         if counts[.review] != nil {
           detail = "Check My Work for assigned reviews."
@@ -125,7 +121,6 @@ struct ProductionReport: Decodable {
         } else {
           detail = nil
         }
-        let state: Status? = [.repair, .review, .running, .queued, .waiting, .complete].first { counts[$0] != nil }
         return (heading + title, state?.icon ?? "tray", previous ? nil : detail,
                 previous ? .secondary : state?.color ?? .secondary)
       }

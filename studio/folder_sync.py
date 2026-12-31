@@ -272,6 +272,7 @@ def returns(root, shared, inbox):
     local = r.load(root)
     published, _ = index(shared)
     compatible(published, local)
+    excluded = r.withdrawal_history(root, local, publication_media(root, local))
     inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
     library = inbox / local["id"]
     r.need(not library.is_symlink(), "Linked library")
@@ -286,7 +287,8 @@ def returns(root, shared, inbox):
     for path in library.glob("event-*.json"):
         event = r.read(path)
         ident = event["id"]
-        if (event["item"] in subjects and r.code(ident) and path.name == f"event-{ident}.json"
+        if (event["item"] in subjects and not excluded.intersection(event.get("attachments", []))
+                and r.code(ident) and path.name == f"event-{ident}.json"
                 and (root/("receipt-"+ident+".json")).is_file()
                 and r.read(root/("receipt-"+ident+".json"))==dict(event=ident,sha256=r.digest(path))):
             parents[ident] = subjects[event["item"]]
@@ -305,6 +307,7 @@ def returns(root, shared, inbox):
                 and isinstance(event["attachments"], list),
                 "Invalid feedback types",
             )
+            r.need(not excluded.intersection(event["attachments"]), "Withdrawn attachment")
             # Reject invalid Unicode and non-finite metadata before committing it
             # to the immutable exchange or rendering the operator's inbox.
             r.encode(event)
@@ -355,7 +358,7 @@ def returns(root, shared, inbox):
             r.put(root / f"event-{ident}.json", raw)
             known[ident] = subject
     # Never copy arbitrary shared receipts back into local state.
-    r.ingest(root, inbox)
+    r.ingest(root, inbox, excluded=excluded)
     for ident in known:
         name = f"receipt-{ident}.json"
         try:

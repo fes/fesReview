@@ -5,7 +5,7 @@
   "ios/App/CastingView.swift": "d7db61a42f32bfa6eedbcdd1b2044f2d757b606720d124ffee4be93f15d7fc6d",
   "ios/App/CloudFilePicker.swift": "1f33d26c450ef7c5d22b773ff8f7a85ef343f156b0e88c199ebd176d6a1f9427",
   "ios/App/DeskBackground.swift": "9809dd4fc17223026f88d47cc06d18f7b17af3a0f880fac5676b319ab5243799",
-  "ios/App/DeskCategories.swift": "db45f11128b7551927a006fb0f53754bb1aca601f8a4567aa37e8f7725bd6c6f",
+  "ios/App/DeskCategories.swift": "01f471a69a474069f1cb49779083ddb75d6a842460042685f9899a6a8d3f96dc",
   "ios/App/DeskCheckpoint.swift": "040806989664fad4d9988d95c3b610c727cc6889d0989510c46dc1f53b7728a7",
   "ios/App/DeskDrive.swift": "138b1fc7d49bcb49fdbb5f759ee5425785e021d121f00663ed324edfb8f7a118",
   "ios/App/DeskHome.swift": "da56224d2a7081fdb8fe7c1325c490d72d77e453b23d666a1dc9359cc8e40797",
@@ -57,7 +57,7 @@
   "src/model.rs": "2be97b282d25a49ed3942a0eb57621f74ae6cea13b32ce4a7b7ce620d2dabfd3",
   "src/package.rs": "c1227c9681bef73329b2cd84d510c53e9147810dbe1cfc260797df0d9c62fd79",
   "src/ui.rs": "af67aa3addc92b773d6b873fd6e9e7c0272052fc14321d46cfd86ef7bbb67adf",
-  "studio/drive.py": "8632f17f4a3f14b250dc7d56e49ad4ccacf42daed616abec7a16572996cf458c",
-  "studio/folder_sync.py": "70cf97facb8659394195edd141b31906fcb4141501c7936de6e6fd2344f24bd4",
-  "studio/review.py": "ed075df034cc1574fb43387aac30dfa01f4b3cc6a422a80150e4a3bb09b28229"
+  "studio/drive.py": "80fd80a041b96aadcb4c54983f3698f4e0f844bb5020fbdf279c530745d525e4",
+  "studio/folder_sync.py": "ab45ba26560b31cfe71c308aa1f3eed9fa31487878046a248b95978163439740",
+  "studio/review.py": "8fb342fc83c443c8148ec697a903a4b89be0426c87bc0148bd1e1c18b60f2cd3"
 }

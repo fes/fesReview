@@ -203,6 +203,8 @@ def cycle(remote, root, inbox):
     # transport's subject, attachment and out-of-order dependency checks.
     import folder_sync
     doc, snapshot = folder_sync.index(root)
+    items = folder_sync.publication_media(root, doc)
+    excluded = r.withdrawal_history(root, doc, items)
     failed = set()
     with tempfile.TemporaryDirectory(dir=root.parent) as scratch:
         staged = Path(scratch).resolve()
@@ -217,6 +219,7 @@ def cycle(remote, root, inbox):
                 remote.download(staged,name)
                 event = r.read(staged/name)
                 r.event_check(event,doc)
+                r.need(not excluded.intersection(event["attachments"]), "Withdrawn attachment")
                 for attachment in event["attachments"]:
                     r.need(re.fullmatch(r.BLOB,attachment) and attachment in remote.files,
                            "Incomplete remote feedback")
@@ -229,8 +232,6 @@ def cycle(remote, root, inbox):
         report = folder_sync.returns(root.resolve(),staged,inbox.resolve())
         count = report["verified"]
         waiting = report["waiting_or_conflicting"]
-        items = folder_sync.publication_media(root, doc)
-        excluded = r.withdrawal_history(root, doc, items)
         for name in sorted(items):
             r.need(r.digest(root / name) == Path(name).stem, "Source changed")
             remote.send(root / name)

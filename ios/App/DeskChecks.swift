@@ -830,6 +830,9 @@
         return manifest
       }
       doc = edition(.action)
+      doc?.productionWork = [parent.id: .init(kind: .archive, state: .queued, due: 10,
+        key: row.id, openedAt: 1, requestedAt: 2)]
+      try checkNextStep(parent, .review, target: row)
       let url = soundDraft(row)
       defer { try? FileManager.default.removeItem(at: url) }
       var draft = SoundChoices()

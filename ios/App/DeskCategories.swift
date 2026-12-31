@@ -395,6 +395,18 @@ extension ProductionDesk {
       }
       if matches.count == 1 { target = matches[0] }
     }
+    if target.map({ doc.requests[$0.id]?.state != .action }) ?? true, let sound = doc.soundReview(for: item) {
+      if let event = soundEvent(sound) {
+        return DeskNextStep(lane: .sent, status: transferStatus(event),
+          detail: "Your sound choices are saved.", target: sound)
+      }
+      guard canReviewSound(sound) else {
+        return DeskNextStep(lane: .access, status: "Access needed",
+          detail: "Check this device’s pairing and reviewer permissions.", target: nil)
+      }
+      return DeskNextStep(lane: .review, status: sound.title,
+        detail: "Listen to the clips and mark which sounds need changes.", target: sound)
+    }
     if let work, work.isArchive, work.state == .queued, (!review || target != nil), work.reviewCard == nil,
        target.map({ doc.requests[$0.id]?.state != .action }) ?? true {
       return DeskNextStep(lane: .queued, status: work.archiveTitle, detail: work.archiveDetail, target: item)

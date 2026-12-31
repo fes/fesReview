@@ -947,11 +947,13 @@ def event_check(event, doc):
     return row
 
 
-def ingest(root, inbox):
+def ingest(root, inbox, *, excluded=None):
     need(inbox != root and root not in inbox.parents, "Keep the inbox separate")
     doc = load(root)
     inbox = inbox / doc["id"]
     need(not inbox.is_symlink(), "Linked inbox")
+    if excluded is None:
+        excluded = withdrawal_history(root, doc)
     pending = sorted(root.glob("event-*.json"))
     accepted = {}
     # A prior transport could stage an offline return after an explicit
@@ -960,7 +962,7 @@ def ingest(root, inbox):
     withheld = set()
     for path in pending:
         event = read(path)
-        if event.get("item") in retired:
+        if event.get("item") in retired or excluded.intersection(event.get("attachments", [])):
             need(code(event["id"]) and path.name == "event-" + event["id"] + ".json",
                  "Mismatched retired event")
             withheld.add(event["id"])

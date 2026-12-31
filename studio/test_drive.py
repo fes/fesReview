@@ -46,10 +46,18 @@ class TransportTest(unittest.TestCase):
                 event = dict(version=1,id="image",library="example",author="mobile",item="words-1",
                              revision=1,action="note",text="Note",created=1,anchor={},attachments=[name])
                 r.put(root/"event-image.json",r.encode(event))
+                (root/name).unlink()
+                r.put(root/"event-response.json",r.encode(dict(event,id="response",parent="image",attachments=[])))
                 remote = Remote(folder/"remote")
                 drive.cycle(remote,root,folder/"inbox")
                 self.assertIn("production.json", remote.files)
-                self.assertTrue({name,"event-image.json"}.isdisjoint(remote.files))
+                self.assertTrue({name,"event-image.json","event-response.json"}.isdisjoint(remote.files))
+                # A stale remote attachment must never be fetched, even to temporary staging.
+                remote.send(root/"event-image.json")
+                remote.files[name] = {}
+                with patch.object(remote,"download",wraps=remote.download) as fetch:
+                    drive.cycle(remote,root,folder/"inbox")
+                    self.assertNotIn(name, [call.args[1] for call in fetch.call_args_list])
 
     def test_rebuild_withholds_retired_thread_and_withdrawn_attachment(self):
         with tempfile.TemporaryDirectory() as tmp:

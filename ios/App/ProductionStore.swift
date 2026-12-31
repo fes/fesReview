@@ -2179,20 +2179,30 @@ final class ProductionDesk: ObservableObject {
     try await api.fetch(manifest, to: mirror, library: connecting ? nil : doc?.id)
     try Task.checkCancellation()
     let path = mirror.appendingPathComponent(manifest.name)
+    var checked = binding
+    let selected = files.values.first(where: { $0.id == binding.replyID })
     if connecting {
       let incoming = try DeskStore.manifest(DeskStore.bytes(path))
       if let id = doc?.id, id != incoming.id { throw ReviewError("Choose the Drive folder for the current library.") }
-      if DriveLibrary.active(incoming.id), let old = try? DriveLibrary.load(incoming.id),
-        old.drive.folder != binding.drive.folder { throw ReviewError("Reconnect the original Drive folder.") }
-      if let id = binding.replyID {
-        guard let file = files.values.first(where: { $0.id == id && DriveLibrary.feedbackName($0.name) }),
-          binding.writable else { throw ReviewError("Select your dedicated feedback file.") }
-        // Check identity before replacing any working connection. Do not transmit here.
-        let info = try await binding.checkReturn(file, api: api, doc: incoming)
-        if let previous = autoLink, previous.slot != info { throw ReviewError("Choose this device’s original feedback file.") }
+      if DriveLibrary.active(incoming.id) {
+        let old = try DriveLibrary.load(incoming.id)
+        guard old.drive.folder == binding.drive.folder else { throw ReviewError("Reconnect the original Drive folder.") }
+        if binding.replyID != nil { checked.replySlot = old.replySlot }
       }
+      if binding.replyID != nil {
+        guard let selected else { throw ReviewError("Select your dedicated feedback file.") }
+        // The incoming library can already have a saved slot before its index is open.
+        checked = try await checked.checkReturn(selected, api: api, doc: incoming,
+                                                previous: FeedbackLink.stored(incoming.id))
+      }
+    } else if binding.replyName == nil, let selected, let doc, let previous = autoLink,
+      let verified = try? await binding.checkReturn(selected, api: api, doc: doc, previous: previous) {
+      // Upgrade the original ID on a quiet refresh without requiring a new upload.
+      checked = verified
     }
-    let changed = try await readIndex(path, expected: doc?.id, reuse: !connecting && quiet && canIdle, native: binding)
+    try Task.checkCancellation()
+    let reuse = !connecting && quiet && canIdle && checked.replyName == binding.replyName
+    let changed = try await readIndex(path, expected: doc?.id, reuse: reuse, native: checked)
     if quiet && !changed && canIdle {
       unchangedChecks = min(3, unchangedChecks + 1)
       status = "Google Drive up to date"
@@ -2471,6 +2481,11 @@ final class ProductionDesk: ObservableObject {
 // A provider can grant one editable document even when it cannot grant a folder.
 // The catalog is never written. The Mac acknowledges immutable event bytes there.
 struct FeedbackLink: Codable {
+  static func stored(_ library: String) throws -> Self? {
+    guard let data = UserDefaults.standard.data(forKey: "send." + library) else { return nil }
+    return try JSONDecoder().decode(Self.self, from: data)
+  }
+
   let bookmark: Data
   let slot, code: String
   var identifier: String { DeskStore.hash(Data((slot + code).utf8)) }
@@ -2529,19 +2544,35 @@ struct FeedbackLink: Codable {
     let pairing: Pairing?
   }
 
-  static func key(_ id: String) throws -> P256.Signing.PrivateKey {
+  func matchesSignedReturn(_ bytes: Data, library: String, author: String) throws -> Bool {
+    let envelope = try JSONDecoder().decode(Envelope.self, from: bytes)
+    let device = try Self.key(library, create: false).publicKey
+    guard envelope.format == "feedback-v1", envelope.library == library,
+      envelope.slot == slot, UUID(uuidString: slot) != nil, envelope.key == device.derRepresentation,
+      code == String(DeskStore.hash(device.derRepresentation).prefix(20)).uppercased(),
+      let body = envelope.body, let signature = envelope.signature,
+      device.isValidSignature(try P256.Signing.ECDSASignature(derRepresentation: signature), for: body)
+    else { return false }
+    let batch = try JSONDecoder().decode(Batch.self, from: body)
+    return batch.format == envelope.format && batch.library == library && batch.slot == slot && batch.author == author
+      && batch.events.isEmpty && batch.attachments.isEmpty && batch.pairing == nil
+  }
+
+  static func key(_ id: String, create: Bool = true) throws -> P256.Signing.PrivateKey {
     let name = "feedback.signing." + id
     #if REVIEW_SMOKE && targetEnvironment(simulator)
     // The ad-hoc test bundle has no Keychain entitlement. Use only its disposable test container.
     if let data = UserDefaults.standard.data(forKey: name) {
       return try P256.Signing.PrivateKey(rawRepresentation: data)
     }
+    guard create else { throw ReviewError("Feedback recovery requires the original device.") }
     let key = P256.Signing.PrivateKey()
     UserDefaults.standard.set(key.rawRepresentation, forKey: name)
     #else
     if let data = DeskCredential.read(name) {
       return try P256.Signing.PrivateKey(rawRepresentation: data)
     }
+    guard create else { throw ReviewError("Feedback recovery requires the original device.") }
     let key = P256.Signing.PrivateKey()
     try DeskCredential.save(name, key.rawRepresentation)
     #endif
@@ -2667,9 +2698,8 @@ struct FeedbackLink: Codable {
 
 extension ProductionDesk {
   var autoLink: FeedbackLink? {
-    guard indexOnly, let id = doc?.id,
-      let data = UserDefaults.standard.data(forKey: "send." + id) else { return nil }
-    return try? JSONDecoder().decode(FeedbackLink.self, from: data)
+    guard indexOnly, let id = doc?.id else { return nil }
+    return try? FeedbackLink.stored(id)
   }
   func stopSending() {
     sendingGeneration = UUID()
@@ -3329,9 +3359,14 @@ extension ProductionDesk {
       if usesDrive && selected == nil {
         let binding = try DriveLibrary.load(d.id)
         if binding.replyID != nil {
-          return try await binding.send(d, root: dir, author: author, link: link, selecting: enrollDrive) { [weak self] in
+          return try await binding.send(d, root: dir, author: author, link: link, selecting: enrollDrive,
+                                        remember: { try $0.save(d.id) }) { [weak self] expected in
+            let active = try DriveLibrary.load(d.id)
             guard let self, self.sendingGeneration == generation, self.doc?.id == d.id,
-              self.usesDrive, !self.deviceDisabled else { throw CancellationError() }
+              self.usesDrive, !self.deviceDisabled, active.writable, active.replyID == expected.replyID,
+              active.replyName == expected.replyName, active.replySlot == expected.replySlot,
+              active.drive.folder == binding.drive.folder, active.drive.refresh == binding.drive.refresh
+            else { throw CancellationError() }
           }
         }
         if link?.bookmark.isEmpty == true { throw ReviewError("Reconnect your feedback file to resume Auto-Send.") }

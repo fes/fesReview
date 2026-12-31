@@ -376,6 +376,8 @@ struct DriveLibrary: Codable {
   let drive: DeskDrive
   let writable: Bool
   var replyID: String?
+  var replyName: String?
+  var replySlot: String?
   static func key(_ id: String) -> String { "nativeDrive/" + id }
   static func active(_ id: String) -> Bool { UserDefaults.standard.bool(forKey: key(id)) }
   static func load(_ id: String) throws -> Self {
@@ -509,15 +511,35 @@ private actor DriveAccess {
 }
 
 extension DriveLibrary {
+  // Only inspect the previously selected name in the original folder.
+  // A replacement also needs the device's signed empty packet below.
+  func returnFile(_ listing: [String: DeskDrive.File], doc: DeskManifest,
+                  link: FeedbackLink?, selecting: Bool) throws -> DeskDrive.File {
+    if let existing = listing.values.first(where: { $0.id == replyID }) {
+      guard Self.feedbackName(existing.name), replyName == nil || existing.name == replyName
+      else { throw ReviewError("Invalid return file.") }
+      return existing
+    }
+    guard !selecting, writable, replyID != nil, let link, link.direct == true,
+      doc.processingDevices?.contains(link.identifier) == true,
+      let replyName, Self.feedbackName(replyName),
+      let file = listing[replyName], file.parents == [drive.folder],
+      let digest = file.sha256Checksum, listing.values.filter({ $0.sha256Checksum == digest }).count == 1
+    else { throw ReviewError("Reconnect this device’s Drive feedback file.") }
+    return file
+  }
+
   // The signed packet is exactly the one the mounted-folder receiver understands.
   // Never create another return file or write unpaired, loose events to Drive.
   func send(_ doc: DeskManifest, root: URL, author: String, link: FeedbackLink?,
-            selecting: Bool = false, authorize: @escaping @MainActor @Sendable () throws -> Void = {}) async throws -> FeedbackLink {
+            selecting: Bool = false,
+            remember: @escaping @MainActor @Sendable (DriveLibrary) throws -> Void = { _ in },
+            authorize: @escaping @MainActor @Sendable (DriveLibrary) throws -> Void = { _ in }) async throws -> FeedbackLink {
     guard writable, let replyID, selecting || link != nil else { throw ReviewError("Select this device’s feedback file.") }
     let api = try await session()
     let listing = try await api.list(native: true, library: doc.id)
-    guard let file = listing.values.first(where: { $0.id == replyID && Self.feedbackName($0.name) }),
-      let size = Int(file.size ?? ""), (1...64_000_000).contains(size)
+    let file = try returnFile(listing, doc: doc, link: link, selecting: selecting)
+    guard let size = Int(file.size ?? ""), (1...64_000_000).contains(size)
     else { throw ReviewError("Reconnect this device’s Drive feedback file.") }
     let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try LocalReviews.ensureDirectory(dir)
@@ -525,8 +547,30 @@ extension DriveLibrary {
     try await api.fetch(file, to: dir, library: doc.id)
     let path = dir.appendingPathComponent(file.name)
     let bytes = try Data(contentsOf: path)
+    if file.id != replyID {
+      let index = try DeskStore.bytes(root.appendingPathComponent("production.json"))
+      let published = try DeskStore.manifest(index)
+      guard let link, try link.matchesSignedReturn(bytes, library: doc.id, author: author),
+        published.id == doc.id, published.processingDevices?.contains(link.identifier) == true,
+        DeskStore.hash(index) == listing["production.json"]?.sha256Checksum
+      else { throw ReviewError("Reconnect this device’s Drive feedback file.") }
+    }
     let result = try FeedbackLink.send(doc, from: root, author: author, link: link, staged: path)
+    guard replySlot == nil || replySlot == result.slot else {
+      throw ReviewError("Choose this device’s original feedback file.")
+    }
     let payload = try Data(contentsOf: path)
+    // Commit the authenticated ID before the conditional write. If Drive
+    // accepts it but the reply is lost, retry against that same file.
+    let next = DriveLibrary(drive: drive, writable: writable, replyID: file.id, replyName: file.name,
+                            replySlot: result.slot)
+    let bind: @MainActor @Sendable () throws -> Void = {
+      try authorize(self)
+      if file.id != replyID || file.name != replyName {
+        try remember(next)
+        try authorize(next)
+      }
+    }
     if payload != bytes {
       // Drive v2 exposes a resource ETag. A download response can instead
       // carry a representation tag or no tag at all.
@@ -553,11 +597,13 @@ extension DriveLibrary {
       req.setValue("application/json", forHTTPHeaderField: "Content-Type")
       try Task.checkCancellation()
       let (data, reply) = try await DriveTransfers.shared.upload(req, file: path, library: doc.id,
-                                                                  authorize: authorize)
+                                                                  authorize: bind)
       guard (reply as? HTTPURLResponse)?.statusCode == 200,
         let written = try? JSONDecoder().decode(Metadata.self, from: data),
         written.matches(file, folder: drive.folder, checksum: DeskStore.hash(payload))
       else { throw ReviewError("Drive did not confirm the update. Your feedback is saved. Sync before retrying.") }
+    } else if file.id != replyID || file.name != replyName {
+      try await bind()
     }
     return result
   }
@@ -585,12 +631,15 @@ extension ProductionDesk {
 }
 
 extension DriveLibrary {
-  func checkReturn(_ file: DeskDrive.File, api: DeskDrive.Session, doc: DeskManifest) async throws -> String {
-    struct Header: Decodable { let format, library, slot: String; let key: Data? }
+  func checkReturn(_ file: DeskDrive.File, api: DeskDrive.Session, doc: DeskManifest,
+                   previous: FeedbackLink?) async throws -> Self {
+    struct Header: Decodable { let format, library, slot: String; let key, body, signature: Data? }
     guard let size = Int(file.size ?? ""), (1...64_000_000).contains(size) else {
       throw ReviewError("Unexpected feedback file size.")
     }
-    guard Self.feedbackName(file.name) else { throw ReviewError("Invalid return file.") }
+    guard writable, file.id == replyID, file.parents == [drive.folder], api.folder == drive.folder,
+      Self.feedbackName(file.name), replyName == nil || replyName == file.name
+    else { throw ReviewError("Invalid return file.") }
     let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try LocalReviews.ensureDirectory(dir)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -598,9 +647,19 @@ extension DriveLibrary {
     let bytes = try Data(contentsOf: dir.appendingPathComponent(file.name))
     guard let packet = try? JSONDecoder().decode(Header.self, from: bytes),
       packet.format == "feedback-v1", packet.library == doc.id, UUID(uuidString: packet.slot) != nil,
-      packet.key == nil || packet.key == (try? FeedbackLink.key(doc.id).publicKey.derRepresentation)
+      replySlot == nil || replySlot == packet.slot,
+      packet.key == nil ? (packet.body == nil && packet.signature == nil)
+        : packet.key == (try? FeedbackLink.key(doc.id, create: false).publicKey.derRepresentation)
     else { throw ReviewError("The feedback file belongs to another device or library.") }
-    return packet.slot
+    if let previous {
+      let key = try FeedbackLink.key(doc.id, create: false).publicKey.derRepresentation
+      guard previous.slot == packet.slot, previous.code == String(DeskStore.hash(key).prefix(20)).uppercased()
+      else { throw ReviewError("Choose this device’s original feedback file.") }
+    }
+    var checked = self
+    checked.replyName = file.name
+    checked.replySlot = packet.slot
+    return checked
   }
 }
 
@@ -673,6 +732,7 @@ struct DriveSetup: View {
                 perform {
                   var binding = access.choosing(selected.id)
                   binding.replyID = writable ? reply : nil
+                  binding.replyName = returns.first(where: { $0.id == binding.replyID })?.name
                   try await desk.connectDrive(binding)
                   dismiss()
                 }

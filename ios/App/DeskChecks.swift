@@ -9,14 +9,17 @@
   actor SyntheticDrive {
     private var files: [String: Data] = [:]
     private var conflict = false
+    private var loseReply = false
     private(set) var updates = 0
     private(set) var creations = 0
     private var creating: (String, String)?
     private var committed = Set<String>()
-    func set(_ values: [String: Data], conflict: Bool = false) {
+    func set(_ values: [String: Data], conflict: Bool = false, loseReply: Bool = false) {
       files = values
       self.conflict = conflict
+      self.loseReply = loseReply
     }
+    func feedback() -> Data? { files["phone-feedback.json"] }
     private func reply(_ url: URL, _ code: Int = 200) -> URLResponse {
       HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil)!
     }
@@ -86,6 +89,10 @@
       if conflict { return (Data(), reply(url, 412)) }
       updates += 1
       files["phone-feedback.json"] = from
+      if loseReply {
+        loseReply = false
+        throw URLError(.networkConnectionLost)
+      }
       return (try metadata(from), reply(url))
     }
     func upload(for request: URLRequest, fromFile: URL) async throws -> (Data, URLResponse) {
@@ -2041,18 +2048,76 @@
             let blank = try JSONSerialization.data(withJSONObject: ["format":"feedback-v1", "library":d.id, "slot":original.slot])
             let beforeWrite = outgoing
             await fixture.set([replyFile:blank], conflict:true)
+            let api = try await binding.session()
+            guard let choice = try await api.list(native:true)[replyFile] else { throw ReviewError("Invalid return file.") }
+            let checked = try await binding.checkReturn(choice, api:api, doc:updated, previous:original)
+            guard binding.replyName == nil, checked.replyName == replyFile, checked.replySlot == original.slot,
+              await fixture.updates == 0 else { throw ReviewError("Invalid return file.") }
             guard (try? await binding.send(updated, root: root, author: Self.author, link: original)) == nil,
               beforeWrite == outgoing, await fixture.updates == 0 else { throw ReviewError("Drive conflict lost feedback.") }
             await fixture.set([replyFile:blank])
             let saved = try await binding.send(updated, root: root, author: Self.author, link: original)
             _ = try await binding.send(updated, root: root, author: Self.author, link: saved)
-            guard saved.direct == true, saved.delivered?.isEmpty == false, original.direct != true,
+            guard let pendingPacket = await fixture.feedback(),
+              saved.direct == true, saved.delivered?.isEmpty == false, original.direct != true,
               saved.identifier == original.identifier, saved.bookmark == original.bookmark,
               beforeWrite == outgoing, await fixture.updates == 1 else { throw ReviewError("Drive replay changed the device.") }
             await fixture.set([replyFile:try JSONSerialization.data(withJSONObject:
               ["format":"feedback-v1", "library":d.id, "slot":UUID().uuidString])])
-            guard (try? await binding.send(updated, root: root, author: Self.author, link: original)) == nil,
+            guard let otherSlot = try await api.list(native:true)[replyFile],
+              (try? await binding.checkReturn(otherSlot, api:api, doc:updated, previous:original)) == nil,
+              (try? await checked.checkReturn(otherSlot, api:api, doc:updated, previous:nil)) == nil,
+              (try? await binding.send(updated, root: root, author: Self.author, link: original)) == nil,
               await fixture.updates == 1 else { throw ReviewError("Drive wrote to another slot.") }
+            // The original signed empty slot can reappear with another Drive ID.
+            var restored = checked
+            restored.replyID = "retired"
+            let currentIndex = try DeskStore.bytes(root.appendingPathComponent("production.json"))
+            let current = try DeskStore.manifest(currentIndex)
+            let recovery = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try LocalReviews.ensureDirectory(recovery)
+            defer { try? FileManager.default.removeItem(at: recovery) }
+            let emptyReturn = recovery.appendingPathComponent(replyFile)
+            try blank.write(to: emptyReturn)
+            _ = try FeedbackLink.send(current, from: recovery, author: Self.author, link: saved, staged: emptyReturn)
+            let emptySigned = try Data(contentsOf: emptyReturn)
+            let prior = [replyFile:emptySigned, "production.json":currentIndex]
+            await fixture.set(prior.merging(["other-feedback.json": emptySigned]) { a,_ in a })
+            guard (try? await restored.send(current, root: root, author: Self.author, link: saved)) == nil,
+              await fixture.updates == 1 else { throw ReviewError("Ambiguous restored feedback file.") }
+            await fixture.set([replyFile:blank, "production.json":currentIndex])
+            guard (try? await restored.send(current, root: root, author: Self.author, link: saved)) == nil,
+              await fixture.updates == 1 else { throw ReviewError("Unsigned replacement accepted.") }
+            await fixture.set([replyFile:pendingPacket, "production.json":currentIndex])
+            guard (try? await restored.send(current, root: root, author: Self.author, link: saved)) == nil,
+              await fixture.updates == 1 else { throw ReviewError("Nonempty replacement accepted.") }
+            await fixture.set(prior)
+            var revoked = current
+            revoked.processingDevices = []
+            guard (try? await restored.send(revoked, root: root, author: Self.author, link: saved)) == nil,
+              await fixture.updates == 1 else { throw ReviewError("Revoked device recovered a file.") }
+            await fixture.set(prior, conflict:true)
+            guard (try? await restored.send(current, root: root, author: Self.author, link: saved)) == nil,
+              beforeWrite == outgoing, await fixture.updates == 1 else { throw ReviewError("Drive conflict lost feedback.") }
+            await fixture.set(prior, loseReply:true)
+            let stored = recovery.appendingPathComponent("binding.json")
+            try JSONEncoder().encode(restored).write(to: stored)
+            guard (try? await restored.send(current, root: root, author: Self.author, link: saved,
+              remember: { try JSONEncoder().encode($0).write(to: stored, options: .atomic) },
+              authorize: { expected in
+                let active = try JSONDecoder().decode(DriveLibrary.self, from: Data(contentsOf: stored))
+                guard active.replyID == expected.replyID, active.replyName == expected.replyName else {
+                  throw CancellationError()
+                }
+              })) == nil, await fixture.updates == 2, beforeWrite == outgoing
+            else { throw ReviewError("Drive conflict lost feedback.") }
+            let resumed = try JSONDecoder().decode(DriveLibrary.self, from: Data(contentsOf: stored))
+            guard resumed.replyID == "slot", resumed.replyName == replyFile else { throw ReviewError("Invalid return file.") }
+            let recovered = try await resumed.send(current, root: root, author: Self.author, link: saved)
+            guard recovered.identifier == original.identifier, beforeWrite == outgoing,
+              recovered.delivered == saved.delivered, await fixture.updates == 2 else {
+              throw ReviewError("Restoring the return file changed the device.")
+            }
             await fixture.set([listening.filename:second])
             guard (try? await binding.audio(listening, root: root)) == nil else { throw ReviewError("Wrong Drive audio accepted.") }
             await fixture.set(sampleFiles)

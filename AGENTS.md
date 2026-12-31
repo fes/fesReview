@@ -7,3 +7,7 @@ Keep this checkout studio-neutral. Only synthetic data belongs in code, examples
 Read [the operator guide](docs/production/SETUP.md) to set up an independent workflow. Reproduce failures with synthetic inputs. Preserve existing local reviews, exact frame anchors, ballots and offline behavior. Work on copies, never migrate originals in place. Record evidence outside the repository, with candidate and base IDs. Report untested gates plainly. Follow the user's actual scope and authorization. Do not infer a production decision from playback, upload or test success.
 
 For application and workflow changes follow the [context review loops](docs/production/context-review.md). Compare the catalog to changed surfaces, review simplicity and verbosity, and run the graph checks. Keep observations private. Use automated checks and independent AI review for the app. Human feedback is optional after TestFlight distribution and never a release prerequisite. This does not change who can approve production decisions.
+
+## Context for every human request
+
+The owner requires every human request to carry its own [decision context](docs/production/SETUP.md#context-for-every-human-request). Apply this rule to every path that asks for a response, including legacy and shared requests, embedded controls and recovery prompts. Keep blind reviews neutral. If required material is missing, withhold only the affected decision, preserve drafts and signed responses, and keep unrelated sync working. Test the missing-material and recovery paths with synthetic data.

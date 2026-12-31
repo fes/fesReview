@@ -31,6 +31,18 @@ python3 -B studio/review.py respond "$trial/Exchange" EVENT words-2 ready "Check
 
 Use one publisher per exchange. Keep one exchange per authorized audience. A reviewer with folder access can read its entire history. Use separate libraries for blind and directed readers, with neutral titles, prompts and filenames. The combined demo is a software test. Never put answers, internal links, real identities or private context in a blind request.
 
+### Context for every human request
+
+The owner requires enough context to decide from the request itself. Apply this to every human decision, including requests opened from a waiting task, a shared review, an older exchange, a budget or access control, or a recovery screen.
+
+- Identify the affected work and current revision. For episode decisions include show, season and episode where applicable. Name every affected member of a shared request. Use neutral identifiers and only the permitted material for blind reviews.
+- State the question, why a person is needed, what each choice changes and what remains restricted. For spending, show the estimate, unit, existing allowance and requested increase. For recovery, show the failed step and the effect of the proposed action.
+- Include the actual material or evidence needed to decide. Put text on the card or attach a directly openable, revision-bound copy. A filename, a status or directions to another screen cannot substitute for the material.
+
+Check the attachment at publication and again when opening or sending a decision. If a required item is missing, corrupt, withdrawn or from another revision, show what is missing and make production responsible for repair. Offer a download retry when a current copy is available. Preserve drafts, pending responses and receipts. Keep unrelated reviews and sync usable. Restore the action only after checking the current material, assignment and permissions. A receipt alone never authorizes an action.
+
+### Prepare the exchange
+
 Make a private UTF-8 specification like `example.json`. This example assumes an approved image under the specification directory.
 
 ```json

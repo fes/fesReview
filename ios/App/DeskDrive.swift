@@ -871,3 +871,198 @@ struct DriveSetup: View {
     }.interactiveDismissDisabled(working)
   }
 }
+
+// Optional, read-only owner display. This query never participates in index
+// admission, feedback selection or authority to make a production decision.
+private enum SystemScopeError: Error { case changed }
+
+private struct SystemFile: Equatable {
+  static let name = "production-system.json"
+  static let limit = 128 * 1024
+  let id, hash: String
+  let size: Int
+
+  init(_ page: DeskDrive.Page, folder: String) throws {
+    guard page.incompleteSearch != true, page.nextPageToken == nil, page.files.count == 1,
+      let file = page.files.first, file.name == Self.name, file.parents == [folder],
+      file.trashed == false, file.mimeType?.hasPrefix("application/vnd.google-apps.") == false,
+      DriveLibrary.validID(file.id), let sha = file.sha256Checksum, DeskStore.blob(sha + ".wav"),
+      let count = Int(file.size ?? ""), (1...Self.limit).contains(count)
+    else { throw ReviewError("One verified system report is required.") }
+    id = file.id
+    hash = sha
+    size = count
+  }
+
+  static func read(_ file: URL) throws -> Data {
+    let file = try Review.regularFile(file)
+    guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+          (1...limit).contains(size) else { throw ReviewError("Unexpected report size.") }
+    return try Data(contentsOf: file)
+  }
+
+  static func decode(_ data: Data, library: String) throws -> ProductionReport {
+    guard (1...limit).contains(data.count),
+      let report = try? JSONDecoder().decode(ProductionReport.self, from: data),
+      report.library == library else { throw ReviewError("Invalid system report.") }
+    return report
+  }
+
+  func matches(_ data: Data) -> Bool { data.count == size && DeskStore.hash(data) == hash }
+}
+
+private extension DeskDrive.Session {
+  func systemFile(library: String, index: String) async throws -> SystemFile {
+    guard DriveLibrary.validID(folder) else { throw ReviewError("Invalid Drive folder.") }
+    var parts = URLComponents(string: DeskDrive.api)!
+    parts.queryItems = [
+      "q": "'\(folder)' in parents and (name = '\(SystemFile.name)' or name = 'production.json') and trashed = false",
+      "fields": "nextPageToken,incompleteSearch,files(id,name,size,sha256Checksum,parents,mimeType,trashed)",
+      "pageSize": "3", "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"
+    ].map(URLQueryItem.init)
+    var query = try request(parts.url!)
+    query.cachePolicy = .reloadIgnoringLocalCacheData
+    let (data, response) = try await DriveTransfers.shared.metadata(query, library: library)
+    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ReviewError("Drive lookup failed.") }
+    let page = try JSONDecoder().decode(DeskDrive.Page.self, from: data)
+    let manifests = page.files.filter { $0.name == "production.json" }
+    guard manifests.count == 1, let item = manifests.first, item.parents == [folder],
+      item.trashed == false, item.sha256Checksum == index else { throw SystemScopeError.changed }
+    let reports = page.files.filter { $0.name != "production.json" }
+    return try SystemFile(.init(nextPageToken: page.nextPageToken, files: reports,
+      incompleteSearch: page.incompleteSearch), folder: folder)
+  }
+
+  func systemBytes(library: String, index: String, cached: Data?) async throws -> Data {
+    let file = try await systemFile(library: library, index: index)
+    if let cached, file.matches(cached) { return cached }
+    try Task.checkCancellation()
+    let url = URL(string: DeskDrive.api + "/" + file.id + "?alt=media&supportsAllDrives=true")!
+    let (tmp, result) = try await DriveTransfers.shared.download(request(url), library: library, checksum: file.hash)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let bytes = try SystemFile.read(tmp)
+    guard (result as? HTTPURLResponse)?.statusCode == 200, file.matches(bytes),
+          try await systemFile(library: library, index: index) == file
+    else { throw ReviewError("System report changed.") }
+    return bytes
+  }
+}
+
+extension ProductionDesk {
+  private func reportScope(_ binding: DriveLibrary, library: String, device: String) -> String {
+    let identity = [library, device, binding.drive.folder, binding.drive.refresh]
+    return DeskStore.hash(Data(identity.joined(separator: "/").utf8))
+  }
+
+  var systemReportScopeIsCurrent: Bool {
+    #if REVIEW_SMOKE && targetEnvironment(simulator)
+    if ProcessInfo.processInfo.environment["REVIEW_SYSTEM"] == "fixture" { return true }
+    #endif
+    guard canSeeProductionSystem, let library = doc?.id, let device = autoLink?.identifier,
+      let binding = try? DriveLibrary.load(library) else { return false }
+    return productionSystemScope == reportScope(binding, library: library, device: device)
+  }
+
+  func refreshProductionSystem() async {
+    guard canSeeProductionSystem, let library = doc?.id, let device = autoLink?.identifier,
+          usesDrive else {
+      productionSystem = nil
+      productionSystemScope = nil
+      productionSystemRefresh = nil
+      systemIssue = "Connect the owner’s Google Drive library to see production."
+      return
+    }
+    guard let binding = try? DriveLibrary.load(library) else {
+      systemIssue = "Reconnect Google Drive to refresh production."
+      return
+    }
+    let scope = reportScope(binding, library: library, device: device)
+    let cache = file(".production-system-" + scope + ".json")
+    if productionSystemScope != scope {
+      productionSystem = nil
+      productionSystemScope = scope
+      productionSystemRefresh = nil
+      systemIssue = nil
+    }
+    guard productionSystemRefresh == nil else { return }
+    let token = UUID()
+    productionSystemRefresh = token
+    defer { if productionSystemRefresh == token { productionSystemRefresh = nil } }
+    let cached = try? SystemFile.read(cache)
+    // Cache hits save a download only after a live authority check. Never
+    // surface a prior session's bytes while verifying access after relaunch.
+    let prior = cached.flatMap { try? SystemFile.decode($0, library: library) }
+    func current() -> Bool {
+      productionSystemRefresh == token && doc?.id == library && autoLink?.identifier == device &&
+        systemReportScopeIsCurrent
+    }
+    do {
+      let session = try await binding.session()
+      guard current(), !Task.isCancelled else { return }
+      // Match the authority already applied on this device. Never load a new
+      // report after access has changed without first syncing the catalog.
+      let local = file("production.json")
+      let index = try await Task.detached { try DeskStore.hash(DeskStore.bytes(local)) }.value
+      let bytes = try await session.systemBytes(library: library, index: index, cached: cached)
+      guard current(), !Task.isCancelled else { return }
+      let report = try SystemFile.decode(bytes, library: library)
+      let latest = Int(Date().timeIntervalSince1970) + 60
+      let previous = (productionSystem ?? prior)?.productionSystemV1.checked ?? 0
+      let checked = report.productionSystemV1.checked
+      guard checked <= latest, previous > latest || checked >= previous
+      else { throw ReviewError("Report is older than the saved copy or ahead of the device clock.") }
+      if bytes != cached { try bytes.write(to: cache, options: [.atomic, .completeFileProtection]) }
+      productionSystem = report
+      systemIssue = nil
+    } catch SystemScopeError.changed {
+      if current(), !Task.isCancelled {
+        productionSystem = nil
+        systemIssue = "Sync the review library to check current production access."
+      }
+    } catch {
+      if current(), !Task.isCancelled {
+        systemIssue = productionSystem == nil ? "No verified production report yet. Try refreshing."
+          : "Couldn’t refresh. Showing the last saved production report."
+      }
+    }
+  }
+}
+
+#if REVIEW_SMOKE && targetEnvironment(simulator)
+extension ProductionDesk {
+  func checkSystemTransport() async throws {
+    let bytes = Data(#"{"library":"example","productionSystemV1":{"checked":100,"mode":"active","lanes":[]}}"#.utf8)
+    let hash = DeskStore.hash(bytes)
+    var row = DeskDrive.File(name: SystemFile.name, id: "test", sha256Checksum: hash, size: String(bytes.count),
+      parents: ["folder"], mimeType: "application/json", trashed: false)
+    func manifest(_ rows: [DeskDrive.File]) throws -> SystemFile {
+      try SystemFile(.init(nextPageToken: nil, files: rows), folder: "folder")
+    }
+    let file = try manifest([row])
+    guard file.matches(bytes), !file.matches(Data(bytes.reversed())),
+      (try? manifest([row,row])) == nil, (try? manifest([])) == nil,
+      try SystemFile.decode(bytes, library: "example").productionSystemV1.checked == 100,
+      (try? SystemFile.decode(bytes, library: "other")) == nil,
+      (try? SystemFile.decode(Data(count: SystemFile.limit + 1), library: "example")) == nil
+    else { throw ReviewError("Optional report scope or checksum failed.") }
+    let api = DeskDrive.Session(access: "synthetic", folder: "selected")
+    let network = DeskDrive.network
+    let index = Data("fixture catalog".utf8)
+    let digest = DeskStore.hash(index)
+    await network.set([SystemFile.name: bytes, "production.json": index])
+    let first = try await api.systemBytes(library: "example", index: digest, cached: nil)
+    let unchanged = try await api.systemBytes(library: "example", index: digest, cached: first)
+    let update = Data(#"{"library":"example","productionSystemV1":{"checked":101,"mode":"paused","lanes":[]}}"#.utf8)
+    await network.set([SystemFile.name: update, "production.json": index])
+    let second = try await api.systemBytes(library: "example", index: digest, cached: first)
+    guard (try? await api.systemBytes(library: "example", index: hash, cached: first)) == nil
+    else { throw ReviewError("Stale access loaded a new system report.") }
+    await network.set([:])
+    guard first == bytes, unchanged == bytes, second == update,
+      (try? await api.systemBytes(library: "example", index: digest, cached: first)) == nil
+    else { throw ReviewError("System-only refresh failed or missing report appeared current.") }
+    row.parents = ["another"]
+    guard (try? manifest([row])) == nil else { throw ReviewError("Report crossed Drive folders.") }
+  }
+}
+#endif

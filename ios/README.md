@@ -16,7 +16,7 @@ On a paired owner administrator device, tap **Production** beside the connection
 
 When available, **Saved responses** groups earlier editions, unconfirmed applications and holds separately from assignments. No resubmission is needed. Older reports can include these checks in the assignment totals.
 
-To answer a shared exception, open the proposal once in **My Work** or from any linked episode in **Browse**. Read its scope and include a note. **Verify** confirms the stated private proposal only. **Request changes** asks for revision and **Hold** pauses the proposal.
+To answer an exception, open it in **My Work** or from a linked episode in **Browse**. Check the show, episode and revision. Select one outcome and add a note. Check your selection above **Send decision**. Production’s description cannot expand permissions. To choose a different outcome, change the selection. Editing the note alone keeps the same outcome.
 
 This read-only screen uses the existing direct Google Drive connection. It checks for a new report on opening, then every 45 seconds while visible in the foreground. Use **Refresh** to check sooner. A report five minutes old is marked out of date. If access has changed, return to the library and sync to check your permissions. A missing report says nothing about whether workers are running.
 

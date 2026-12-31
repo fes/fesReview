@@ -52,6 +52,21 @@ struct DeskCheckpoint {
     }
   }
 
+  // Descriptions and notes never define a signed outcome.
+  enum ExceptionOutcome: String, CaseIterable {
+    case verify, changes, hold
+
+    var label: String {
+      switch self {
+      case .verify: "Verify · Confirm this private request"
+      case .changes: "Request changes · Send revision feedback"
+      case .hold: "Hold · Pause this request"
+      }
+    }
+
+    static let scope = "This decision covers only this request. No option authorizes recording, spending, licensing or release."
+  }
+
   func samples(_ role: String) -> [DeskItem.Media] {
     item.media.filter { media in
       guard let split = media.label.lastIndex(of: "-") else { return false }
@@ -245,9 +260,20 @@ struct CheckpointReview: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
+        let saved = desk.checkpointEvent(item)
+        if saved != nil || desk.canReviewCheckpoint(item), DeskCheckpoint(item)?.kind == .exception {
+          Text(verbatim: [item.show.isEmpty ? "Show unspecified" : item.show,
+            item.season.isEmpty ? "Season unspecified" : item.season,
+            item.episode.isEmpty ? "Episode unspecified" : item.episode,
+            "Revision \(item.revision)"].joined(separator: " · "))
+            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+        }
         Text(item.title).font(.title2.bold())
-        if let event = desk.checkpointEvent(item) {
+        if let event = saved {
           Label(desk.transferStatus(event), systemImage: "tray").font(.headline)
+          if DeskCheckpoint(item)?.kind == .exception, let code = event.anchor["outcome"] {
+            exceptionSummary(code)
+          }
           Text(event.text)
           if desk.pendingAccessChange(event, item) {
             Text("Reviewer access changed before delivery. Keep the saved response and check pairing in Connection.")
@@ -266,7 +292,8 @@ struct CheckpointReview: View {
           }
           if ready {
             if restored {
-              Text(form.kind == .cuts ? "Draft restored with your viewed cuts and assessments." :
+              Text(form.kind == .exception ? "Draft restored. Check your selection before sending." :
+                form.kind == .cuts ? "Draft restored with your viewed cuts and assessments." :
                 "Draft restored for this revision. Replay required audio and confirm independence if asked.")
                 .font(.footnote)
             }
@@ -362,8 +389,25 @@ struct CheckpointReview: View {
     switch form.kind {
     case .cuts:
       cuts(form)
-    case .reading, .exception:
+    case .reading:
       ForEach(form.prompts) { prompt in Text(verbatim: prompt.text) }
+    case .exception:
+      VStack(alignment: .leading, spacing: 8) {
+        Text("From production").font(.headline)
+        ForEach(form.prompts) { prompt in Text(verbatim: prompt.text) }
+      }.padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 12))
+      Text("Choose one outcome").font(.headline)
+      Text(DeskCheckpoint.ExceptionOutcome.scope).font(.footnote)
+      ForEach(DeskCheckpoint.ExceptionOutcome.allCases, id: \.self) { choice in
+        let selected = answer.outcome == choice.rawValue
+        Button { answer.outcome = choice.rawValue } label: {
+          Label(choice.label, systemImage: selected ? "checkmark.circle.fill" : "circle")
+            .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }.buttonStyle(.bordered).accessibilityAddTraits(selected ? .isSelected : [])
+      }
+      Text("To change your selection, choose another option above. Editing your note keeps the same choice.")
+        .font(.footnote)
     case .mix:
       mixPlayback(item.media[0])
       ForEach(form.prompts) { prompt in
@@ -387,7 +431,7 @@ struct CheckpointReview: View {
       let result = form.outcome(answer)
       Text(result == "hold" ? "Review on hold" : result == "changes" ? "Changes requested" :
         "\(answer.picks.count) of \(form.prompts.count) assessed").font(.headline)
-    } else {
+    } else if form.kind != .exception {
       LabeledContent("Outcome") {
         Picker("Outcome", selection: $answer.outcome) {
           Text("Select outcome").tag("")
@@ -396,12 +440,6 @@ struct CheckpointReview: View {
           Text("Request changes").tag("changes")
           Text("Hold").tag("hold")
         }.labelsHidden().pickerStyle(.menu)
-      }
-      if form.kind == .exception {
-        Text(answer.outcome == "changes" ? "Ask production to revise this proposal." :
-          answer.outcome == "hold" ? "Pause this proposal until you give new direction." :
-          "Verify confirms only this private proposal. It grants no spending, licensing or release rights.")
-          .font(.footnote)
       }
       if form.kind == .mix {
         Text(answer.outcome == "changes" ? "Send feedback for a revised edit. This keeps the review on hold." :
@@ -439,6 +477,25 @@ struct CheckpointReview: View {
     if form.response(answer, played: player.completed) == nil {
       Label(requirement(form), systemImage: "info.circle").font(.footnote)
     }
+    if form.kind == .exception {
+      exceptionSummary(answer.outcome)
+      Button("Send decision") { submit() }.buttonStyle(.borderedProminent)
+        .disabled(form.response(answer, played: player.completed) == nil)
+    } else {
+      standardSubmit(form)
+    }
+  }
+
+  @ViewBuilder private func exceptionSummary(_ code: String) -> some View {
+    if let choice = DeskCheckpoint.ExceptionOutcome(rawValue: code) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("Selected · " + choice.label).font(.headline)
+        Text(DeskCheckpoint.ExceptionOutcome.scope).font(.footnote)
+      }
+    }
+  }
+
+  private func standardSubmit(_ form: DeskCheckpoint) -> some View {
     Button(form.kind != .cast ? "Submit review" : answer.outcome == "hold" ? "Submit hold" :
       answer.outcome == "recast" ? "Review recast request" :
       answer.outcome == "changes" ? "Request new options" : "Confirm and send choices") {

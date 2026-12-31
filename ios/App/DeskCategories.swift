@@ -431,7 +431,7 @@ extension ProductionDesk {
         let detail: String
         switch DeskCheckpoint(card)?.kind {
         case .mix: detail = "Play the full recording, then submit your assessment."
-        case .exception: detail = "Review the proposal, choose an outcome and include a note."
+        case .exception: detail = "Choose an outcome and include a note."
         case .cast: detail = card.title
         case .cuts: detail = "Compare the images and mark each cut before submitting."
         default: detail = "Review the material and submit your decision."

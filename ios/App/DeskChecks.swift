@@ -775,6 +775,20 @@
       else { throw ReviewError("Invalid checkpoint mapping.") }
       try checkMixNavigation(base, mix.item)
       try checkSharedBallot(base, cast.item, exception: exception.item)
+      let note = "Start quietly."
+      let outcomes = DeskCheckpoint.ExceptionOutcome.allCases
+      guard outcomes.map(\.rawValue) == ["verify", "changes", "hold"],
+        Set(outcomes.map(\.label)).count == 3, DeskCheckpoint.ExceptionOutcome(rawValue: "approve") == nil,
+        exception.response(.init(outcome: "", text: note), played: []) == nil,
+        exception.response(.init(outcome: "approve", text: note), played: []) == nil
+      else { throw ReviewError("An exception changed or invented a choice.") }
+      for choice in outcomes {
+        let code = choice.rawValue
+        let result = exception.response(.init(outcome: code, text: note), played: [])
+        guard result?.text == note, result?.anchor == ["checkpointV1": key, "outcome": code],
+          exception.response(.init(outcome: code), played: []) == nil
+        else { throw ReviewError("A note overrode the explicit choice or was lost.") }
+      }
       var answer = DeskCheckpoint.Answer()
       answer.viewed = ["c001", "c002"]
       guard cuts.unmarkedCuts(answer) == ["c001"] else { throw ReviewError("Batch included a focus cut.") }

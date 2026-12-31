@@ -13,7 +13,17 @@ final class CastingAudio: ObservableObject {
     private var player: AVAudioPlayer?
     private var task: Task<Void, Never>?
 
+    private var playlist = [Int]()
+    private var cursor = 0
+
     func stop() {
+        pause()
+        playlist = []
+        cursor = 0
+        position = 0
+    }
+
+    func pause() {
         task?.cancel()
         task = nil
         player?.stop()
@@ -22,9 +32,29 @@ final class CastingAudio: ObservableObject {
     }
 
     func play(_ order: [Int], in project: EditTimeline, round: CastingRound, cue: Int?) {
+        guard let first = order.first else { return }
         stop()
-        guard let group = round.voices, let first = order.first else { return }
+        playlist = order
         focus = first
+        position = round.range(first, cue).lowerBound
+        resume(in: project, round: round, cue: cue)
+    }
+
+    func seek(_ seconds: Double, in project: EditTimeline, round: CastingRound, cue: Int?) {
+        guard seconds.isFinite else { return }
+        let wasPlaying = playing
+        pause()
+        let bounds = round.range(focus, cue)
+        position = min(bounds.upperBound, max(bounds.lowerBound, seconds))
+        if wasPlaying && position < bounds.upperBound { resume(in: project, round: round, cue: cue) }
+    }
+
+    func resume(in project: EditTimeline, round: CastingRound, cue: Int?) {
+        guard let group = round.voices, !playing else { return }
+        if playlist.isEmpty { playlist = [focus]; cursor = 0 }
+        let bounds = round.range(focus, cue)
+        if !bounds.contains(position) { position = bounds.lowerBound }
+        error = nil
         playing = true
         task = Task { [weak self] in
             do {
@@ -32,34 +62,37 @@ final class CastingAudio: ObservableObject {
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playback, mode: .spokenAudio)
                 try session.setActive(true)
-                repeat {
-                    for i in order {
-                        try Task.checkCancellation()
-                        let take = project.shots[group].takes[i]
-                        guard let voice = take.voice else { throw ReviewError("Missing audition recording.") }
-                        let range = round.range(i, cue)
-                        let source = try AVAudioPlayer(contentsOf: voice.url)
-                        let offset = take.voiceStart
-                        source.currentTime = offset + range.lowerBound
-                        guard self != nil, source.currentTime < source.duration, source.play() else {
-                            throw ReviewError("Couldn’t play " + take.label)
-                        }
-                        self?.focus = i
-                        self?.position = range.lowerBound
-                        self?.player = source
-                        while source.isPlaying && source.currentTime - offset < range.upperBound {
-                            try await Task.sleep(for: .milliseconds(15))
-                            try Task.checkCancellation()
-                            self?.position = source.currentTime - offset
-                        }
-                        try Task.checkCancellation()
-                        source.stop()
-                        self?.position = range.lowerBound
+                while !Task.isCancelled, let self, self.playlist.indices.contains(self.cursor) {
+                    let index = self.playlist[self.cursor]
+                    let range = round.range(index, cue)
+                    let take = project.shots[group].takes[index]
+                    guard let voice = take.voice else { throw ReviewError("Missing audition recording.") }
+                    let source = try AVAudioPlayer(contentsOf: voice.url)
+                    let offset = take.voiceStart
+                    source.currentTime = offset + self.position
+                    guard source.currentTime < source.duration, source.play()
+                    else { throw ReviewError("Couldn’t play " + take.label) }
+                    self.player = source
+                    while source.isPlaying && source.currentTime - offset < range.upperBound {
+                        self.position = max(range.lowerBound, source.currentTime - offset)
+                        try await Task.sleep(for: .milliseconds(15))
                     }
-                } while self?.loop == true
-            } catch is CancellationError { return }
-            catch { if Task.isCancelled { return }; self?.error = error.localizedDescription }
-            self?.stop()
+                    try Task.checkCancellation()
+                    source.stop()
+                    self.cursor += 1
+                    if self.cursor == self.playlist.count {
+                        if !self.loop { self.stop(); return }
+                        self.cursor = 0
+                    }
+                    self.focus = self.playlist[self.cursor]
+                    self.position = round.range(self.focus, cue).lowerBound
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.error = error.localizedDescription
+                self?.stop()
+            }
         }
     }
 }
@@ -113,6 +146,7 @@ struct CastingView: View {
     @StateObject private var audio = CastingAudio()
     @Environment(\.scenePhase) private var phase
     @State private var ballot: CastingBallot?
+    @State private var restoring = true
     @State private var look = 0
     @State private var pose = 0
     @State private var cue: Int?
@@ -304,13 +338,16 @@ struct CastingView: View {
                     if let group = round.voices { listening(group) }
                     summary
                 }.frame(maxWidth: 840).padding(12).frame(maxWidth: .infinity)
-            }
+            }.disabled(restoring)
         }
         .background(Color.ink)
         .task {
+            guard restoring else { return }
+            defer { if !Task.isCancelled { restoring = false } }
             do {
                 let project = p.project
                 let saved = try await BackgroundTransfer.run("Read casting ballot") { try CastingBallot.read(project) }
+                try Task.checkCancellation()
                 ballot = saved
                 #if REVIEW_SMOKE && targetEnvironment(simulator)
                     if ProcessInfo.processInfo.environment["REVIEW_CHAR_COMPARE"] == "1", round.characters.count > 1 {
@@ -325,11 +362,16 @@ struct CastingView: View {
                 }
                 look = looks.firstIndex { saved.choice($0)?.status == .select } ?? 0
                 audio.focus = voices.firstIndex { saved.choice($0)?.status == .select } ?? 0
-            } catch { audio.error = error.localizedDescription }
+            } catch { if !Task.isCancelled { audio.error = error.localizedDescription } }
         }
         .onDisappear { audio.stop() }
-        .onChange(of: phase) { _, value in if value != .active { audio.stop() } }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in audio.stop() }
+        .onChange(of: phase) { _, value in if value != .active { audio.pause() } }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in audio.pause() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { event in
+            if event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                audio.pause()
+            }
+        }
         .fullScreenCover(item: $note) { target in
             ProjectNotesView(castingTarget: target, p: p).interactiveDismissDisabled()
         }
@@ -425,7 +467,7 @@ struct CastingView: View {
                     editing = row
                 } label: { Label("Reason", systemImage: "pencil").frame(minHeight: 40) }.disabled(row == nil)
                 Button {
-                    let seconds = group == round.voices ? (audio.playing ? audio.position : round.range(i, cue).lowerBound) : 0
+                    let seconds = group == round.voices ? (max(audio.position, round.range(i, cue).lowerBound)) : 0
                     audio.stop()
                     note = CastingTarget(shot: group, take: i, seconds: seconds)
                 } label: { Label("Notes", systemImage: "text.bubble").frame(minHeight: 40) }
@@ -477,21 +519,98 @@ struct CastingView: View {
     private func play(_ indices: [Int]) { audio.play(indices, in: p.project, round: round, cue: cue) }
 
     private var voiceButtons: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: min(6, voices.count)), spacing: 7) {
-            ForEach(voices.indices, id: \.self) { i in
-                let focused = audio.focus == i
-                Button {
-                    if focused && audio.playing { audio.stop() } else { play([i]) }
+        VoiceStrip(labels: voices.map { $0.label.replacingOccurrences(of: "Voice ", with: "") },
+                   focus: audio.focus, playing: audio.playing, status: { ballot?.choice(voices[$0])?.status ?? .unrated }) { i in
+            if i == audio.focus && audio.playing { audio.pause() } else { play([i]) }
+        }
+    }
+
+    @ViewBuilder private var transport: some View {
+        let i = audio.focus
+        let take = voices[i]
+        let range = round.range(i, cue)
+        if let file = take.voice?.url {
+            ReviewTimelineControls(url: file, position: max(0, audio.position - range.lowerBound),
+                duration: range.upperBound - range.lowerBound, playing: audio.playing, markers: [],
+                toggle: {
+                    if audio.playing { audio.pause() }
+                    else { audio.resume(in: p.project, round: round, cue: cue) }
+                }, seek: { audio.seek(range.lowerBound + $0, in: p.project, round: round, cue: cue) },
+                voices: VoiceNavigation(all: { play(Array(voices.indices)) },
+                    previous: { play([(i + voices.count - 1) % voices.count]) },
+                    next: { play([(i + 1) % voices.count]) }, loop: $audio.loop),
+                offset: take.voiceStart + range.lowerBound)
+                .id(take.id)
+        }
+    }
+
+    private func voteButton(_ vote: CastingVote, take: AuditionTake) -> some View {
+        let active = ballot?.choice(take)?.status == vote
+        return Button {
+            update(take.id, vote: active ? .unrated : vote)
+        } label: {
+            Label(active && vote == .select ? "Selected" : vote.title, systemImage: vote.icon)
+                .frame(minHeight: 44).padding(.horizontal, 3)
+                .background(active ? Color.accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 10))
+        }.accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityHint(active ? "Clear this decision" : "Save this decision")
+    }
+
+    private func voiceDecisions(_ group: Int, _ i: Int) -> some View {
+        let take = voices[i]
+        let row = ballot?.choice(take)
+        return VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) {
+                    voteButton(.select, take: take)
+                    Spacer(minLength: 0)
+                    voteButton(.shortlist, take: take)
+                    Spacer(minLength: 0)
+                    voteButton(.pass, take: take)
+                }
+                VStack(alignment: .leading) {
+                    voteButton(.select, take: take)
+                    voteButton(.shortlist, take: take)
+                    voteButton(.pass, take: take)
+                }
+            }.disabled(row == nil).font(.subheadline.weight(.medium))
+            HStack {
+                Button("Play shortlist", systemImage: "play.fill") { play(shortlist) }
+                    .disabled(shortlist.isEmpty).frame(minHeight: 44)
+                Spacer()
+                Menu {
+                    Button("Reason", systemImage: "pencil") {
+                        audio.stop()
+                        editingField = nil
+                        reason = row?.reason ?? ""
+                        editing = row
+                    }.disabled(row == nil)
+                    Button("Notes", systemImage: "text.bubble") {
+                        let seconds = max(audio.position, round.range(i, cue).lowerBound)
+                        audio.stop()
+                        note = CastingTarget(shot: group, take: i, seconds: seconds)
+                    }
+                    Button("Request another take", systemImage: CastingVote.retake.icon) {
+                        update(take.id, vote: .retake)
+                    }.disabled(row == nil)
+                    Button("Clear decision", systemImage: CastingVote.unrated.icon) {
+                        update(take.id, vote: .unrated)
+                    }.disabled(row == nil)
                 } label: {
-                    HStack(spacing: 3) {
-                        Text(voices[i].label.replacingOccurrences(of: "Voice ", with: "")).font(.headline)
-                        if focused && audio.playing { Image(systemName: "stop.fill").font(.caption2) }
-                        else { badge(voices[i]) }
-                    }.frame(maxWidth: .infinity, minHeight: 46)
-                        .background(focused ? Color.accent : Color.ink, in: RoundedRectangle(cornerRadius: 11))
-                        .foregroundStyle(focused ? Color.ink : Color.accent)
-                }.accessibilityLabel((focused && audio.playing ? "Stop " : "Play ") + voices[i].label)
-                    .accessibilityAddTraits(focused ? .isSelected : [])
+                    Label("More", systemImage: "ellipsis.circle").frame(minHeight: 44)
+                }
+            }.font(.subheadline)
+            if row?.status == .retake { Text("Another take requested").font(.footnote.bold()) }
+            if let row, !row.reason.isEmpty {
+                Button {
+                    audio.stop()
+                    editingField = nil
+                    reason = row.reason
+                    editing = row
+                } label: {
+                    Label(take.label + " · " + row.reason, systemImage: "pencil")
+                        .font(.footnote).multilineTextAlignment(.leading).frame(minHeight: 44)
+                }.accessibilityHint("Edit reason")
             }
         }
     }
@@ -512,20 +631,14 @@ struct CastingView: View {
 
     private func listening(_ group: Int) -> some View {
         VStack(alignment: .leading, spacing: 9) {
+            voiceButtons
             HStack {
                 Text(voices[audio.focus].label).font(.headline)
                 if looks.isEmpty && !round.characters.isEmpty {
-                    Button("Try together") {
-                        audio.stop(); enlarged = true
-                    }.font(.subheadline.bold())
+                    Button("Try together") { audio.stop(); enlarged = true }.font(.subheadline.bold())
                 }
                 Spacer()
                 cuePicker
-                Button { audio.loop.toggle() } label: {
-                    Image(systemName: "repeat").frame(width: 42, height: 36)
-                        .background(audio.loop ? Color.accent.opacity(0.2) : .clear, in: Capsule())
-                        .foregroundStyle(audio.loop ? Color.accent : .secondary)
-                }.accessibilityLabel(audio.loop ? "Turn off loop" : "Loop playback")
             }
             if let cue { Text(round.cues[cue].text).font(.subheadline) }
             else if !round.cues.isEmpty {
@@ -535,18 +648,9 @@ struct CastingView: View {
                     }
                 }.font(.subheadline)
             }
-            voiceButtons
-            let range = round.range(audio.focus, cue)
-            ProgressView(value: audio.playing ? min(1, max(0, (audio.position - range.lowerBound) / (range.upperBound - range.lowerBound))) : 0)
-            HStack {
-                Button("Play all", systemImage: "play.fill") { play(Array(voices.indices)) }
-                Spacer()
-                Button("Shortlist", systemImage: "star.fill") { play(shortlist) }.disabled(shortlist.isEmpty)
-                Spacer()
-                Button("Stop", systemImage: "stop.fill") { audio.stop() }.disabled(!audio.playing)
-            }.font(.subheadline.bold()).frame(minHeight: 38)
+            transport
             Divider()
-            decisions(group, audio.focus)
+            voiceDecisions(group, audio.focus)
         }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 16))
     }
 
@@ -583,14 +687,9 @@ struct CastingView: View {
             }
             }
             if !voices.isEmpty {
-                HStack {
-                    cuePicker
-                    Spacer()
-                    Button(audio.playing ? "Stop" : "Play", systemImage: audio.playing ? "stop.fill" : "play.fill") {
-                        if audio.playing { audio.stop() } else { play([audio.focus]) }
-                    }
-                }
                 voiceButtons
+                cuePicker
+                transport
             }
             if let error = audio.error { Text(error).foregroundStyle(.red) }
         }.padding().background(Color.ink)

@@ -62,7 +62,7 @@ Set all three paths outside the checkout. Keep the specification, credentials an
 | `story`, `direction` | Ordered `blocks` of `id` and `text`, optional `questions` in the same shape. Use only text and neutral prompts for blind reading. Directorial context goes in a different packet. |
 | `asset`, `catalog` | Named PNG or JPEG views for character poses, props and collections. Add searchable labels and references. Inspect at scale, compare and mark up. |
 | `model`, `simulation` | One USDZ or GLB. GLB preview supports uncompressed triangle geometry and transforms with simplified materials. Supply a separate rendered view for appearance or unsupported features. A simulation can instead be a prepared MOV or MP4. Keep editable sources private. |
-| `audio`, `casting` | One or two WAV or M4A files, or a single prepared casting ZIP. Character-only ballots need no media inside the ZIP. [Compare descriptions and return notes](../../ios/README.md#compare-written-characters). Listen to the full recordings when voting on voices. |
+| `audio`, `casting` | One or two WAV or M4A files, or a single prepared casting ZIP. Character-only ballots need no media inside the ZIP. [Compare descriptions and return notes](../../ios/README.md#compare-written-characters). Use the [voice selector](../../ios/README.md#playback-controls) to audition samples. Episode ballots require a full listen for each choice. The alias on a button never replaces the assigned sample code in a return. |
 | `scene`, `cut` | MOV or MP4 views or one self-contained timeline ZIP. Finish the embedded review to return the feedback package. Keep originals available. |
 | `projection` | Two prealigned movies, background and hologram. Check isolated layers, timing, blend and loop transition, then verify the actual display, surface, alignment, brightness and audio on site. |
 
@@ -217,7 +217,7 @@ assignment, reviewer identity and scope before recording any decision.
 
 ### Background Sync
 
-Background Sync starts on for connected libraries. Upgrading keeps an existing off setting. Tap the status beside **Sync** to change it for this library on this device. Only the selected library gets periodic checks. iOS chooses when to run them. The app uses the same access and sending settings as a manual sync. An index with manual export stays manual. A writable exchange can send pending events. Disconnecting turns background sync off for that library.
+Background Sync starts on for connected libraries. Upgrading keeps an existing off setting. Tap the connection status above **My Work** to change it for this library on this device. Only the selected library gets periodic checks. iOS chooses when to run them. The app uses the same access and sending settings as a manual sync. An index with manual export stays manual. A writable exchange can send pending events. Disconnecting turns background sync off for that library.
 
 You can lock the screen or switch apps after starting a Drive transfer. Library updates, recordings, storyboards, other media, attachments, receipts, pairing and feedback files all use the iOS background transfer service. Turning off **Background Sync** stops scheduled refreshes. You can still complete transfers you start. To stop authorized feedback delivery, use **Stop Auto-Send**. Disconnecting cancels transfers for the library. Neither action recalls data already delivered.
 
@@ -250,6 +250,8 @@ A compatible publisher may include `followUps`, mapping waiting item IDs to lowe
 
 ### Production activity
 
+In **Next step**, the icon and bold heading identify the state of the work. The text below gives the details. For example, **Production is checking results** means production owns the check. **Open production details** shows its report. **Ready for review** means a reviewer can act.
+
 In Connection, tap a production activity count to see the matching items in Browse. Open one for the last report and next step. Queued work is scheduled for automatic processing. In progress means the receiver observed its worker start. Checking results means the worker exited and the outcome needs reconciliation. The app combines the service report with the current assignment. Ready to review is an available task. Needs a listener and Needs a researcher identify independent work. Access needed leads to connection help. Awaiting update keeps a submitted request visible. With production covers a handoff to the Mac. Blocked means a failed check or an unresolved production issue, including missing rights evidence. A successful diagnostic can leave a blocker open. A saved choice or a received submission never counts as approval. A flag does not launch a job. Use Sync to refresh the latest published state.
 
 Publish an optional `activity` map keyed by current waiting item ID. Each value has `state` (one of `queued`, `running`, `checking`, `stalled`), `since` (first observation) and `checked` (snapshot time), both in integer Unix seconds. Keep the explanation in the assignment label. Omit entries without evidence. Those display as Waiting on production. Running reports expire after five minutes and queued or checking reports after ten. Expired entries display Update overdue until refreshed. A missing update cannot prove a failure or authorize a retry. Activity never changes the review assignment, decision or revision.
@@ -270,7 +272,7 @@ The optional `pictureDispatch` map carries only the exact waiting direction item
 
 ### Production tasks
 
-Open **My Work → Episode** and choose a first listen or recording comparison. If no mobile copy is available, tap **Request remote review**. Pair Auto-Send first if prompted. Keep the app open to send, then tap **Sync now**. The app distinguishes a local save, transport delivery and production acceptance. **Remote review requested** means production still needs to clear a private copy. Once the offer arrives, open the player or review takes here. If a request stays pending, check the connection and ask the operator about clearance. A changed assignment needs a new request.
+Open **My Work → Episode** and choose a first listen or recording comparison. If no mobile copy is available, tap **Request remote review**. Pair Auto-Send first if prompted. Keep the app open to send, then tap the **Sync** arrows in the upper right. The app distinguishes a local save, transport delivery and production acceptance. **Remote review requested** means production still needs to clear a private copy. Once the offer arrives, open the player or review takes here. If a request stays pending, check the connection and ask the operator about clearance. A changed assignment needs a new request.
 
 **Mac options** contains local preparation and Finder instructions. Only a ready local assignment includes a path. On the production Mac open the displayed path with Finder’s Go to Folder. A fresh listener uses only the player, listens once in full and completes the form that appears after playback. Give the downloaded review to production for validation. No invitations are sent. Recording comparison leaves selections, paid generation and approval with production. Private audio stays on the Mac.
 

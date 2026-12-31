@@ -14,7 +14,7 @@ The app uses SwiftUI and Apple frameworks. Xcode resolves [ZIPFoundation](https:
 
 Open a character casting ZIP directly or through **Productions → Open casting**. A text-only round needs no artwork or voice samples. Tap the character name to switch candidates. **Compare** lines up two descriptions by trait. Missing traits appear as **Unspecified**. Choose **Annotate** under a trait to leave a note. Clear its text and save to remove it.
 
-Use **Decide** for the written character, the look and the voice separately. Use the pencil to explain a choice. **Try together** previews the current character with the selected image and recording. Switching the preview never casts a vote. Share **Export Feedback ZIP** to return the ballot, reasons and field notes. In a connected production, closing the project also queues a feedback snapshot. Only the producer can promote a selection to a shared default.
+Use **Decide** for the written character and the look. Voice decisions sit below the player. Use **More → Reason** to explain a voice choice. **Try together** previews the current character with the selected image and recording. Switching the preview never casts a vote. Share **Export Feedback ZIP** to return the ballot, reasons and field notes. In a connected production, closing the project also queues a feedback snapshot. Only the producer can promote a selection to a shared default.
 
 Character rounds use version 2 of the casting header and ballot. Use fesReview 0.6.1 or later. Older rounds without descriptions continue to use version 1.
 
@@ -24,13 +24,19 @@ From a story or direction review in **Productions**, open **Reading copy**. This
 
 For an independent spoken reading, read every line aloud yourself before listening to other interpretations. Use **Hide for retelling** to give your own account. Opening the copy or using accessibility playback does not answer any review question.
 
+## Playback controls
+
+Use the center button to play or pause. Tap or drag the waveform to seek. The neighboring buttons move between voices, skip 15 seconds in an episode or step a frame in a movie. Marker arrows revisit saved times. Timelines retain shot navigation. Screening keeps the controls minimal. Short voice notes have their own play button and scrubber beside the duration.
+
+In an episode ballot, tap a letter to play the sample. The highlighted letter is the current preview. A check identifies the choice for that role. Numeric samples keep their original number alongside the letter. Listen in full to unlock **Choose**. Jumping over audio leaves a gap. Use **Return to first unheard part** to complete the listen. Switch roles above the letters or tap **Next role**. Review all choices before confirming one ballot. A saved draft may require another listen.
+
 ## Review a casting round
 
 Open a casting ZIP from Files or the project library. Casting opens automatically for tagged projects and supported early blind auditions. Untagged rounds use full reads and whole images. Supply cue times and pose labels in the project to enable those controls. A casting project keeps its slate fixed and opens directly into the ballot. Ordinary timelines retain Review, Compare and Edit.
 
-- Tap a letter to audition a voice. Choose **Full read** or a timed line. **Play all** and **Shortlist** play a sequence, and the repeat control loops it. The shortlist includes any selected winner.
+- Tap a letter to audition a voice. Choose **Full read** or a timed line. **Play all** and **Play shortlist** play a sequence, and the repeat control loops it. The shortlist includes any selected winner.
 - Tap a look to focus it. Switch poses when the round supplies paired art. **Try together** lets you change either the design or the voice independently. Double-tap or pinch to zoom. A design-only round stays silent.
-- **Decide** records a selection, shortlist, pass or request for a new take. Only one candidate per group can be selected. Selecting a new winner clears the previous selection and retains its reason. A preview never casts a vote. Use **Reason** for a short explanation and **Notes** for typed or spoken feedback and frame markup.
+- For voices, tap **Select**, **Shortlist** or **Pass** below the player. Tap the active decision to clear it. Open **More** to request another take, add a reason or open notes. For looks, open **Decide**. Only one candidate per group can be selected. Selecting a new winner clears the previous selection and retains its reason. A preview never casts a vote. Use **Reason** for a short explanation and **Notes** for typed or spoken feedback and frame markup.
 - Votes autosave in `Review-<project ID>.fesreview/Casting.json` in the working project. Opening a ZIP creates a local working copy under **fesReview → Projects**. The original ZIP and OTIO stay unchanged.
 - Choose **Share → Export Feedback ZIP** to save the ballot, reasons and attached feedback under **fesReview → Exports**. Send that ZIP to production when online. Its `feedback.json` contains the project ID, versioned casting choices keyed by shot and take, and the note index. `Notes.md` is the readable summary. Source media stays in the project.
 
@@ -87,7 +93,7 @@ If the folder moved or permission expired, use **⋯ → Choose Video Folder**. 
 
 Each ZIP contains the review, referenced recordings, stills and editable markings. The movie is separate. fesReview checks every entry against its source before placing the ZIP in **Exports**. Exporting the same review again reuses an intact local ZIP. Changed reviews get a new filename. Files in **Exports** are snapshots and can contain older or deleted notes. Delete unneeded ZIPs in Files once you have confirmed your backup. Deleting the app removes its local exports.
 
-For a connected review library, tap the status beside **Sync** and enable **Background Sync** on each device you want to use. This allows iOS to refresh the current library and use its existing feedback permissions while you’re away. With a direct Google Drive connection, iOS can carry media downloads and signed feedback uploads across app suspension. Reopen and sync after a force quit. Only the matching receipt confirms delivery.
+For a connected review library, tap the connection status above **My Work** and enable **Background Sync** on each device you want to use. This allows iOS to refresh the current library and use its existing feedback permissions while you’re away. With a direct Google Drive connection, iOS can carry media downloads and signed feedback uploads across app suspension. Reopen and sync after a force quit. Only the matching receipt confirms delivery.
 
 For local exports and Files transfers, fesReview requests limited background time to finish copying and verification. If interrupted, reopen the review and retry. The selected file provider manages the network upload. For an independent backup, keep a copy outside the app.
 
@@ -184,7 +190,7 @@ After TestFlight distribution, optional device testing can cover microphone perm
 
 ## Production tasks and delivery
 
-Open the episode to see saved feedback and tap **Sync now** to check delivery. Files can confirm a write to a local provider. **Sent to Google Drive** requires confirmation from Drive. **Received by production** means the receiver acknowledged this event. Further reviews can still be open.
+Open the episode to see saved feedback and tap the **Sync** arrows in the upper right to check delivery. Files can confirm a write to a local provider. **Sent to Google Drive** requires confirmation from Drive. **Received by production** means the receiver acknowledged this event. Further reviews can still be open.
 
 During a private first listen, **Note at this moment** pauses the mix and saves a note at the current frame. Resume to finish playback. **Save & close** keeps the draft on that device. Submit the questionnaire once to send the notes with that recording's review.
 

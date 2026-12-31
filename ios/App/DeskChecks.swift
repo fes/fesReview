@@ -374,8 +374,8 @@
       guard !take.playing, !take.transport.ownsSession, take.issue != nil else {
         throw ReviewError("A failed recording retained the shared session.")
       }
-      let next = take.finished.sink { key in
-        if key == "one" && take.transport.ownsSession { take.toggle("two", url: url, start: 7.5, resuming: true) }
+      let next = take.finished.sink { end in
+        if end.key == "one" && end.heardInFull && take.transport.ownsSession { take.toggle("two", url: url, start: 7.5, resuming: true) }
       }
       take.toggle("one", url: url, start: 7.5, resuming: true)
       for _ in 0..<60 where !take.completed.contains("two") {
@@ -384,6 +384,17 @@
       next.cancel()
       guard take.completed == ["one", "two"], !take.transport.ownsSession else {
         throw ReviewError("The next recording did not finish and release playback.")
+      }
+      var replay: Bool?
+      let listener = take.finished.sink { end in
+        if end.key == "one" { replay = end.heardInFull }
+      }
+      take.toggle("one", url: url)
+      take.seek(7.5)
+      for _ in 0..<60 where replay == nil { try await Task.sleep(for: .milliseconds(100)) }
+      listener.cancel()
+      guard replay == false, take.completed.contains("one"), !take.transport.ownsSession else {
+        throw ReviewError("A partial replay must advance without earning new group credit.")
       }
     }
 
@@ -1307,8 +1318,14 @@
         doc?.executionV1 = [row.id: .init(revision: row.revision, phase: phase,
           next: "Inspect output", since: 10, due: 20)]
         guard productionPhase(row, at: early) == expected, productionPhase(row, at: late) == expected,
-              DeskOverview.inspectionText(inspectionStep(row), lane: expected) == "Inspect output"
+              let report = DeskOverview.inspectionText(inspectionStep(row), lane: expected),
+              report.hasSuffix("Inspect output"), (phase != .retry && phase != .reconcile) || report.contains(phase.title)
         else { throw ReviewError("Wrong inspection clock.") }
+        guard let doc, let focus = DeskHome(desk: self, openReview: { _ in })
+          .overviews(doc, workOnly: true, filtered: false).first(where: { $0.id == DeskScope(row) })?.focus,
+          focus.lane == expected, focus.lane.stepTitle.localizedCaseInsensitiveContains("production"), focus.lane.icon != DeskActivity.Display.review.icon,
+          focus.status == report, focus.button == "Open production details", focus.target == row
+        else { throw ReviewError("An operator instruction became a review prompt or lost its report.") }
       }
       for lane in [DeskActivity.Display.review, .listener, .research, .access, .sent] {
         guard DeskOverview.inspectionText(inspectionStep(row), lane: lane) == nil
@@ -2852,13 +2869,13 @@
             references.productionWork?[reference.id]?.shotStage = .references
             doc = try DeskStore.manifest(JSONEncoder().encode(references))
             guard let next = currentWork(reference), !next.reviewerAction,
-                  next.productionTask == "Shot instructions passed · Prepare references",
+                  next.productionTask == "Shot instructions passed · Production to prepare references",
                   next.button == "Follow up with production",
                   productionPhase(reference, at: Date(timeIntervalSince1970: 1999)) == .production,
                   productionPhase(reference, at: Date(timeIntervalSince1970: 2001)) == .production
             else { throw ReviewError("Shot approval repeated the completed preparation.") }
             references.productionWork?[reference.id]?.shotStage = .changes
-            guard references.productionWork?[reference.id]?.productionTask.contains("Revise") == true
+            guard references.productionWork?[reference.id]?.productionTask.contains("Production to revise") == true
             else { throw ReviewError("Feedback counted as a pass.") }
             references.productionWork?[reference.id]?.shotStage = .review
             guard (try? DeskStore.manifest(JSONEncoder().encode(references))) == nil
@@ -2885,7 +2902,7 @@
             guard doc?.preview(for: reference) == board,
                   productionPhase(reference, at: Date(timeIntervalSince1970: 1999)) == .review,
                   productionPhase(reference, at: Date(timeIntervalSince1970: 2001)) == .review,
-                  currentWork(reference)?.productionTask == "Check references and prepare shot instructions",
+                  currentWork(reference)?.productionTask == "References and shot instructions pending",
                   !ProductionWork(kind: .inspect, state: .claimed, due: 2000, raised: 100).validHistory,
                   !ProductionWork(kind: .inspect, state: .open, due: 2000, key: pictureKey).reviewerAction,
                   ProductionWork(kind: .inspect, state: .claimed, due: 2000, openedAt: 35, acceptedAt: 36, requestedAt: 35).validHistory,

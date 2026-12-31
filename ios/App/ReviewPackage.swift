@@ -69,9 +69,7 @@ struct PackagePreview: View {
     let package: ReviewPackage
     let locate: () -> Void
     let close: () -> Void
-    @State private var player: AVAudioPlayer?
-    @State private var playing: UUID?
-    @State private var error: String?
+    @StateObject private var playback = RecordingPlayback()
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -83,7 +81,7 @@ struct PackagePreview: View {
                         "The movie is separate. You can review the notes here or choose the original movie for frame-by-frame playback."
                     ).foregroundStyle(.secondary)
                     Button {
-                        stop()
+                        playback.stop()
                         locate()
                     } label: {
                         Label("Locate Original Movie", systemImage: "film")
@@ -96,18 +94,10 @@ struct PackagePreview: View {
                                 Text(timecode(note.timestamp_seconds)).font(.subheadline.monospacedDigit())
                                     .foregroundStyle(Color.accent)
                                 Spacer()
-                                if !note.audio.isEmpty {
-                                    Button {
-                                        listen(note)
-                                    } label: {
-                                        Image(
-                                            systemName: playing == note.id
-                                                ? "stop.circle.fill" : "play.circle.fill"
-                                        )
-                                        .font(.title).frame(width: 44, height: 44)
-                                    }.buttonStyle(.borderless).accessibilityLabel(
-                                        playing == note.id ? "Stop recording" : "Play recording")
-                                }
+                            }
+                            if !note.audio.isEmpty {
+                                RecordingRow(playback: playback, url: package.directory.appendingPathComponent(note.audio),
+                                             subject: "note at " + timecode(note.timestamp_seconds))
                             }
                             if !note.transcript.isEmpty { Text(note.transcript).textSelection(.enabled) }
                             if let image = note.screenshot {
@@ -122,41 +112,13 @@ struct PackagePreview: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Library") {
-                        stop()
+                        playback.stop()
                         close()
                     }
                 }
             }
-            .alert("Recording unavailable", isPresented: .constant(error != nil)) {
-                Button("OK") { error = nil }
-            } message: {
-                Text(error ?? "")
-            }
-            .onDisappear { stop() }
-            .onChange(of: phase) { _, phase in if phase != .active { stop() } }
-            .task(id: playing) {
-                guard let player else { return }
-                while player.isPlaying && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(250)) }
-                if !Task.isCancelled && self.player === player { stop() }
-            }
+            .onDisappear { playback.stop() }
+            .onChange(of: phase) { _, phase in if phase != .active { playback.stop() } }
         }
-    }
-
-    private func stop() {
-        player?.stop()
-        player = nil
-        playing = nil
-    }
-    private func listen(_ note: Note) {
-        let same = playing == note.id
-        stop()
-        if same { return }
-        do {
-            try AVAudioSession.sharedInstance().setCategory(.playback)
-            let sound = try AVAudioPlayer(contentsOf: package.directory.appendingPathComponent(note.audio))
-            guard sound.play() else { throw ReviewError("Couldn’t play this recording.") }
-            player = sound
-            playing = note.id
-        } catch { self.error = error.localizedDescription }
     }
 }

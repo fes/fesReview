@@ -151,18 +151,35 @@ struct DeskActivity: Codable {
     case queued = "Queued", running = "In progress", stalled = "Blocked"
     case checking = "Checking results", stale = "Update overdue", unknown = "Waiting on production"
 
+    // Use the assignment state for the heading. A production report can
+    // contain instructions for an operator, even when no review is due.
+    var stepTitle: String {
+      switch self {
+      case .review: "Ready for review"
+      case .listener: "Independent listener needed"
+      case .research: "Researcher needed"
+      case .sent: "Submission status"
+      case .queued: "Queued for production"
+      case .running: "Production in progress"
+      case .checking: "Production is checking results"
+      case .stalled: "Production blocked"
+      case .stale: "Production update overdue"
+      case .access, .production, .unknown: rawValue
+      }
+    }
+
     var icon: String {
       switch self {
       case .review: "checklist"
       case .listener: "headphones"
       case .research: "book"
       case .access: "lock"
-      case .sent: "arrow.triangle.2.circlepath"
+      case .sent: "tray"
       case .production: "desktopcomputer"
       case .queued: "clock"
       case .running: "gearshape.2"
       case .stalled: "exclamationmark.triangle"
-      case .checking: "checklist"
+      case .checking: "doc.text.magnifyingglass"
       case .stale: "clock.badge.exclamationmark"
       case .unknown: "hourglass"
       }
@@ -940,12 +957,12 @@ struct ProductionWork: Codable, Equatable {
       case .preview: "Private storyboard copy"
       case .scenes: "Animation and scene checks"
       case .mix: "The mix needs rebuilding"
-      case .archive: "Check earlier recordings"
+      case .archive: "Recording archive search"
       case .casting: "Casting needed before recording"
-      case .verification: "Verify the returned decision"
-      case .changes: "Review the requested changes"
-      case .conflict: "Reconcile conflicting decisions"
-      case .script: "Prepare the revised script"
+      case .verification: "Decision awaiting verification"
+      case .changes: "Requested changes awaiting review"
+      case .conflict: "Conflicting decisions need reconciliation"
+      case .script: "Script revision pending"
       case .inspect: "Production check"
       }
     }
@@ -1053,20 +1070,20 @@ struct ProductionWork: Codable, Equatable {
     if let dispatchStage { return dispatchStage.title }
     switch shotStage {
     case .review: return "Review shot instructions"
-    case .references: return "Shot instructions passed · Prepare references"
-    case .changes: return "Shot feedback received · Revise instructions"
+    case .references: return "Shot instructions passed · Production to prepare references"
+    case .changes: return "Shot feedback received · Production to revise instructions"
     case .verify: return "Production must verify the shot review"
     case nil: break
     }
     if let motion, let count = sceneCount, boardReview == .pass {
-      if motion.briefs < count { return "Complete the scene briefs" }
+      if motion.briefs < count { return "Scene briefs outstanding" }
       if motion.references < motion.shots || motion.prompts < motion.shots {
-        return "Check references and prepare shot instructions"
+        return "References and shot instructions pending"
       }
-      return motion.clips == motion.shots ? "Review the animated scenes" : "Estimate the remaining animation"
+      return motion.clips == motion.shots ? "Animated scenes awaiting review" : "Animation estimate pending"
     }
-    if kind == .scenes, let boardReview, boardReview != .pass { return "Review storyboard feedback" }
-    if overrunCue != nil { return "Check dialogue timing" }
+    if kind == .scenes, let boardReview, boardReview != .pass { return "Storyboard feedback awaiting review" }
+    if overrunCue != nil { return "Dialogue timing needs attention" }
     if isArchive { return archiveTitle }
     return kind.title
   }
@@ -1081,7 +1098,7 @@ struct ProductionWork: Codable, Equatable {
     if state == .failed { return "Production needs to check the recording search before retrying." }
     if state == .queued { return "The search is queued. Sync for the result." }
     guard let found else {
-      return "Look for matching takes before requesting new recordings."
+      return "Production checks for matching takes before a new recording request."
     }
     let count = found == 0 ? "No matching takes found." :
       found == 1 ? "Matching take found for one line." : "Matching takes found for \(found) lines."
@@ -1262,13 +1279,21 @@ struct ExecutionSummary: Codable {
     var title: String {
       switch self {
       case .review: "Review needed"
-      case .queued: "Queued for automatic work"
-      case .running: "Production working"
+      case .queued: DeskActivity.Display.queued.stepTitle
+      case .running: DeskActivity.Display.running.stepTitle
       case .retry: "Automatic retry scheduled"
-      case .verify: "Checking the result"
+      case .verify: DeskActivity.Display.checking.stepTitle
       case .reconcile: "Production must confirm the result"
-      case .operatorWork: "Waiting for production"
+      case .operatorWork: DeskActivity.Display.production.stepTitle
       }
+    }
+  }
+  // Retry and reconciliation share a lane with other work. Retain the
+  // more specific state when displaying the operator’s report.
+  var productionReport: String {
+    switch phase {
+    case .retry, .reconcile: phase.title + ". " + next
+    default: next
     }
   }
   func display(at date: Date) -> DeskActivity.Display {

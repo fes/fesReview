@@ -110,7 +110,7 @@ struct DeskEpisode: Identifiable {
 struct DeskOverview: Identifiable {
   static func inspectionText(_ step: ExecutionSummary?, lane: DeskActivity.Display?) -> String? {
     switch lane {
-    case .production, .queued, .running, .checking, .stale: return step?.next
+    case .production, .queued, .running, .checking, .stale: return step?.productionReport
     default: return nil
     }
   }
@@ -152,13 +152,13 @@ extension ProductionDesk {
     }
     if let step = boardHandoff(row) {
       let event = boardFollowUp(row)
-      status = event.map { transferStatus($0) } ?? step.next
+      status = event.map { transferStatus($0) } ?? step.productionReport
       if event == nil { reportedDue = step.due }
     } else if let art = doc.artworkReviews?[row.id] {
       if let event = artworkEvent(row, art) { status = transferStatus(event) }
       else { status = state == .access ? "Producer access required" : art.title }
     } else if let task, task.shotStage != nil || task.dispatchStage != nil, state == .production || state == .stale {
-      status = (state == .stale ? "Overdue · " : "") + task.productionTask
+      status = task.productionTask
     } else if let step = inspectionStep(row),
               let instruction = DeskOverview.inspectionText(step, lane: state) {
       status = instruction
@@ -315,6 +315,32 @@ private struct CategoryEditor: View {
   }
 }
 
+// Keep the icon beside a short status. Reports and instructions start at
+// the leading edge below it, including in compact library rows.
+struct DeskStepLabel: View {
+  let lane: DeskActivity.Display
+  let status: String
+  var detail = ""
+  var compact = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: compact ? 4 : 8) {
+      Label(lane.stepTitle, systemImage: lane.icon)
+        .font(compact ? .caption.bold() : .headline)
+      if !status.isEmpty && status != lane.stepTitle && (status != lane.rawValue || lane == .sent) {
+        Text(verbatim: status).foregroundStyle(.primary)
+      }
+      if !detail.isEmpty && detail != status && detail != lane.stepTitle {
+        Text(verbatim: detail).foregroundStyle(.primary)
+      }
+    }
+    .font(compact ? .caption : .body)
+    .multilineTextAlignment(.leading)
+    .fixedSize(horizontal: false, vertical: true)
+    .accessibilityElement(children: .combine)
+  }
+}
+
 // A server snapshot is context. It cannot reopen an already submitted review,
 // grant access to a ballot, or turn routine production work into an approval.
 struct DeskNextStep {
@@ -382,7 +408,7 @@ extension ProductionDesk {
       }
       if live {
         if decisionRestricted(card) {
-          return DeskNextStep(lane: .access, status: "Review access needed",
+          return DeskNextStep(lane: .access, status: "Access needed",
             detail: "Check this device’s pairing and reviewer permissions.", target: nil)
         }
         let title = DeskCheckpoint(card)?.kind == .cast ? "Choose voices" : card.title

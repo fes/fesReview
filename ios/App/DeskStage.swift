@@ -373,7 +373,7 @@ struct DeskStageView: View {
 // Decode the local audio track a buffer at a time. The preview never drives
 // playback or counts as having heard a sample. Silent video keeps its timeline.
 enum ReviewWaveform {
-  nonisolated static func peaks(_ url: URL, bins: Int = 160, through: Double? = nil) async -> [Float] {
+  nonisolated static func peaks(_ url: URL, bins: Int = 160, through: Double? = nil, from offset: Double = 0) async -> [Float] {
     guard url.isFileURL, (1...2048).contains(bins), !Task.isCancelled else { return [] }
     let work = Task.detached(priority: .utility) { () -> [Float] in
       let asset = AVURLAsset(url: url)
@@ -381,7 +381,7 @@ enum ReviewWaveform {
         let length = try? await asset.load(.duration).seconds,
         let reader = try? AVAssetReader(asset: asset) else { return [] }
       let end = min(length, through ?? length)
-      guard end.isFinite, end > 0, !Task.isCancelled else { return [] }
+      guard end.isFinite, offset.isFinite, offset >= 0, end > offset, !Task.isCancelled else { return [] }
       let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
         AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32,
         AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
@@ -389,7 +389,7 @@ enum ReviewWaveform {
       ])
       guard reader.canAdd(output) else { return [] }
       reader.add(output)
-      reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: end, preferredTimescale: 60000))
+      reader.timeRange = CMTimeRange(start: CMTime(seconds: offset, preferredTimescale: 60000), duration: CMTime(seconds: end - offset, preferredTimescale: 60000))
       guard reader.startReading() else { return [] }
       defer { if reader.status == .reading { reader.cancelReading() } }
       var peaks = [Float](repeating: 0, count: bins)
@@ -410,9 +410,9 @@ enum ReviewWaveform {
           if Task.isCancelled { return [] }
           let t = start + Double(frame) / rate
           if t >= end { break }
-          let bin = Int(max(0, t / end) * Double(bins))
+          let bin = Int(max(0, (t - offset) / (end - offset)) * Double(bins))
           guard bin < bins else { break }
-          let boundary = Double(bin + 1) * end / Double(bins)
+          let boundary = offset + Double(bin + 1) * (end - offset) / Double(bins)
           let count = min(frames - frame, scratch.count / channels)
           let n = max(1, Int(min(Double(count), ceil((boundary - t) * rate))))
           guard CMBlockBufferCopyDataBytes(data, atOffset: frame * channels * 4,
@@ -426,109 +426,5 @@ enum ReviewWaveform {
       return !Task.isCancelled && reader.status == .completed ? peaks : []
     }
     return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-  }
-}
-
-// Playback, progress and listen requirements belong to the caller. Keep only
-// the transient scrub preview here so every player uses the same controls.
-struct ReviewTimelineControls: View {
-  let url: URL
-  let position: Double
-  let duration: Double
-  let playing: Bool
-  let markers: [Double]
-  let toggle: () -> Void
-  let seek: (Double) -> Void
-  @State private var peaks = [Float]()
-  @State private var scrub: Double?
-  @State private var resume = false
-
-  private var current: Double { min(duration, max(0, scrub ?? position)) }
-  private var marks: [Double] { markers.filter { $0.isFinite && $0 >= 0 && $0 <= duration } }
-  private var timeline: some View {
-    Canvas { context, size in
-      guard duration > 0 else { return }
-      let x = size.width * current / duration
-      let step = size.width / CGFloat(max(1, peaks.count))
-      for (i, peak) in peaks.enumerated() {
-        let height = max(2, CGFloat(peak) * size.height)
-        let left = CGFloat(i) * step
-        context.fill(Path(CGRect(x: left, y: (size.height - height) / 2, width: step * 0.8, height: height)),
-          with: .color(left < x ? .accent : .secondary))
-      }
-      for mark in marks {
-        let left = max(0, min(size.width - 3, size.width * mark / duration - 1.5))
-        context.fill(Path(CGRect(x: left, y: 0, width: 3, height: size.height)), with: .color(.yellow))
-      }
-      context.fill(Path(CGRect(x: min(x, size.width - 2), y: 0, width: 2, height: size.height)),
-        with: .color(.primary))
-    }.frame(height: peaks.isEmpty ? 18 : 52)
-      .background(Color.panel).contentShape(Rectangle()).accessibilityHidden(true)
-      .overlay {
-        GeometryReader { bounds in
-          Color.clear.contentShape(Rectangle()).onTapGesture { point in
-            seek(duration * point.x / max(1, bounds.size.width))
-          }
-        }
-      }
-  }
-
-  private func jump(_ title: String, _ icon: String, to target: Double?) -> some View {
-    Button { if let target { seek(min(duration, max(0, target))) } } label: {
-      Image(systemName: icon).frame(minWidth: 44, minHeight: 44)
-    }.accessibilityLabel(title).disabled(target == nil || duration <= 0)
-  }
-
-  var body: some View {
-    VStack(spacing: 4) {
-      if duration > 0 {
-        if !peaks.isEmpty || !marks.isEmpty { timeline }
-        Slider(value: Binding(get: { current }, set: { scrub = $0 }), in: 0...duration,
-          onEditingChanged: { dragging in
-            if dragging {
-              resume = playing
-              if playing { toggle() }
-            } else {
-              let target = current
-              scrub = nil
-              seek(target)
-              if resume && !playing && target < duration - 0.01 { toggle() }
-              resume = false
-            }
-          })
-          .accessibilityLabel("Playback position").accessibilityValue(timecode(current))
-          .accessibilityAdjustableAction { direction in
-            seek(min(duration, max(0, position + (direction == .increment ? 10 : -10))))
-          }
-        HStack {
-          Text(timecode(current))
-          Spacer()
-          Text(timecode(duration))
-        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-      }
-      HStack(spacing: 8) {
-        jump("Restart", "backward.end.fill", to: 0)
-        jump("Rewind 15 seconds", "gobackward.15", to: current - 15)
-        Button(action: toggle) {
-          Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 48))
-        }.accessibilityLabel(playing ? "Pause" : "Play")
-        jump("Forward 15 seconds", "goforward.15", to: current + 15)
-      }.font(.title2)
-      if !marks.isEmpty {
-        HStack {
-          jump("Previous marker", "chevron.left", to: marks.filter { $0 < current - 0.25 }.max())
-          Label(marks.count == 1 ? "1 marker" : "\(marks.count) markers", systemImage: "bookmark.fill")
-            .font(.subheadline).foregroundStyle(.yellow)
-          jump("Next marker", "chevron.right", to: marks.filter { $0 > current + 0.05 }.min())
-        }
-      }
-    }.buttonStyle(.borderless)
-      .task(id: url) {
-        peaks = []
-        scrub = nil
-        resume = false
-        let samples = await ReviewWaveform.peaks(url, through: duration > 0 ? duration : nil)
-        if !Task.isCancelled { peaks = samples }
-      }
   }
 }

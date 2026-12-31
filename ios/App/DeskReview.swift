@@ -127,6 +127,7 @@ struct DeskReview: View {
   @State private var parent: String?
   @State private var compose = false
   @State private var hidden = false
+  @State private var feedbackOpen = false
   @State private var reading = false
   @State private var changes = false
   @State private var selected = 0
@@ -150,7 +151,7 @@ struct DeskReview: View {
   @State private var completion: VoiceCompletion?
   @State private var stopping = false
   @State private var clip: URL?
-  @State private var playback: AVAudioPlayer?
+  @StateObject private var playback = RecordingPlayback()
   @StateObject private var stage = DeskStage()
   @StateObject private var model = DeskModel()
   @Environment(\.scenePhase) private var phase
@@ -215,7 +216,6 @@ struct DeskReview: View {
         else if offer.listen && outcome == "held" {
           if let status = desk.listenStatus(item, offer: offer) {
             Label("Listener confirmation · " + status, systemImage: "clock")
-            Button("Sync now") { Task { await desk.sync() } }
           } else if desk.paired {
             Text("The answers arrived without a listener ID. Only the original independent listener can confirm them on the device they used.")
             if desk.audioEvent(item, token: offer.token) != nil {
@@ -231,16 +231,13 @@ struct DeskReview: View {
         Label(status, systemImage: "clock")
         if desk.indexOnly && desk.autoLink == nil {
           NavigationLink("Set up Auto-Send") { connectionView() }
-        } else {
-          Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
-            .buttonStyle(.borderedProminent).disabled(desk.busy)
-          if let issue = desk.sendIssue ?? desk.indexIssue { Text(issue).font(.footnote).foregroundStyle(.orange) }
+        } else if let issue = desk.sendIssue ?? desk.indexIssue {
+          Text(issue).font(.footnote).foregroundStyle(.orange)
         }
       } else if desk.paired {
         if desk.scriptHeld(item) {
           Label(job.scriptHold == true ? "Production paused new recording orders for this revision." :
             "Script change saved. Sync to confirm the production hold.", systemImage: "pause.circle")
-          Button("Sync now") { Task { await desk.sync() } }.disabled(desk.busy)
         } else if let plan = job.generation, !desk.restricted(item, "generation") {
           GenerationPanel(desk: desk, item: item, plan: plan, audio: offer)
         }
@@ -301,10 +298,9 @@ struct DeskReview: View {
         : "Ask production for a private copy here. This won’t select takes or spend credits.")
         .font(.subheadline)
     } else { pairingHelp }
-    if job.remoteRequested == true || desk.remoteRequest(item, job) != nil {
-      Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
-        .buttonStyle(.bordered).disabled(desk.busy)
-      if let issue = desk.sendIssue ?? desk.indexIssue { Text(issue).font(.footnote).foregroundStyle(.orange) }
+    if job.remoteRequested == true || desk.remoteRequest(item, job) != nil,
+       let issue = desk.sendIssue ?? desk.indexIssue {
+      Text(issue).font(.footnote).foregroundStyle(.orange)
     }
   }
 
@@ -341,7 +337,6 @@ struct DeskReview: View {
   @ViewBuilder private func nextStep(_ step: DeskStep) -> some View {
     if productionPhase == .access, step.assignment?.deliveryKey != nil, !desk.mayDeliver(item) {
       Text("The owner needs to approve the private listening copy. You don’t need to request it again.")
-      Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
     } else if productionPhase == .access {
       pairingHelp
       if !desk.paired, !desk.deviceDisabled, !desk.restricted(item, "audio"),
@@ -395,7 +390,6 @@ struct DeskReview: View {
       pairingHelp
     } else if step.key == nil && step.ok != true {
       Text("Waiting for production to resume processing.").font(.caption)
-      Button("Sync now") { Task { await desk.sync() } }.disabled(desk.busy)
     }
   }
 
@@ -474,8 +468,7 @@ struct DeskReview: View {
 
   @ViewBuilder private func workControls(_ work: ProductionWork) -> some View {
     if let step = desk.boardHandoff(item) {
-      Text(step.phase.title).font(.headline)
-      Text(verbatim: step.next)
+      DeskStepLabel(lane: step.display(at: activityTime), status: step.productionReport)
       Text("Since " + Date(timeIntervalSince1970: Double(step.since)).formatted()).font(.footnote)
       if let event = desk.boardFollowUp(item) {
         Text("Follow-up · " + desk.transferStatus(event)).font(.footnote)
@@ -485,7 +478,6 @@ struct DeskReview: View {
         }.buttonStyle(.bordered).disabled(desk.busy)
         Text("Optional. Flags the delay without changing your review or spending credits.").font(.caption)
       }
-      Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
       addProductionDetails
       handoff
     } else if let art = desk.doc?.artworkReviews?[item.id] {
@@ -504,7 +496,6 @@ struct DeskReview: View {
         Text("Compare each image with the shot direction. Choose individually or use scene suggestions.")
           .font(.footnote)
       } else { Text("A paired producer with artwork access needs to review these panels.") }
-      Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
     } else { standardWorkControls(work) }
   }
 
@@ -521,12 +512,11 @@ struct DeskReview: View {
           Button(work.productionTask) { Task { await desk.open(card) } }.buttonStyle(.borderedProminent)
         }
       } else if let step = desk.inspectionStep(item) {
-        Text(step.phase.title).font(.headline)
-        Text(verbatim: step.next)
+        DeskStepLabel(lane: step.display(at: activityTime), status: step.productionReport)
       } else if work.isArchive {
         Text(work.archiveDetail)
       } else {
-        Text(work.kind == .inspect && work.dispatchStage == nil ? "Next for production" : work.productionTask).font(.headline)
+        Text(work.kind == .inspect && work.dispatchStage == nil ? "Next for production" : work.productionTask)
         if work.kind == .inspect, work.dispatchStage == nil, let reason = desk.doc?.requests[item.id]?.label {
           Text(reason)
         }
@@ -637,7 +627,6 @@ struct DeskReview: View {
           }
         } else { pairingHelp }
       }
-      Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
     }
   }
 
@@ -685,7 +674,6 @@ struct DeskReview: View {
     if let work = desk.doc?.productionWork?[item.id] {
       workControls(work)
     } else {
-      Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
       addProductionDetails
     }
     if let issue = desk.sendIssue ?? desk.indexIssue { Text(issue).font(.footnote).foregroundStyle(.orange) }
@@ -766,8 +754,7 @@ struct DeskReview: View {
   }
   private func stepPanel(_ next: DeskNextStep) -> some View {
     VStack(alignment: .leading, spacing: 10) {
-      Label(next.status, systemImage: next.lane.icon).font(.headline)
-      if next.status != next.detail { Text(next.detail) }
+      DeskStepLabel(lane: next.lane, status: next.status, detail: next.detail)
       if next.lane == .access {
         pairingHelp
       } else if let target = next.target, target.id != item.id {
@@ -786,10 +773,6 @@ struct DeskReview: View {
         }
       } else if next.lane == .stalled {
         productionHelp
-      }
-      if next.lane != .review && next.lane != .access {
-        Button("Sync for updates", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
-          .buttonStyle(.bordered).disabled(desk.busy)
       }
       if let work = desk.currentWork(item) {
         DisclosureGroup("Production details") {
@@ -860,13 +843,16 @@ struct DeskReview: View {
         let prepared = !desk.restricted(item, "audio") && desk.takesReady(item)
         let work = desk.currentWork(item)
         let archive = work?.isArchive == true
-        Label(productionPhase == .access || productionPhase == .stale ? productionPhase.rawValue : productionPhase == .sent ? "Saved · Sync for status" :
-                archive ? (work?.archiveTitle ?? "Recordings") : prepared ? "Ready to submit" : step?.heading ?? productionPhase.rawValue,
-              systemImage: productionPhase.icon)
-          .font(.headline)
-        if !archive && work?.kind != .inspect && productionPhase != .stale && productionPhase != .sent && productionPhase != .access && step?.assignment?.generation?.rights?.state != "blocked"
+        let lane = productionPhase
+        let hasReport = desk.inspectionStep(item) != nil || desk.boardHandoff(item) != nil
+        if !hasReport {
+          let status = lane == .access || lane == .stale ? "" : lane == .sent ? "Saved · Sync for status" :
+            archive ? (work?.archiveTitle ?? "Recordings") : prepared && lane == .review ? "Ready to submit" : step?.heading ?? ""
+          DeskStepLabel(lane: lane, status: status)
+        }
+        if !hasReport && !archive && work?.kind != .inspect && lane != .stale && lane != .sent && lane != .access && step?.assignment?.generation?.rights?.state != "blocked"
              && step?.assignment?.mobile?.outcome != "held" && step?.assignment?.remoteHint == nil {
-          Text(prepared ? TakeDraft.nextStep : request.label).font(.body)
+          Text(prepared && lane == .review ? TakeDraft.nextStep : request.label).font(.body)
         }
         if let step, !archive {
           nextStep(step)
@@ -966,9 +952,11 @@ struct DeskReview: View {
           }
           if !hidden {
             if item.kind == "story" {
-              DisclosureGroup("References and feedback · Open after retelling") {
+              DisclosureGroup("References and feedback · Open after retelling", isExpanded: $feedbackOpen) {
                 relationships
                 ForEach(entries) { e in entry(e) }
+              }.onChange(of: feedbackOpen) { _, expanded in
+                if !expanded { playback.stop() }
               }
             } else {
               if !item.isEvidence { relationships }
@@ -984,6 +972,7 @@ struct DeskReview: View {
     }.background(Color.ink)
       .navigationTitle(item.kind == "story" ? "Spoken story" : item.title)
       .navigationBarTitleDisplayMode(.inline)
+      .toolbar { DeskSyncToolbar(desk: desk) }
       .safeAreaInset(edge: .bottom) {
         HStack {
           Button(motion ? "Mark time" : activity == nil ? "Note" : "Add note", systemImage: "square.and.pencil") { start() }
@@ -1126,15 +1115,16 @@ struct DeskReview: View {
         if let type = notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
            type == AVAudioSession.InterruptionType.began.rawValue, voice != nil || askingMic { cancelRetake() }
       }
+      .onChange(of: stage.playing) { _, playing in if playing { playback.stop() } }
       .activityClock(desk.doc, time: $activityTime)
       .onDisappear {
         stage.close()
-        playback?.stop()
+        playback.stop()
       }
       .onChange(of: phase) { _, p in
         if p != .active {
           stage.leaveForeground()
-          playback?.stop()
+          playback.stop()
           if voice != nil || p == .background { cancelRetake() }
         }
       }
@@ -1188,14 +1178,18 @@ struct DeskReview: View {
       if !hidden && (item.kind == "story" || item.kind == "direction") {
         Button("Reading copy", systemImage: "text.book.closed") {
           stage.close()
-          playback?.stop()
+          playback.stop()
           reading = true
         }.font(.subheadline.bold())
       }
       if item.kind == "story" {
         Button(
           hidden ? "Show text" : "Hide for retelling", systemImage: hidden ? "eye" : "eye.slash"
-        ) { hidden.toggle() }
+        ) {
+          playback.stop()
+          feedbackOpen = false
+          hidden.toggle()
+        }
         .font(.subheadline)
       }
       if hidden {
@@ -1337,12 +1331,7 @@ struct DeskReview: View {
         if file.hasSuffix(".png"), let image = UIImage(contentsOfFile: desk.file(file).path) {
           Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 240)
         } else if file.hasSuffix(".m4a") {
-          Button("Play recording", systemImage: "play.fill") {
-            do {
-              playback = try AVAudioPlayer(contentsOf: desk.file(file))
-              playback?.play()
-            } catch { self.error = error.localizedDescription }
-          }
+          RecordingRow(playback: playback, url: desk.file(file), subject: "feedback recording", beforePlay: stage.close)
         } else {
           Button("Share attachment") { inspecting = desk.file(file) }
         }
@@ -1414,7 +1403,7 @@ struct DeskReview: View {
 
   func prepare(_ kind: String, _ initial: String, _ reply: String?) {
     stage.close()
-    playback?.stop()
+    playback.stop()
     decision = kind == "decision" ? initial.lowercased() : ""
     stageAssignment = desk.doc?.producerStages?[item.id]
     answers = [:]
@@ -2092,8 +2081,6 @@ private struct RightsPanel: View {
       if pending {
         Label(desk.rightsStatus(item, token: report.token) ?? "Saved on this device", systemImage: "clock")
         Text("Waiting for an updated report. If it stays unchanged, ask the operator to check this device’s access for this edition.").font(.footnote)
-        Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
-          .buttonStyle(.bordered).disabled(desk.busy)
       }
       if !drafts.isEmpty {
         Text("Draft decisions (\(drafts.count))").font(.headline)
@@ -2146,9 +2133,9 @@ private struct RightsPanel: View {
     .onAppear { loadDrafts(); loaded = true }
     .onChange(of: report.token) { _, _ in selected = nil; marked.removeAll(); choosing = false; limitUse = false }
     .sheet(item: $selected, onDismiss: { startAction = "" }) { source in
-      SourceDecision(source: source, initial: startAction,
+      SourceDecision(desk: desk, source: source, initial: startAction,
         group: source.id == "selection" ? report.sources.filter { marked.contains($0.id) } : [],
-        pending: pending, prior: drafts[source.id]?.token == report.token ? drafts[source.id]?.decision : nil, sync: { _ = Task { await desk.sync() } }) { op, text in
+        pending: pending, prior: drafts[source.id]?.token == report.token ? drafts[source.id]?.decision : nil) { op, text in
         stage(source.id, op, text)
       }
     }
@@ -2156,9 +2143,11 @@ private struct RightsPanel: View {
 }
 
 private struct SourceDecision: View {
+  @ObservedObject var desk: ProductionDesk
   let source: RightsChecklist.Source
+  let initial: String
+  let group: [RightsChecklist.Source]
   let pending: Bool
-  let sync: () -> Void
   let prior: RightsChecklist.Decision?
   let submit: (String, String) -> Void
   @Environment(\.dismiss) private var dismiss
@@ -2174,19 +2163,7 @@ private struct SourceDecision: View {
   }
   @State private var confirm = false
 
-  let initial: String
-  let group: [RightsChecklist.Source]
   private var territory: String? { detail?.territory ?? group.first?.detail?.territory }
-  init(source: RightsChecklist.Source, initial: String, group: [RightsChecklist.Source], pending: Bool, prior: RightsChecklist.Decision?, sync: @escaping () -> Void, submit: @escaping (String, String) -> Void) {
-    self.initial = initial
-    self.group = group
-    self.source = source
-    self.pending = pending
-    self.prior = prior
-    self.sync = sync
-    self.submit = submit
-  }
-
   private var detail: RightsChecklist.Detail? { source.detail }
   private var needsRenewal: Bool { detail?.needsRenewal == true || group.contains { $0.detail?.needsRenewal == true } }
   private var instructions: String {
@@ -2265,7 +2242,6 @@ private struct SourceDecision: View {
         if pending {
           Section {
             Text("Production is updating the report. You can draft a decision now and review it against the updated report before sending.")
-            Button("Sync now", systemImage: "arrow.clockwise") { sync() }
           }
         }
         Section("What should happen?") {
@@ -2324,7 +2300,10 @@ private struct SourceDecision: View {
         }
       }
       .navigationTitle("Source rights").navigationBarTitleDisplayMode(.inline)
-      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+        if pending { DeskSyncToolbar(desk: desk) }
+      }
       .onAppear {
         credit = detail?.credit ?? ""
         action = prior?.operation ?? initial
@@ -2371,7 +2350,6 @@ private struct RecoveryPanel: View {
       }
       if desk.sentRecovery(item, recovery.token) {
         Text("Request saved. Sync for the Mac’s result.")
-        Button("Sync now") { Task { await desk.sync() } }.disabled(desk.busy)
       } else {
         Text(recovery.kind == "rate" ? "The Mac checks provider history first. Only missing readings can run, once, within the original order." :
           recovery.kind == "checks" ? "No recordings will be generated." : "The Mac must reconcile the order before any retry. A history check cannot spend credits.").font(.footnote)
@@ -2960,7 +2938,8 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
   @Published var position = 0.0
   @Published var duration = 0.0
   @Published var completed = Set<String>()
-  let finished = PassthroughSubject<String, Never>()
+  // A partial replay can advance a queue, but cannot earn fresh group credit.
+  let finished = PassthroughSubject<(key: String, heardInFull: Bool), Never>()
   let transport = ReviewTransport()
   @Published var issue: String?
   var player: AVAudioPlayer?
@@ -3083,12 +3062,13 @@ final class DeskAudition: NSObject, ObservableObject, AVAudioPlayerDelegate {
         self.pause()
         self.resumeUnheard()
         self.issue = "A section was skipped. Press Play to continue from the first unheard part."
-      } else if flag && !self.skipped && AVAudioSession.sharedInstance().outputVolume > 0 {
-        self.completed.insert(key)
+      } else if flag && AVAudioSession.sharedInstance().outputVolume > 0 {
+        let heardInFull = !self.skipped
+        if heardInFull { self.completed.insert(key) }
         self.resetPlayer()
         // Subscribers can start the next verified take synchronously. Keep
         // ownership until they finish so another app cannot resume between cues.
-        self.finished.send(key)
+        self.finished.send((key, heardInFull))
         if self.player == nil { self.transport.end() }
       } else { self.stop() }
     }
@@ -3132,6 +3112,8 @@ private struct DeskAudioRoom: View {
   @State private var episodeConfirmed = false
   @State private var episodeIssue = ""
   @State private var customID = false
+  @State private var productionToolsOpen = false
+  @State private var performanceHistoryOpen = false
   @State private var savedNote: DeskEvent?
   private let episodeClock = Timer.publish(every: 0.15, on: .main, in: .common).autoconnect()
   @State private var drafts = [ListenDraft.Saved]()
@@ -3188,9 +3170,6 @@ private struct DeskAudioRoom: View {
         } else if desk.listenStatus(item, offer: offer) != nil {
           Section {
             Label(desk.listenStatus(item, offer: offer) ?? "Submitted on this device", systemImage: "checkmark.circle")
-            if desk.pendingAudio(item) != nil || offer.outcome == "held" {
-              Button("Sync now", systemImage: "arrow.clockwise") { Task { await desk.sync() } }.disabled(desk.busy)
-            }
             Text("Please return the device to its owner.")
           }
         } else { episodePlayer }
@@ -3212,8 +3191,8 @@ private struct DeskAudioRoom: View {
       .onChange(of: following) { _, number in
         if let number { proxy.scrollTo(number, anchor: .center) }
       }
-      .onReceive(player.finished) { key in
-        if !offer.listen { finishTake(key) }
+      .onReceive(player.finished) { end in
+        if !offer.listen { finishTake(end.key, heardInFull: end.heardInFull) }
       }
       .safeAreaInset(edge: .bottom) {
         if ready && draftProblem == nil && !offer.listen && !playable.isEmpty {
@@ -3230,6 +3209,7 @@ private struct DeskAudioRoom: View {
       .navigationTitle(offer.listen ? "Listen" : "Recordings")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
+        if showsSync { DeskSyncToolbar(desk: desk) }
         ToolbarItem(placement: .cancellationAction) {
           Button("Close") {
             if unsavedChoices && !saveChoices() { return }
@@ -3316,6 +3296,25 @@ private struct DeskAudioRoom: View {
     .onDisappear { opening.cancel(); player.stop(); privateStage.close() }
   }
 
+  // Returning to notes or restoring a listener's draft must not reveal editor feedback.
+  private func setQuestions(_ enabled: Bool) {
+    productionToolsOpen = false
+    performanceHistoryOpen = false
+    questions = enabled
+  }
+
+  // During a blind listen, keep the editor’s feedback state private.
+  private var showsSync: Bool {
+    guard ready, draftProblem == nil else { return false }
+    if offer.listen {
+      if desk.listenStatus(item, offer: offer) != nil {
+        return desk.pendingAudio(item) != nil || offer.outcome == "held"
+      }
+      guard !questions, offer.outcome == nil, productionToolsOpen, performanceHistoryOpen else { return false }
+    }
+    return !desk.performanceNotes(item, offer.token).isEmpty
+  }
+
   private var assignmentCurrent: Bool {
     guard desk.doc?.id == directory.lastPathComponent,
       let live = desk.doc?.steps?[item.id]?.assignment?.mobile else { return false }
@@ -3400,7 +3399,7 @@ private struct DeskAudioRoom: View {
           drafts = try ListenDraft.saved(dir, key)
           resetConfirmation()
           customID = false
-          questions = false
+          setQuestions(false)
           listen = ListenDraft(binding: key, slot: drafts.isEmpty ? nil : UUID())
           resumed = false
           draftProblem = nil
@@ -3467,7 +3466,7 @@ private struct DeskAudioRoom: View {
                 resumed = true
                 firstTime = false
                 privateStage.seek(listen.position)
-                questions = !listen.answers.isEmpty
+                setQuestions(!listen.answers.isEmpty)
               } catch { player.issue = "Unlock this device to open the saved draft." }
             }
           }
@@ -3508,11 +3507,11 @@ private struct DeskAudioRoom: View {
           privateStage.pause()
           firstTime = false
           episodeConfirmed = false
-          questions = true
+          setQuestions(true)
         }.disabled((!shortReview && nonempty(listen.note)) || !momentsFinished)
         if !shortReview && nonempty(listen.note) { Text("Save your notes before starting the story review.").font(.footnote) }
         if offer.outcome == nil {
-          DisclosureGroup("Production tools") {
+          DisclosureGroup("Production tools", isExpanded: $productionToolsOpen) {
             if shortReview {
               Button("Send notes only") { saveNote() }
                 .disabled(!momentsFinished || !(nonempty(listen.note) || !(listen.moments ?? []).isEmpty))
@@ -3521,7 +3520,9 @@ private struct DeskAudioRoom: View {
             }
             Text("For the editor. Return the device before opening production feedback.").font(.footnote)
             Button("Flag this moment", systemImage: "flag") { markPerformance(0) }
-            DisclosureGroup("Production feedback") { performanceHistory }
+            DisclosureGroup("Production feedback", isExpanded: $performanceHistoryOpen) { performanceHistory }
+          }.onChange(of: productionToolsOpen) { _, open in
+            if !open { performanceHistoryOpen = false }
           }
         }
       }
@@ -3637,7 +3638,6 @@ private struct DeskAudioRoom: View {
             Text(desk.transferStatus(event)).font(.caption).foregroundStyle(.secondary)
           }
         }
-        Button("Sync now") { Task { await desk.sync() } }.disabled(desk.busy)
       }
     }
   }
@@ -3737,7 +3737,7 @@ private struct DeskAudioRoom: View {
     saveListen()
   }
   @ViewBuilder private var storyQuestions: some View {
-      Button(shortReview ? "Back to short review" : "Back to notes") { questions = false }.disabled(listenerWriteFailed)
+      Button(shortReview ? "Back to short review" : "Back to notes") { setQuestions(false) }.disabled(listenerWriteFailed)
       if shortReview && (nonempty(listen.note) || listen.ratings != nil) {
         Text("Your short review stays in its draft. Only detailed answers and timed notes will be submitted.").font(.footnote)
       }
@@ -3831,9 +3831,9 @@ private struct DeskAudioRoom: View {
     heardInRun.removeAll()
     if let first = sequence.first { playTake(first) }
   }
-  private func finishTake(_ key: String) {
+  private func finishTake(_ key: String, heardInFull: Bool) {
     guard !offer.listen, let n = sequence.first, key == String(n), player.active == nil else { return }
-    heardInRun.insert(n)
+    if heardInFull { heardInRun.insert(n) }
     sequence.removeFirst()
     while let next = sequence.first, choices[String(next)] != nil { sequence.removeFirst() }
     if continuous, let next = sequence.first { playTake(next, continuing: true) }

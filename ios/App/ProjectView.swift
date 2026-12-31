@@ -335,30 +335,17 @@ struct ProjectView: View {
                     .accessibilityHint("Repeat the current pair when playback reaches the end")
                 }.font(.subheadline.weight(.medium)).padding(.horizontal, 12)
             }
-            HStack {
-                Text(timecode(Double(p.frame) / p.project.rate))
-                Slider(
-                    value: Binding(get: { Double(p.frame) }, set: { p.seek(Int($0.rounded())) }),
-                    in: 0...Double(max(1, p.span - 1))
-                )
-                .accessibilityLabel("Playhead")
-                Text("F \(p.frame)")
-            }.font(.caption.monospacedDigit()).padding(.horizontal, 12)
-            HStack(spacing: 4) {
-                button("backward.end.fill", "Previous shot") { p.go(max(0, p.index - 1)) }.disabled(p.index == 0)
-                button("backward.frame.fill", "Previous frame") { p.seek(p.frame - 1) }
-                button(p.playing ? "pause.fill" : "play.fill", "Play or pause") { p.toggle() }
-                    .foregroundStyle(Color.ink).background(Color.accent, in: Circle())
-                button("forward.frame.fill", "Next frame") { p.seek(p.frame + 1) }
-                button("forward.end.fill", "Next shot") { p.go(p.index + 1) }.disabled(
-                    p.index + 1 == p.project.shots.count)
-                Spacer()
+            HStack(alignment: .bottom, spacing: 4) {
+                FramePlaybackControls(frame: p.frame, count: p.span, time: { Double($0) / p.project.rate },
+                    playing: p.playing, toggle: p.toggle, seek: p.seek, step: { p.seek(p.frame + $0) },
+                    jump: { p.go(min(p.project.shots.count - 1, max(0, p.index + $0))) },
+                    shot: p.index, shotCount: p.project.shots.count)
                 Button {
                     p.pause()
                     notebook = true
                 } label: {
-                    Label("Notes", systemImage: "text.bubble").font(.subheadline.weight(.medium))
-                }.frame(minHeight: 44)
+                    Image(systemName: "text.bubble").frame(width: 44, height: 48)
+                }.accessibilityLabel("Notes")
             }.padding(.horizontal, 10)
             let points = p.project.comparisons
             if !points.isEmpty { comparisonNavigation(points) }

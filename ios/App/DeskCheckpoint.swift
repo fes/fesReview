@@ -59,6 +59,27 @@ struct DeskCheckpoint {
     }
   }
 
+  // Letters are presentation only. Drafts, completion and the returned
+  // ballot always use the production sample code, even for numeric slates.
+  struct Voice: Identifiable {
+    let media: DeskItem.Media
+    let code: String
+    let label: String
+    var id: String { media.label }
+    var summary: String { label == code ? code : label + " (sample " + code + ")" }
+  }
+
+  func voices(_ role: String) -> [Voice] {
+    let rows = samples(role)
+    let codes = rows.map { String($0.label.dropFirst(role.count + 1)) }
+    let letters = rows.count <= 26 && codes.allSatisfy { $0.allSatisfy(\.isNumber) }
+    return rows.indices.map { index in
+      let code = codes[index]
+      let label = letters ? String(UnicodeScalar(65 + index)!) : code
+      return Voice(media: rows[index], code: code, label: label)
+    }
+  }
+
   struct Answer: Codable, Equatable {
     var outcome = ""
     var text = ""
@@ -199,8 +220,6 @@ struct CheckpointReview: View {
           if desk.pendingAccessChange(event, item) {
             Text("Reviewer access changed before delivery. Keep the saved response and check pairing in Connection.")
           }
-          Button("Sync for updates", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
-            .buttonStyle(.bordered).disabled(desk.busy)
           Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
         } else if desk.doc?.requests[item.id]?.state != .action {
           Text("This review has closed.")
@@ -245,13 +264,14 @@ struct CheckpointReview: View {
             }
           }
         }
-        if desk.checkpointEvent(item) == nil && (!desk.checkpointOpen(item) || DeskCheckpoint(item) == nil) {
-          Button("Sync for updates", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
-            .buttonStyle(.bordered).disabled(desk.busy)
-        }
       }.frame(maxWidth: 820, alignment: .leading).padding()
     }
     .navigationTitle("Review").navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if desk.checkpointEvent(item) != nil || !desk.checkpointOpen(item) || DeskCheckpoint(item) == nil {
+        DeskSyncToolbar(desk: desk)
+      }
+    }
     .onChange(of: answer) { _, _ in saveDraft() }
     .task(id: desk.checkpointOpen(item) ? draftFile.lastPathComponent + String(attempt) : "") {
       player.stop()
@@ -313,7 +333,7 @@ struct CheckpointReview: View {
     case .reading, .exception:
       ForEach(form.prompts) { prompt in Text(verbatim: prompt.text) }
     case .mix:
-      playback(item.media[0], title: "Full mix")
+      mixPlayback(item.media[0])
       ForEach(form.prompts) { prompt in
         Text(verbatim: prompt.text)
         disposition(prompt.id)
@@ -323,23 +343,8 @@ struct CheckpointReview: View {
         ? "Play a sample in full to unlock Choose. You can change a choice until you submit the ballot."
         : "No choices will be sent. Select Accept my choices below to choose voices again.")
         .font(.subheadline).foregroundStyle(.secondary)
-      ForEach(form.prompts) { role in
-        Text(verbatim: role.text).font(.headline)
-        ForEach(form.samples(role.id), id: \.label) { sample in
-          let code = String(sample.label.dropFirst(role.id.count + 1))
-          VStack(alignment: .leading) {
-            playback(sample, title: "Sample " + code)
-            Button(answer.picks[role.id] == code ? "Selected" : "Choose") {
-              answer.picks[role.id] = code
-              if answer.outcome.isEmpty { answer.outcome = "verify" }
-            }
-              .buttonStyle(.bordered).disabled(!player.completed.contains(sample.label) ||
-                (!answer.outcome.isEmpty && answer.outcome != "verify"))
-              .accessibilityLabel("Choose sample " + code + " for " + role.text)
-              .accessibilityAddTraits(answer.picks[role.id] == code ? .isSelected : [])
-          }
-        }
-      }
+      BallotVoices(form: form, desk: desk, player: player, answer: $answer)
+        .id(draftFile)
     }
     Divider()
     if form.independent {
@@ -350,12 +355,14 @@ struct CheckpointReview: View {
       Text(result == "hold" ? "Review on hold" : result == "changes" ? "Changes requested" :
         "\(answer.picks.count) of \(form.prompts.count) assessed").font(.headline)
     } else {
-      Picker("Outcome", selection: $answer.outcome) {
-        Text("Choose").tag("")
-        Text(form.kind == .cast ? "Accept my choices" : "Verify").tag("verify")
-        Text("Request changes").tag("changes")
-        Text("Hold").tag("hold")
-      }.pickerStyle(.inline)
+      LabeledContent("Outcome") {
+        Picker("Outcome", selection: $answer.outcome) {
+          Text("Select outcome").tag("")
+          Text(form.kind == .cast ? "Accept my choices" : "Verify").tag("verify")
+          Text("Request changes").tag("changes")
+          Text("Hold").tag("hold")
+        }.labelsHidden().pickerStyle(.menu)
+      }
       if form.kind == .mix {
         Text(answer.outcome == "changes" ? "Send feedback for a revised edit. This keeps the review on hold." :
           answer.outcome == "hold" ? "Pause the review and explain why." :
@@ -367,7 +374,8 @@ struct CheckpointReview: View {
       if answer.outcome == "verify" || answer.outcome.isEmpty {
         Text("Your choices").font(.headline)
         ForEach(form.prompts) { role in
-          Text(role.text + " — " + (answer.picks[role.id] ?? "Choose a voice"))
+          let selected = form.voices(role.id).first { $0.code == answer.picks[role.id] }
+          Text(role.text + " — " + (selected?.summary ?? "Choose a voice"))
         }
         Text("Submit one choice for every role. Production receives the selected samples for comparison. No booking or spending is authorized.")
       } else {
@@ -380,7 +388,7 @@ struct CheckpointReview: View {
       let prompt = form.kind == .reading ? "Retell what happened in your own words." :
         form.kind == .mix ? "Describe what you heard and any concerns." : "Explain your assessment."
       Text(prompt)
-      TextField("Your account", text: $answer.text, axis: .vertical)
+      TextField("Your response", text: $answer.text, axis: .vertical)
         .textFieldStyle(.roundedBorder).lineLimit(3...12)
       if responseLength > 4000 { Text("Limit your response to 4,000 characters.").foregroundStyle(.orange) }
     }
@@ -438,42 +446,36 @@ struct CheckpointReview: View {
     catch { issue = error.localizedDescription }
   }
 
-  private func playback(_ media: DeskItem.Media, title: String) -> some View {
-    let mix = item.blocks.first?.text == "mix"
-    let heard = player.completed.contains(media.label)
-    return VStack(alignment: .leading) {
-      if mix || player.active == media.label {
-        Text(title).font(.headline)
-        AuditionTimeline(player: player, key: media.label, url: desk.file(media.file),
-          markers: answer.marks.map { Double($0) / 1000 })
-      } else {
-        Button(title, systemImage: "play.fill") { player.toggle(media.label, url: desk.file(media.file)) }
-      }
-      if mix {
-        Button("Mark time", systemImage: "bookmark") {
-          let ms = Int((player.player?.currentTime ?? player.position) * 1000)
-          if answer.marks.allSatisfy({ abs($0 - ms) >= 500 }) {
-            answer.marks.append(ms)
-            answer.normalizeMarks(duration: player.duration)
-          }
-        }.disabled(answer.marks.count >= 32)
-        if !answer.marks.isEmpty {
-          Text(answer.marks.count >= 32 ? "32 markers saved. Remove one to add another." :
-            "Times at least half a second apart go with your account.").font(.caption)
-          ForEach(answer.marks.sorted(), id: \.self) { mark in
-            let seconds = Double(mark) / 1000
-            HStack {
-              Button(timecode(seconds)) {
-                player.seek(seconds, key: media.label, url: desk.file(media.file))
-              }.accessibilityLabel("Go to " + timecode(seconds))
-              Spacer()
-              Button("Remove") { answer.marks.removeAll { $0 == mark } }
-                .accessibilityLabel("Remove marker at " + timecode(seconds))
-            }
+  private func mixPlayback(_ media: DeskItem.Media) -> some View {
+    VStack(alignment: .leading) {
+      Text("Full mix").font(.headline)
+      AuditionTimeline(player: player, key: media.label, url: desk.file(media.file),
+        markers: answer.marks.map { Double($0) / 1000 })
+      Button("Mark time", systemImage: "bookmark") {
+        let ms = Int((player.player?.currentTime ?? player.position) * 1000)
+        if answer.marks.allSatisfy({ abs($0 - ms) >= 500 }) {
+          answer.marks.append(ms)
+          answer.normalizeMarks(duration: player.duration)
+        }
+      }.disabled(answer.marks.count >= 32)
+      if !answer.marks.isEmpty {
+        Text(answer.marks.count >= 32 ? "32 markers saved. Remove one to add another." :
+          "Times at least half a second apart go with your account.").font(.caption)
+        ForEach(answer.marks.sorted(), id: \.self) { mark in
+          let seconds = Double(mark) / 1000
+          HStack {
+            Button(timecode(seconds)) {
+              player.seek(seconds, key: media.label, url: desk.file(media.file))
+            }.accessibilityLabel("Go to " + timecode(seconds))
+            Spacer()
+            Button("Remove") { answer.marks.removeAll { $0 == mark } }
+              .accessibilityLabel("Remove marker at " + timecode(seconds))
           }
         }
       }
-      if heard { Label("Played in full", systemImage: "checkmark").font(.caption) }
+      if player.completed.contains(media.label) {
+        Label("Played in full", systemImage: "checkmark").font(.caption)
+      }
     }
   }
 
@@ -513,6 +515,123 @@ struct CheckpointReview: View {
     if let remaining = form.prompts.firstIndex(where: { answer.picks[$0.id] == nil }), remaining != index {
       Button("Go to unmarked cut \(remaining + 1)") { index = remaining }
     }
+  }
+}
+
+private struct BallotVoices: View {
+  let form: DeskCheckpoint
+  @ObservedObject var desk: ProductionDesk
+  @ObservedObject var player: DeskAudition
+  @Binding var answer: DeskCheckpoint.Answer
+  @State private var roleIndex = 0
+  @State private var focus = 0
+  @State private var loop = false
+  @State private var playAll = false
+
+  private var role: DeskItem.Block { form.prompts[roleIndex] }
+  private var slate: [DeskCheckpoint.Voice] { form.voices(role.id) }
+
+  private func select(_ index: Int, start: Bool = true, all: Bool = false) {
+    if player.active != nil { player.stop() }
+    playAll = all
+    focus = index
+    let voice = slate[index]
+    let url = desk.file(voice.media.file)
+    player.issue = nil
+    if start { player.toggle(voice.id, url: url) }
+    else {
+      do { try player.prepare(voice.id, url: url) }
+      catch { player.issue = error.localizedDescription }
+    }
+  }
+
+  private func restoreFocus() {
+    let selected = slate.firstIndex { $0.code == answer.picks[role.id] }
+    select(selected ?? 0, start: false)
+  }
+
+  private func choose(_ voice: DeskCheckpoint.Voice) {
+    guard player.completed.contains(voice.id) else { return }
+    answer.picks[role.id] = voice.code
+    if answer.outcome.isEmpty { answer.outcome = "verify" }
+  }
+
+  var body: some View {
+    let voices = slate
+    let voice = voices[focus]
+    let chosen = answer.picks[role.id] == voice.code
+    let heard = player.completed.contains(voice.id)
+    let url = desk.file(voice.media.file)
+    VStack(alignment: .leading, spacing: 10) {
+      if form.prompts.count > 1 {
+        Menu {
+          ForEach(form.prompts.indices, id: \.self) { i in
+            let prompt = form.prompts[i]
+            Button {
+              player.stop()
+              roleIndex = i
+              restoreFocus()
+            } label: {
+              Label(prompt.text, systemImage: answer.picks[prompt.id] == nil ? "circle" : "checkmark.circle")
+            }
+          }
+        } label: {
+          HStack {
+            Text(role.text).font(.headline).multilineTextAlignment(.leading)
+            Spacer()
+            Text("Role \(roleIndex + 1) of \(form.prompts.count)").font(.caption)
+            Image(systemName: "chevron.down")
+          }.frame(minHeight: 44)
+        }.accessibilityHint("Switch roles")
+      } else { Text(role.text).font(.headline) }
+      VoiceStrip(labels: voices.map(\.label), focus: focus, playing: player.playing, status: {
+        voices[$0].code == answer.picks[role.id] ? .select : .unrated
+      }, heard: { player.completed.contains(voices[$0].id) }) { i in
+        if focus == i && player.playing { player.pause() }
+        else { select(i) }
+      }
+      HStack {
+        Text("Voice " + voice.summary).font(.headline)
+        Spacer()
+        if heard { Label("Played in full", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary) }
+      }
+      ReviewTimelineControls(url: url, position: player.position, duration: player.duration,
+        playing: player.playing, markers: [],
+        toggle: { player.toggle(voice.id, url: url) },
+        seek: { player.seek($0, key: voice.id, url: url) },
+        voices: VoiceNavigation(all: { select(0, all: true) },
+          previous: { select((focus + voices.count - 1) % voices.count) },
+          next: { select((focus + 1) % voices.count) }, loop: $loop))
+        .id(voice.id)
+      if player.skipped && !heard {
+        Button("Return to first unheard part", systemImage: "arrow.uturn.backward") { player.resumeUnheard() }
+      }
+      Divider()
+      HStack {
+        if playAll && player.active != nil {
+          Button("Stop queue", systemImage: "stop.fill") { select(focus, start: false) }
+        } else if form.prompts.count > 1 {
+          Button(roleIndex + 1 < form.prompts.count ? "Next role" : "First role") {
+            player.stop()
+            roleIndex = (roleIndex + 1) % form.prompts.count
+            restoreFocus()
+          }.frame(minHeight: 44)
+        }
+        Spacer()
+        Button((chosen ? "Chosen " : "Choose ") + voice.label) { choose(voice) }
+          .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+          .accessibilityLabel("Choose sample " + voice.summary + " for " + role.text)
+          .accessibilityAddTraits(chosen ? .isSelected : [])
+          .disabled(!heard || chosen || (!answer.outcome.isEmpty && answer.outcome != "verify"))
+      }
+    }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 16))
+      .onAppear { restoreFocus() }
+      .onReceive(player.finished) { end in
+        guard end.key == voice.id else { return }
+        if playAll && focus + 1 < voices.count { select(focus + 1, all: true) }
+        else if loop { select(playAll ? 0 : focus, all: playAll) }
+        else { playAll = false }
+      }
   }
 }
 

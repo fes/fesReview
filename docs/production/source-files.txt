@@ -69,6 +69,7 @@ ios/App/LocalReviews.swift
 ios/App/Markup.swift
 ios/App/MarkupEditor.swift
 ios/App/MeshImport.swift
+ios/App/Playback.swift
 ios/App/ProductionStore.swift
 ios/App/ProjectArchive.swift
 ios/App/ProjectFeedback.swift

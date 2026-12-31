@@ -385,51 +385,10 @@ struct ReviewView: View {
     }
 
     var transport: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(timecode(session.anchor.time.seconds)).foregroundStyle(Color.accent)
-                Spacer()
-                Text("F \(String(session.frame))").foregroundStyle(.secondary)
-                Spacer()
-                Text(timecode(session.times.last!.seconds)).foregroundStyle(.secondary)
-            }.font(.caption.monospacedDigit()).padding(.top, 8)
-            Slider(
-                value: Binding(get: { Double(session.frame) }, set: { session.seek(Int($0.rounded())) }),
-                in: 0...Double(max(1, session.times.count - 1))
-            )
-            .accessibilityLabel("Video position").accessibilityValue(timecode(session.anchor.time.seconds))
-            HStack(spacing: 0) {
-                Button {
-                    session.jump(-1)
-                } label: {
-                    Text("−1s").frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                }
-                step(-1)
-                Button {
-                    session.toggle()
-                } label: {
-                    Image(systemName: session.playing ? "pause.fill" : "play.fill")
-                        .font(.title3).frame(width: 48, height: 48).foregroundStyle(Color.ink)
-                        .background(Color.accent, in: Circle())
-                }.accessibilityLabel(session.playing ? "Pause" : "Play").padding(.horizontal, 8)
-                step(1)
-                Button {
-                    session.jump(1)
-                } label: {
-                    Text("+1s").frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                }
-            }.font(.body.weight(.semibold)).foregroundStyle(.white)
-        }.padding(.horizontal, 16).padding(.bottom, 8).disabled(session.locked)
-    }
-
-    func step(_ delta: Int) -> some View {
-        Button {
-            session.pause()
-            session.seek(session.frame + delta)
-        } label: {
-            Image(systemName: delta < 0 ? "backward.frame.fill" : "forward.frame.fill")
-                .frame(maxWidth: .infinity, minHeight: 44)
-        }.accessibilityLabel(delta < 0 ? "Previous frame" : "Next frame")
+        FramePlaybackControls(frame: session.frame, count: session.times.count,
+            time: { session.times[$0].seconds }, playing: session.playing, toggle: session.toggle,
+            seek: { session.seek($0) }, step: session.step, jump: { session.jump(Int64($0)) })
+            .padding(.horizontal, 16).padding(.bottom, 8).disabled(session.locked)
     }
 
     var actions: some View {
@@ -566,14 +525,6 @@ struct ReviewView: View {
                     Image(systemName: "photo.fill").accessibilityLabel("Still attached")
                 }
                 markupButton(note)
-                if !note.audio.isEmpty {
-                    Button {
-                        session.listen(note)
-                    } label: {
-                        Image(systemName: "waveform").frame(width: 44, height: 40)
-                    }
-                    .disabled(session.locked).accessibilityLabel("Play or stop voice note")
-                }
                 Menu {
                     Button("Delete Note", systemImage: "trash", role: .destructive) {
                         deleteNote(note.id)
@@ -584,6 +535,11 @@ struct ReviewView: View {
                 }
                 .disabled(!session.canDelete)
                 .accessibilityLabel("Note options at " + timecode(note.anchor.time.seconds))
+            }
+            if !note.audio.isEmpty, note.state != .recording {
+                RecordingRow(playback: session.preview, url: session.cut.folder.appendingPathComponent(note.audio),
+                    subject: "note at " + timecode(note.anchor.time.seconds), beforePlay: session.pause)
+                    .disabled(session.locked)
             }
             if let marks = note.markup {
                 let labels = marks.filter { $0.kind == .text }.map(\.text)

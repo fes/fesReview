@@ -44,7 +44,7 @@ final class Session: NSObject, ObservableObject, AVAudioRecorderDelegate {
     @Published var archive: SharedArchive?
     @Published var driveUpload: SharedArchive?
     private var recorder: AVAudioRecorder?
-    private var preview: AVAudioPlayer?
+    let preview = RecordingPlayback()
     private var observer: Any?
     @Published private var pending = [UUID]()
     private struct DeletedNote {
@@ -118,7 +118,7 @@ final class Session: NSObject, ObservableObject, AVAudioRecorderDelegate {
     }
 
     func pause() {
-        preview?.stop()
+        preview.stop()
         player.pause()
         if playing { syncPosition() }
         playing = false
@@ -131,7 +131,7 @@ final class Session: NSObject, ObservableObject, AVAudioRecorderDelegate {
             seek(frame)
             return
         }
-        preview?.stop()
+        preview.stop()
         if frame == times.count - 1 { seek(0) }
         playing = true
         player.play()
@@ -151,6 +151,11 @@ final class Session: NSObject, ObservableObject, AVAudioRecorderDelegate {
                     self.player.currentItem?.error?.localizedDescription ?? "Unable to display this frame."
             }
         }
+    }
+
+    func step(_ delta: Int) {
+        pause()
+        seek(frame + delta)
     }
 
     func jump(_ seconds: Int64) {
@@ -194,9 +199,8 @@ final class Session: NSObject, ObservableObject, AVAudioRecorderDelegate {
         var updated = review
         let note = updated.notes.remove(at: index)
         guard commitNotes(updated) else { return }
-        if !note.audio.isEmpty, preview?.url == cut.folder.appendingPathComponent(note.audio) {
-            preview?.stop()
-            preview = nil
+        if !note.audio.isEmpty, preview.url == cut.folder.appendingPathComponent(note.audio) {
+            preview.stop()
         }
         deleted.append(DeletedNote(note: note, index: index, wasFocused: focusedNote == id))
         if focusedNote == id { focusedNote = nil }
@@ -425,21 +429,6 @@ final class Session: NSObject, ObservableObject, AVAudioRecorderDelegate {
         } else {
             transcribe(id)
         }
-    }
-
-    func listen(_ note: Note) {
-        guard !locked else { return }
-        if let preview, preview.isPlaying,
-            preview.url?.lastPathComponent == (note.audio as NSString).lastPathComponent
-        {
-            preview.stop()
-            return
-        }
-        pause()
-        do {
-            preview = try AVAudioPlayer(contentsOf: cut.folder.appendingPathComponent(note.audio))
-            if preview?.play() != true { throw ReviewError("Unable to play audio.") }
-        } catch { problem = error.localizedDescription }
     }
 
     // Recognition may finish after deletion, or after the user has already undone it.

@@ -42,6 +42,21 @@ struct DeskSection<Content: View>: View {
   }
 }
 
+struct DeskSyncToolbar: ToolbarContent {
+  @ObservedObject var desk: ProductionDesk
+
+  var body: some ToolbarContent {
+    ToolbarItem(placement: .topBarTrailing) {
+      Button { Task { await desk.sync() } } label: {
+        if desk.busy { ProgressView().controlSize(.small) }
+        else { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+      }
+      .accessibilityLabel("Sync")
+      .disabled(desk.busy)
+    }
+  }
+}
+
 struct DeskHome: View {
   @ObservedObject var desk: ProductionDesk
   let openReview: (URL) -> Void
@@ -171,8 +186,10 @@ struct DeskHome: View {
       if !applicable.isEmpty {
         lane = .review
         if let first = applicable.first, applicable.count == 1 {
+          let label = lookup[first.id]?.label
+          let task = label == "Review" ? first.title : label ?? first.title
           focus = next?.target?.id == first.id ? next : DeskNextStep(lane: .review,
-            status: lookup[first.id]?.label ?? first.title, detail: first.title, target: first)
+            status: task, detail: first.title, target: first)
           status = focus?.status ?? first.title
         } else {
           status = "\(applicable.count) reviews due"
@@ -245,10 +262,14 @@ struct DeskHome: View {
           Text(episode.scope.caption).font(.caption).foregroundStyle(.secondary)
         }
         Text(episode.title).font(.headline).foregroundStyle(.primary).lineLimit(2)
-        Label(info.status == episode.title ? info.lane.rawValue : info.status, systemImage: info.lane == .unknown ? "rectangle.stack" : info.lane.icon)
-          .font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true).foregroundStyle(alert ? Color.orange : Color.accent)
-        if let card = info.focus?.target, card.isCheckpoint, card.title != info.status {
-          Text(card.title).font(.caption).foregroundStyle(.secondary)
+        if let next = info.focus {
+          let cardTitle = next.target.flatMap { $0.isCheckpoint && $0.title != episode.title ? $0.title : nil }
+          DeskStepLabel(lane: next.lane, status: next.status == episode.title ? "" : next.status,
+                        detail: cardTitle ?? "", compact: true)
+            .foregroundStyle(alert ? Color.orange : Color.accent)
+        } else {
+          Label(info.status, systemImage: info.lane == .unknown ? "rectangle.stack" : info.lane.icon)
+            .font(.subheadline.weight(.medium)).foregroundStyle(Color.accent)
         }
         if let badge = info.badge { Text(badge).font(.caption).foregroundStyle(.secondary) }
       }.padding(.vertical, 4)
@@ -357,19 +378,13 @@ struct DeskHome: View {
           }.padding(.horizontal)
         }
         if let doc = desk.doc {
-          HStack(spacing: 8) {
-            Button { connection = true } label: {
-              Label(desk.syncSummary, systemImage: desk.paired ? "checkmark.shield" : "link")
-                .font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
-                .foregroundStyle(desk.pending > 0 || desk.indexIssue != nil || desk.sendIssue != nil ||
-                  (desk.indexOnly && !desk.paired) ? Color.orange : Color.secondary)
-            }.accessibilityHint("Show connection and pairing settings")
-            Spacer(minLength: 0)
-            Button { Task { await desk.sync() } } label: {
-              if desk.busy { ProgressView().controlSize(.small) }
-              else { Label("Sync", systemImage: "arrow.triangle.2.circlepath").fixedSize() }
-            }.font(.subheadline.bold()).disabled(desk.busy)
-          }.frame(minHeight: 32).padding(.horizontal)
+          Button { connection = true } label: {
+            Label(desk.syncSummary, systemImage: desk.paired ? "checkmark.shield" : "link")
+              .font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+              .foregroundStyle(desk.pending > 0 || desk.indexIssue != nil || desk.sendIssue != nil ||
+                (desk.indexOnly && !desk.paired) ? Color.orange : Color.secondary)
+          }.accessibilityHint("Show connection and pairing settings")
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).padding(.horizontal)
           Picker("Section", selection: $tab) {
             Text("My Work").tag(0)
             Text("Browse").tag(1)
@@ -411,10 +426,16 @@ struct DeskHome: View {
         .navigationTitle(desk.doc?.title ?? "Productions").navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .cancellationAction) { Button("Files") { dismiss() } }
+          if let doc = desk.doc {
+            ToolbarItem(placement: .principal) {
+              Text(doc.title).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                .accessibilityAddTraits(.isHeader)
+            }
+          }
           ToolbarItem(placement: .topBarTrailing) {
             Button("Ideas", systemImage: "lightbulb") { showingIdeas = true }.labelStyle(.titleAndIcon)
           }
-          ToolbarItem(placement: .primaryAction) {
+          ToolbarItem(placement: .topBarTrailing) {
             Menu {
               if desk.doc != nil {
                 Button("Reorder Categories", systemImage: "arrow.up.arrow.down") { arranging = true }
@@ -442,6 +463,7 @@ struct DeskHome: View {
               Image(systemName: "ellipsis.circle")
             }.disabled(desk.busy)
           }
+          if desk.doc != nil { DeskSyncToolbar(desk: desk) }
         }
         .onAppear {
           ideas.refresh()
@@ -621,7 +643,6 @@ struct DeskHome: View {
       }
       if pending {
         Text("Request saved. Sync for the result. If it stays pending, ask the operator to check the receiver and return channel.")
-        Button("Sync for result") { Task { await desk.sync() } }
       } else {
         Button("Check and recover production", systemImage: "stethoscope") {
           do { try desk.requestRecovery(info.token); recoveryError = nil }
@@ -765,6 +786,7 @@ struct DeskHome: View {
         if desk.busy { ProgressView("Sync in progress. Connection settings will be available when it finishes.").padding() }
       }
       .navigationTitle("Connection")
+      .toolbar { if desk.doc != nil { DeskSyncToolbar(desk: desk) } }
       .alert("Trust this device?", isPresented: Binding(get: { confirmation != nil },
         set: { if !$0 { confirmation = nil } }), presenting: confirmation) { code in
         Button("Pair device") {
@@ -790,17 +812,12 @@ struct DeskHome: View {
   private func episodeStep(_ next: DeskNextStep, _ doc: DeskManifest) -> some View {
     Section("Next step") {
       VStack(alignment: .leading, spacing: 10) {
-        Label(next.status, systemImage: next.lane.icon).font(.headline)
-        if !next.detail.isEmpty && next.detail != next.status { Text(next.detail) }
+        DeskStepLabel(lane: next.lane, status: next.status, detail: next.detail)
         if next.lane == .access {
           NavigationLink("Check access") { connectionSettings }
         } else if let target = next.target {
           Button(next.button) { Task { await desk.open(target) } }
             .buttonStyle(.borderedProminent).foregroundStyle(Color.ink).disabled(desk.busy)
-        }
-        if next.lane != .review && next.lane != .access {
-          Button("Sync for updates", systemImage: "arrow.clockwise") { Task { await desk.sync() } }
-            .buttonStyle(.bordered).disabled(desk.busy)
         }
         if let reported = doc.reported {
           Text("Production update · " + Date(timeIntervalSince1970: Double(reported)).formatted())
@@ -895,11 +912,7 @@ struct DeskHome: View {
       .listSectionSpacing(.compact).scrollContentBackground(.hidden).background(Color.ink)
       .navigationTitle(group.scope.episode.isEmpty ? "Shared assets" : "Episode")
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .primaryAction) {
-          Button("Sync", systemImage: "arrow.triangle.2.circlepath") { Task { await desk.sync() } }.disabled(desk.busy)
-        }
-      }
+      .toolbar { DeskSyncToolbar(desk: desk) }
     } else {
       ContentUnavailableView("No longer in this library", systemImage: "rectangle.stack",
         description: Text("Go back to Browse for the latest review copies."))
@@ -956,8 +969,7 @@ struct DeskHome: View {
         VStack(alignment: .leading, spacing: 4) {
           Text(item.title).font(.headline).foregroundStyle(.white)
           if let next = desk.nextStep(for: item, at: activityTime) {
-            Label(next.status, systemImage: next.lane.icon).font(.caption.bold())
-            if next.detail != next.status { Text(next.detail).font(.caption) }
+            DeskStepLabel(lane: next.lane, status: next.status, detail: next.detail, compact: true)
           } else if item.isCheckpoint, let saved = desk.checkpointEvent(item) {
             Label(desk.transferStatus(saved), systemImage: "tray").font(.caption.bold())
           } else if let result = desk.storyboardReview(item) {
@@ -965,18 +977,16 @@ struct DeskHome: View {
               .foregroundStyle(result.choice == .pass ? Color.accent : Color.orange)
             Text(result.detail).font(.caption)
             if let step = desk.boardHandoff(item) {
-              Text(verbatim: step.next).font(.caption.bold())
+              DeskStepLabel(lane: step.display(at: activityTime), status: step.productionReport, compact: true)
               if let event = desk.boardFollowUp(item) {
                 Text("Follow-up · " + desk.transferStatus(event)).font(.caption)
               }
             } else if let ticket = desk.currentWork(item) {
               let lane = phase(item)
-              let actor = lane == .review ? "Next" : lane == .sent ? "Saved" :
-                lane == .access ? "Access needed" : lane == .stale ? "Production overdue" : "With production"
               let detail = ticket.reviewCard != nil && lane == .sent ? "Decision saved · Sync for status" :
-                actor + " · " + (desk.doc?.artworkReviews?[item.id]?.title ?? (lane == .review && ticket.reviewerAction ? ticket.button : ticket.productionTask))
-              Text(detail)
-                .font(.caption.bold()).foregroundStyle(lane == .stale ? Color.orange : Color.primary)
+                desk.doc?.artworkReviews?[item.id]?.title ?? (lane == .review && ticket.reviewerAction ? ticket.button : ticket.productionTask)
+              DeskStepLabel(lane: lane, status: detail, compact: true)
+                .foregroundStyle(lane == .stale ? Color.orange : Color.primary)
             }
           } else if item.decisionMode != nil, let status = desk.decisionStatus(item),
             desk.doc?.requests[item.id]?.state == .action
@@ -985,27 +995,23 @@ struct DeskHome: View {
               .foregroundStyle(.secondary)
           } else if let work = desk.doc?.work?.first(where: { $0.item == item.id }) {
             let prepared = desk.currentWork(item)?.isArchive != true && !desk.restricted(item, "audio") && desk.takesReady(item)
-            if work.state == .waiting, let activity = desk.doc?.activity?[item.id] {
-              let state = phase(item)
-              let date = Date(timeIntervalSince1970: Double(activity.since))
+            if work.state == .waiting {
+              let lane = phase(item)
+              let ticket = desk.currentWork(item)
               let step = desk.doc?.steps?[item.id]
-              let work = desk.currentWork(item)
-              let task = state == .review && work?.reviewerAction == true ? work?.button : work?.productionTask ?? step?.heading
-              let title = desk.pendingAudio(item) != nil ? "Submission saved" : prepared ? "Ready to submit" : task ?? "\(state.rawValue) · \(date.formatted(date: .abbreviated, time: .shortened))"
-              let isListen = state == .listener && step?.assignment?.mobile != nil
-              let heading = state == .access ? "Access needed" : state == .sent ? "Saved · Sync for status" : title
-              Label(state == .stale ? state.rawValue : isListen ? "Episode audio" : heading, systemImage: state.icon)
-                .font(.caption.bold())
-                .foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
-            }
-            let lane = work.state == .waiting ? phase(item) : nil
-            let pendingUpdate = lane == .sent
-            let ticket = desk.currentWork(item)
-            let description = waitingDetail(item, lane: lane, ticket: ticket, fallback: work.label)
-            let detail = desk.pendingAudio(item) ?? (pendingUpdate ? "Wait for production before submitting again." :
-              prepared && lane == .review ? TakeDraft.nextStep : description)
-            if detail != item.title {
-              Text(detail).font(.caption.bold()).foregroundStyle(work.state == .action ? Color.accent : Color.white.opacity(0.75))
+              let task = lane == .review && ticket?.reviewerAction == true ? ticket?.button : ticket?.productionTask ?? step?.heading
+              let description = waitingDetail(item, lane: lane, ticket: ticket, fallback: work.label)
+              let detail = desk.pendingAudio(item) ?? (lane == .sent ? "Wait for production before submitting again." :
+                prepared && lane == .review ? TakeDraft.nextStep : description)
+              let since = desk.doc?.activity?[item.id].map {
+                "Since " + Date(timeIntervalSince1970: Double($0.since)).formatted(date: .abbreviated, time: .shortened)
+              }
+              let status = lane == .access || lane == .sent || desk.inspectionStep(item) != nil ? "" :
+                prepared && lane == .review ? "Ready to submit" : task ?? since ?? ""
+              DeskStepLabel(lane: lane, status: status, detail: detail == item.title ? "" : detail, compact: true)
+                .foregroundStyle(lane == .stalled || lane == .stale ? Color.orange : Color.accent)
+            } else if work.label != item.title {
+              Text(work.label).font(.caption).foregroundStyle(work.state == .action ? Color.accent : Color.white.opacity(0.75))
             }
           } else if indexed {
             Text("Previous review").font(.caption).foregroundStyle(.secondary)
@@ -1153,7 +1159,6 @@ private struct PermissionSettings: View {
           } else if submitted == panel.token {
             Text("Change queued. Sync and check the audit history for confirmation.")
           }
-          Button("Sync now") { Task { await desk.sync() } }.disabled(desk.busy)
         }.onAppear { if device.isEmpty { device = me; scope = panel.scopes.first?.id ?? "" } }
         if let member = panel.members.first(where: { $0.id == device }), panel.scopes.contains(where: { $0.id == scope }) {
           controls(panel, member).disabled(submitted == panel.token && !desk.expiredAdmin(panel.token))
@@ -1170,10 +1175,10 @@ private struct PermissionSettings: View {
 
       } else {
         Text("Ask the owner to update access from an active owner device.")
-        Button("Check for changes") { Task { await desk.sync() } }.disabled(desk.busy)
       }
     }
     .navigationTitle("Users & Permissions").navigationBarTitleDisplayMode(.inline)
+    .toolbar { DeskSyncToolbar(desk: desk) }
     .confirmationDialog(summary, isPresented: $confirm, titleVisibility: .visible) {
       Button("Send change") {
         guard let doc = desk.doc, let panel = doc.administration, panel.admins.contains(me),

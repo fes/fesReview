@@ -64,17 +64,10 @@ private struct ScreeningView: View {
                     }
                     Spacer()
                     HStack(spacing: 14) {
-                        Button {
+                        PlaybackButton(playing: playing, compact: true, replay: frame >= count - 1) {
                             toggle()
                             interaction += 1
-                        } label: {
-                            Image(
-                                systemName: playing
-                                    ? "pause.fill" : (frame >= count - 1 ? "arrow.counterclockwise" : "play.fill")
-                            )
-                            .font(.title2).frame(width: 44, height: 44)
-                        }.accessibilityLabel(playing ? "Pause" : (frame >= count - 1 ? "Restart" : "Play"))
-                            .keyboardShortcut(.space, modifiers: [])
+                        }.keyboardShortcut(.space, modifiers: [])
                         Slider(
                             value: Binding(get: { Double(frame) }, set: { seek(Int($0.rounded())) }),
                             in: 0...Double(max(1, count - 1)), step: 1

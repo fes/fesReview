@@ -4,6 +4,76 @@
 
     // Linked only by scripts/smoke-ios.sh, in a disposable simulator container.
     extension Session {
+        private func checkPlayerControls() async throws {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+            defer { try? FileManager.default.removeItem(at: url) }
+            do {
+                let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+                let file = try AVAudioFile(forWriting: url, settings: format.settings)
+                let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100 * 3)!
+                buffer.frameLength = buffer.frameCapacity
+                buffer.floatChannelData![0].update(repeating: 0, count: 44100)
+                buffer.floatChannelData![0].advanced(by: 44100).update(repeating: 0.001, count: 88200)
+                try file.write(from: buffer)
+            }
+            let neighbors = PlaybackMarkers.adjacent([1.0, 1.01, 1.02], at: 1.010001)
+            precondition(neighbors.previous == 1 && neighbors.next == 1.02)
+            seek(2)
+            step(-1)
+            precondition(frame == 1)
+            step(1)
+            precondition(frame == 2)
+            seek(0)
+            let quiet = await ReviewWaveform.peaks(url, bins: 10, through: 0.9)
+            let cue = await ReviewWaveform.peaks(url, bins: 10, through: 2, from: 1.2)
+            precondition(quiet.max() == 0 && (cue.min() ?? 0) > 0)
+            toggle()
+            preview.toggle(url, beforePlay: pause)
+            precondition(!playing && preview.playing)
+            preview.seek(1.3, in: url)
+            preview.toggle(url, beforePlay: pause)
+            precondition(!preview.playing && preview.position >= 1.2)
+            preview.toggle(url, beforePlay: pause)
+            toggle()
+            precondition(playing && !preview.playing && preview.url == nil)
+            seek(0)
+            let m = ProjectMedia(path: "sample.wav", url: url, seconds: 3, rate: 0)
+            let takes = ["A", "B"].map { AuditionTake(label: "Voice " + $0, media: m, voice: m, voiceStart: 0.25) }
+            let round = CastingRound(role: "Guide", characters: [], characterShotID: nil, voices: 0, looks: nil,
+                cues: [.init(id: "a", text: "Here."), .init(id: "b", text: "There.")],
+                poses: [], starts: [[0, 1], [0, 1]], duration: 2)
+            let project = EditTimeline(directory: url.deletingLastPathComponent(), name: "Voices", rate: 24,
+                shots: [.init(name: "Samples", takes: takes, frames: 48)], casting: round)
+            let cast = CastingAudio()
+            defer { cast.stop() }
+            cast.play([0, 1], in: project, round: round, cue: 1)
+            try await Task.sleep(for: .milliseconds(180))
+            cast.pause()
+            precondition(!cast.playing && cast.focus == 0 && cast.position >= 1)
+            cast.seek(1.5, in: project, round: round, cue: 1)
+            precondition(!cast.playing && cast.position == 1.5)
+            cast.resume(in: project, round: round, cue: 1)
+            for _ in 0..<80 where cast.focus == 0 { try await Task.sleep(for: .milliseconds(25)) }
+            precondition(cast.focus == 1 && cast.playing && cast.position >= 1)
+            cast.seek(-1, in: project, round: round, cue: 1)
+            precondition(cast.position == 1)
+            cast.stop()
+            let key = String(repeating: "f", count: 64)
+            let row = DeskItem(id: key, subject: key, title: "Voices", kind: "direction",
+                show: "Show", season: "", episode: "E01", details: "", revision: 1, refs: [],
+                blocks: [.init(id: "checkpointV1", text: "cast"), .init(id: "guide", text: "Guide"),
+                         .init(id: "pilot", text: "Pilot")],
+                questions: nil, decisionMode: nil, media: ["guide-3", "guide-1", "pilot-3"].map {
+                    DeskItem.Media(file: key + ".wav", label: $0)
+                }, reviewAccess: nil)
+            let form = DeskCheckpoint(row)!
+            precondition(form.voices("guide").map(\.label) == ["A", "B"])
+            let answer = DeskCheckpoint.Answer(outcome: "verify", picks: ["guide": form.voices("guide")[0].code, "pilot": "3"])
+            precondition(form.response(answer, played: ["pilot-3", "guide-1"]) == nil)
+            let valid = form.response(answer, played: ["pilot-3", "guide-3"])
+            precondition(valid?.anchor["guide"] == "3" && valid?.anchor["pilot"] == "3")
+        }
+
         func runSmokeTest() async {
             let docs = URL.documentsDirectory
             let passed = docs.appendingPathComponent("passed.txt")
@@ -11,6 +81,7 @@
                 let fixture = cut.source.path == "variable.mov"
                 if fixture {
                     precondition(times.map { Int(($0.seconds * 1000).rounded()) } == [0, 100, 300, 400, 800])
+                    try await checkPlayerControls()
                     seek(-1)
                     precondition(frame == 0)
                     jump(1)

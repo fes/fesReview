@@ -598,7 +598,7 @@
           next: detail, since: 1, due: 10)]
         doc = try DeskStore.manifest(JSONEncoder().encode(index))
         try checkNextStep(quote, .production, target: quote)
-        guard let next = nextStep(for: quote, at: Date()), next.status == "Recording estimate", next.detail == detail
+        guard let next = nextStep(for: quote, at: Date()), next.status == detail, next.detail == detail
         else { throw ReviewError("Missing takes overrode the current recording estimate.") }
       }
       guard doc?.assigned(notes, author: Self.author) == [ballot] else {

@@ -408,7 +408,7 @@ extension ProductionDesk {
        doc.steps?[item.id]?.assignment?.mobile == nil, doc.steps?[item.id]?.assignment?.generation == nil {
       let estimate = work.kind == .archive && (work.unmatched ?? 0) > 0
       return DeskNextStep(lane: step.display(at: date),
-        status: estimate && step.phase == .operatorWork ? "Recording estimate" : step.phase.title,
+        status: estimate && step.phase == .operatorWork ? step.next : step.phase.title,
         detail: step.next, target: item)
     }
     if let work, work.isArchive, work.requestedAt != nil, work.state != .failed, !review {

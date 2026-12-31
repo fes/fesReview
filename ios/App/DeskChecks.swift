@@ -592,6 +592,15 @@
       try checkNextStep(current, .review, target: ballot)
       try checkNextStep(other, .review, target: ballot)
       try checkNextStep(quote, .production, target: quote)
+      let priced = "Estimated 320 credits for 2 new lines. Production checks rights and limits. No order placed."
+      for detail in [priced, "Production is waiting for provider rates. No budget approval is due."] {
+        index.executionV1 = [quote.id: .init(revision: quote.revision, phase: .operatorWork,
+          next: detail, since: 1, due: 10)]
+        doc = try DeskStore.manifest(JSONEncoder().encode(index))
+        try checkNextStep(quote, .production, target: quote)
+        guard let next = nextStep(for: quote, at: Date()), next.status == "Recording estimate", next.detail == detail
+        else { throw ReviewError("Missing takes overrode the current recording estimate.") }
+      }
       guard doc?.assigned(notes, author: Self.author) == [ballot] else {
         throw ReviewError("One shared ballot created duplicate decisions.")
       }

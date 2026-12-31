@@ -84,12 +84,33 @@ def compatible(older, newer):
     )
 
 
+def publication_media(root, doc):
+    """Keep the append-only index while honoring explicit local withdrawals."""
+    files = {m["file"] for row in doc["items"] for m in row["media"]}
+    marker = root / ".withdrawn-media.json"
+    if not marker.exists() and not marker.is_symlink():
+        return files
+    record = r.read(marker)
+    r.need(isinstance(record, dict) and record.get("library") == doc["id"]
+           and isinstance(record.get("items"), dict) and isinstance(doc.get("work"), list),
+           "Check media withdrawal scope")
+    active = {work["item"] for work in doc["work"]}
+    for uid, name in record["items"].items():
+        owners = [row["id"] for row in doc["items"]
+                  if any(m["file"] == name for m in row["media"])]
+        r.need(owners == [uid] and uid not in active
+               and not any(uid in row.get("refs", []) for row in doc["items"]),
+               "Withdrawal conflicts with another edition or assignment")
+        files.remove(name)
+    return files
+
+
 def publish(root, shared):
     """Explicit operator step. Never publish local events, notes, secrets or loose files."""
     separate(root, shared)
     doc, raw = index(root)
     previous = None
-    files = {m["file"] for row in doc["items"] for m in row["media"]}
+    files = publication_media(root, doc)
     if shared.exists():
         if (shared / "production.json").exists():
             prior, old = index(shared)

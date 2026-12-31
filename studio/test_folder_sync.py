@@ -44,6 +44,38 @@ class FolderSync(unittest.TestCase):
         r.put(self.remote / f"event-{ident}.json", r.encode(event))
         return event
 
+    def test_withdrawal_preserves_history_and_other_files(self):
+        self.sync(send=True)
+        doc = r.load(self.local)
+        keep = next(x for x in doc["items"] if x["id"] == "colors")["media"][0]["file"]
+        content = b"test footage"
+        name = hashlib.sha256(content).hexdigest() + ".mp4"
+        row = dict(id="sample", subject="sample", kind="cut", revision=1, title="Test cut",
+                   show="Example", episode="One", season="One", details="", refs=[], blocks=[],
+                   media=[dict(file=name, label="Sample")])
+        doc["items"].append(row)
+        doc.setdefault("work", [])
+        r.put(self.local / name, content)
+        r.put(self.local / "production.json", r.encode(doc), replace=True)
+        self.sync(send=True)
+        marker = dict(library=doc["id"], items={row["id"]: name})
+        r.put(self.local / ".withdrawn-media.json", r.encode(marker))
+        (self.local / name).unlink()
+        (self.remote / name).unlink()
+        (self.remote / keep).unlink()
+        self.sync(send=True)
+        self.assertEqual(r.load(self.remote)["items"], doc["items"])
+        self.assertTrue((self.remote / keep).is_file())
+        self.assertFalse((self.remote / name).exists())
+        self.assertFalse((self.remote / ".withdrawn-media.json").exists())
+        with self.assertRaises(ValueError):
+            bridge.publication_media(self.local, dict(doc, work=[dict(item=row["id"])]))
+        with self.assertRaises(ValueError):
+            bridge.publication_media(self.local, dict(doc, id="other"))
+        duplicate = dict(row, id="another")
+        with self.assertRaises(ValueError):
+            bridge.publication_media(self.local, dict(doc, items=doc["items"]+[duplicate]))
+
     def test_signed_feedback_device_slots_and_tamper(self):
         import base64
         import json

@@ -219,7 +219,7 @@ def cycle(remote, root, inbox):
         report = folder_sync.returns(root.resolve(),staged,inbox.resolve())
         count = report["verified"]
         waiting = report["waiting_or_conflicting"]
-    items = {m["file"] for row in doc["items"] for m in row["media"]}
+    items = folder_sync.publication_media(root, doc)
     for name in sorted(items):
         r.need(r.digest(root / name) == Path(name).stem, "Source changed")
         remote.send(root / name)

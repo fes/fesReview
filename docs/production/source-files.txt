@@ -83,6 +83,7 @@ ios/App/ReviewPackage.swift
 ios/App/ReviewView.swift
 ios/App/ReviewZIP.swift
 ios/App/ScreeningView.swift
+ios/App/ScriptListener.swift
 ios/App/Session.swift
 ios/App/SimulatorChecks.swift
 ios/App/Timeline.swift

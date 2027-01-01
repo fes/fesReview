@@ -1401,6 +1401,50 @@
         TakeSequence.group(lines, heard: [], fits: [1,2,3], choices: decisions).numbers.isEmpty
       else { throw ReviewError("Group acceptance lost its playback scope.") }
     }
+    private func checkStudioReader() throws {
+      let a = String(repeating: "a", count: 64)
+      func fixture(_ id: String, _ kind: String, _ blocks: [DeskItem.Block], _ refs: [String] = [],
+                   _ labels: [String] = [], _ rev: Int = 1) -> DeskItem {
+        DeskItem(id: id, subject: id, title: "Studio reader", kind: kind, show: "Example", season: "Shared",
+          episode: "English", details: "Preview", revision: rev, refs: refs, blocks: blocks,
+          questions: nil, decisionMode: nil, media: labels.enumerated().map {
+            .init(file: String(repeating: String($0.offset), count: 64) + ".wav", label: $0.element)
+          }, reviewAccess: nil)
+      }
+      let key = "vr1Reader"
+      let ballot = fixture(a, "direction", [.init(id: "checkpointV1", text: "readers"),
+        .init(id: key, text: "Reader")], [], [key+"-A", key+"-B", key+"-C", key+"-D"])
+      let heard: Set = [key+"-A", key+"-B", key+"-C"]
+      let pick = DeskCheckpoint.VoiceDecision(readers: ["A","B","C"])
+      guard let form = DeskCheckpoint(ballot), form.studioReader, form.roundTitle == ballot.title,
+        form.roundResponse([key: pick], played: []) == nil,
+        form.roundResponse([key: pick], played: heard)?.anchor["readerRound"] != nil,
+        form.roundResponse([key: .init(readers: ["A","B"])], played: heard) == nil,
+        form.roundResponse([key: .init(readers: ["A","A","C"])], played: heard) == nil,
+        form.roundResponse([key: .init(readers: ["A","B","D"])], played: heard) == nil,
+        form.roundResponse([key: .init(select: "A", clone: true)], played: heard) == nil,
+        form.roundResponse([key: .init(keep: ["A":""], new: 5, direction: "")], played: heard) != nil
+      else { throw ReviewError("Shared reader ballot scope changed.") }
+      let lines: [DeskItem.Block] = ["Door", "Hello", "Opens", "Hi"].enumerated().map {
+        .init(id: "L" + String($0.offset), text: $0.element)
+      }
+      let script = fixture("script", "direction", lines)
+      let marks = [DeskItem.Block(id: "scriptReadV1", text: "Reading")] +
+        zip(lines, ["[-1,0]", "[0,1000]", "[-1,2100]", "[1100,3000]"]).map { .init(id: $0.0.id, text: $0.1) }
+      let copy = fixture("read", "audio", marks, ["script"], ["Spoken","With scenes"])
+      guard let track = ScriptRead(script, copy), track.index(0, scenes: false) == 1,
+        track.index(0, scenes: true) == 0, track.index(1.11, scenes: false) == 3,
+        track.start(at: "L3", scenes: false) == 1.1, track.start(at: "L3", scenes: true) == 3,
+        track.start(at: "L2", scenes: false) == nil,
+        track.mapped(2.3, to: false, duration: 3) == 1.1,
+        track.mapped(1.3, to: true, duration: 5) > 3.19,
+        ScriptRead(fixture("script", "story", lines), copy) == nil,
+        ScriptRead(fixture("wrong", "direction", lines), copy) == nil,
+        ScriptRead(fixture("script", "direction", lines, [], [], 2), copy) == nil,
+        ScriptRead(fixture("script", "direction", lines.reversed()), copy) == nil
+      else { throw ReviewError("Reading crossed a script boundary.") }
+    }
+
     private func checkOlderAuditions() throws {
       let digest = String(repeating: "b", count: 64)
       func pack(_ id: String, _ label: String = "Guide · Voice audition", _ episode: String = "E01") -> DeskItem {
@@ -1414,6 +1458,7 @@
           blocks: [.init(id: "checkpointV1", text: "cast"), .init(id: "r001", text: "Guide")],
           questions: nil, decisionMode: nil, media: [.init(file: digest + ".wav", label: "r001-A")], reviewAccess: nil)
       }
+      try checkStudioReader()
       let old = String(repeating: "a", count: 64)
       let all = [pack("trial"), pack("prior"), pack("new"), pack("brief", "Guide · Character brief"),
                  pack("other", "Guide · Voice audition", "E02"), pack("pending"), card(old, "prior"), card(digest, "new")]

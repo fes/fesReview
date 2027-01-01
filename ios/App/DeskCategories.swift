@@ -144,7 +144,12 @@ struct DeskEpisode: Identifiable {
     for event in events where event.library == doc.id {
       if let scope = lookup[event.item] { byScope[scope, default: []].append(event) }
     }
-    return Dictionary(grouping: doc.visibleItems, by: DeskScope.init).map { scope, rows in
+    // A script performance is reached from the script. Never hide an assignment.
+    let browsable = doc.visibleItems.filter {
+      $0.kind != "audio" || $0.blocks.first?.id != "scriptReadV1" ||
+        requests[$0.id]?.state == .action || requests[$0.id]?.state == .waiting
+    }
+    return Dictionary(grouping: browsable, by: DeskScope.init).map { scope, rows in
       let ordered = rows.sorted { a, b in
         a.revision == b.revision ? a.id < b.id : a.revision > b.revision
       }

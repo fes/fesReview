@@ -2690,7 +2690,7 @@ final class ProductionDesk: ObservableObject {
   }
 
   func canReviewCheckpoint(_ item: DeskItem) -> Bool {
-    mayDeliver(item) && (item.blocks.first?.text != "cast" || !restricted(item, "creative"))
+    mayDeliver(item) && (!(["cast","readers"].contains(item.blocks.first?.text ?? "")) || !restricted(item, "creative"))
   }
   func pendingAccessChange(_ event: DeskEvent, _ item: DeskItem) -> Bool {
     !received(event) && !canReviewCheckpoint(item)

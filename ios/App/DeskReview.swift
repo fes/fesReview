@@ -128,6 +128,8 @@ struct DeskReview: View {
   @State private var compose = false
   @State private var hidden = false
   @State private var feedbackOpen = false
+  @State private var listening: ScriptRead?
+  @State private var listeningLine: String?
   @State private var reading = false
   @State private var changes = false
   @State private var selected = 0
@@ -1062,6 +1064,15 @@ struct DeskReview: View {
         }
         .sheet(isPresented: $marking, onDismiss: { cleanVoice(); mark = nil }) { composer }
       }
+      .sheet(item: $listening, onDismiss: {
+        if let line = listeningLine {
+          listeningLine = nil
+          block = line
+          start("note")
+        }
+      }) { read in
+        ScriptListener(desk: desk, source: item, performance: read) { listeningLine = $0 }
+      }
       .sheet(isPresented: $reading) {
         NavigationStack {
           VStack(spacing: 0) {
@@ -1184,6 +1195,13 @@ struct DeskReview: View {
     let canCheck = item.decisionMode == .draft && desk.decisionStatus(item) == nil
     return VStack(alignment: .leading, spacing: 12) {
       if !hidden && (item.kind == "story" || item.kind == "direction") {
+        if let read = ScriptRead.find(item, in: desk.doc, preferred: UserDefaults.standard.string(forKey: "scriptVoice." + item.id)) {
+          Button("Listen", systemImage: "headphones") {
+            stage.close()
+            playback.stop()
+            listening = read
+          }.buttonStyle(.borderedProminent)
+        }
         Button("Reading copy", systemImage: "text.book.closed") {
           stage.close()
           playback.stop()

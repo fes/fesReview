@@ -205,6 +205,14 @@ To control assignments, supply the complete optional top-level `work` list with 
 
 If Files only offers individual files, use **Open library** and choose `production.json`. Sync rereads that file when the provider permits. Reopen the latest index if its bookmark stops resolving. Select the matching media by the displayed filename prefix when prompted. If Auto-Send is unavailable, use **Export feedback** to save pending event files and attachments into the same private folder. The receiver can summarize verified receipts in an optional `acknowledgments` object mapping event IDs to exact SHA-256 digests. A matching receipt confirms delivery. Before using Connect writable folder, preserve pending feedback and disconnect the file connection.
 
+### Listening to scripts
+
+In **My Work**, open the studio reader comparison for your language. Play a sample fully to enable its switch. Choose three different readers and use **Confirm three readers** then **Send round**. For another comparison choose **Recast**. The voices you chose become the initial shortlist. You can refine it and request enough new voices to make three to six options. A private listening selection leaves the episode cast unchanged.
+
+On a prepared owner script tap **Listen**. Tap the reader name above the text to switch at the same line. Tap a line to play from there. **Include scene descriptions** starts off and is available only with a prepared second track. **Add note** opens the original line for feedback. Download each reader while connected for offline playback. Missing readings leave the text available. Listening never completes an independent read-aloud.
+
+The optional studio comparison uses a single library checkpoint with the readers header, three to six blind samples and a signed readerRound answer. A library audio companion references the exact direction script by ID and revision. Its first block identifies scriptReadV1 and the reader label. Later blocks pair original line IDs with spoken and expanded start times in milliseconds. A spoken time of -1 marks an optional description. Keep listening material out of blind libraries.
+
 ### Short decisions
 
 Submit once. The app returns to the list after saving your decision on this device. The episode shows the decision under Submissions, where you can check delivery. In index-only mode, use **Export feedback**, then sync after the receiver processes the files. A receipt confirms delivery only. To clarify a saved decision, open it in Browse and add a note. A new assignment has its own decision.

@@ -472,13 +472,13 @@ struct DeskReview: View {
       Text("Since " + Date(timeIntervalSince1970: Double(step.since)).formatted()).font(.footnote)
       if let event = desk.boardFollowUp(item) {
         Text("Follow-up · " + desk.transferStatus(event)).font(.footnote)
-      } else if let key = work.key, step.phase == .operatorWork, desk.mayDeliver(item) {
+      } else if let key = work.key, step.phase == .operatorWork, !step.needsRepair, desk.mayDeliver(item) {
         Button("Follow up with production", systemImage: "flag") {
           do { try desk.requestWork(item, key: key) } catch { self.error = error.localizedDescription }
         }.buttonStyle(.bordered).disabled(desk.busy)
         Text("Optional. Flags the delay without changing your review or spending credits.").font(.caption)
       }
-      addProductionDetails
+      if !step.needsRepair { addProductionDetails }
       handoff
     } else if let art = desk.doc?.artworkReviews?[item.id] {
       if art.conflicted {
@@ -597,7 +597,7 @@ struct DeskReview: View {
       if let step = desk.inspectionStep(item) {
         Text("Since " + Date(timeIntervalSince1970: Double(step.since)).formatted()).font(.footnote)
       }
-      if let key = work.key, !(work.kind == .scenes && work.state == .open), !(work.isArchive && work.requestedAt != nil) {
+      if let key = work.key, productionPhase != .repair, !(work.kind == .scenes && work.state == .open), !(work.isArchive && work.requestedAt != nil) {
         if let event = desk.workEvent(item, key: key) {
           Text(desk.transferStatus(event)).font(.footnote)
         } else if desk.mayDeliver(item) {
@@ -776,11 +776,12 @@ struct DeskReview: View {
       }
       if let work = desk.currentWork(item) {
         DisclosureGroup("Production details") {
-          if work.isArchive && next.target?.id == item.id { Text(work.archiveDetail) }
+          if work.isArchive, next.target?.id == item.id,
+             desk.doc?.productionStep(item)?.reportsWorker != true { Text(work.archiveDetail) }
           if let opened = work.openedAt { Text("Opened · " + Date(timeIntervalSince1970: Double(opened)).formatted()) }
           if let requested = work.requestedAt ?? work.raised { Text("Requested · " + Date(timeIntervalSince1970: Double(requested)).formatted()) }
           if let accepted = work.acceptedAt { Text("Accepted · " + Date(timeIntervalSince1970: Double(accepted)).formatted()) }
-          if let step = desk.doc?.steps?[item.id], step.ok == false && step.assignment == nil { checkControl(step) }
+          if next.lane != .repair, let step = desk.doc?.steps?[item.id], step.ok == false && step.assignment == nil { checkControl(step) }
           handoff
         }.font(.subheadline)
       }

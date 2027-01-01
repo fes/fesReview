@@ -14,11 +14,13 @@ The app uses SwiftUI and Apple frameworks. Xcode resolves [ZIPFoundation](https:
 
 On a paired owner administrator device, tap **Production** beside the connection status. Check the last report time, then read the assignment totals and each work area’s next action. Only **Running** confirms pickup. One episode can have several assignments. Expand **History** for completed work.
 
+A warning triangle beside **Production** signals a problem with the report or the work. In **My Work**, look under **Needs follow-up** for episodes marked **Production needs repair**. Production handles unassigned or blocked work. You can open the details without sending another request. Separate reviews remain available.
+
 When available, **Saved responses** groups earlier editions, unconfirmed applications and holds separately from assignments. No resubmission is needed. Older reports can include these checks in the assignment totals.
 
 To answer an exception, open it in **My Work** or from a linked episode in **Browse**. Check the show, episode and revision. Select one outcome and add a note. Check your selection above **Send decision**. Production’s description cannot expand permissions. To choose a different outcome, change the selection. Editing the note alone keeps the same outcome.
 
-This read-only screen uses the existing direct Google Drive connection. It checks for a new report on opening, then every 45 seconds while visible in the foreground. Use **Refresh** to check sooner. A report five minutes old is marked out of date. If access has changed, return to the library and sync to check your permissions. A missing report says nothing about whether workers are running.
+This read-only screen uses the existing direct Google Drive connection. The library and Production screens check for updates every 45 seconds in the foreground. Use **Refresh** to check sooner. A report five minutes old is marked out of date. If the library changes, tap **Sync library and refresh**. This checks your current access and retrieves the report without sending feedback. A missing report says nothing about whether workers are running.
 
 ## Compare written characters
 

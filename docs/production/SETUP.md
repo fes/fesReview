@@ -413,7 +413,7 @@ and Unix seconds for since and due. Include the concrete dependency and
 responsible party in the next step. My Work, Browse and the episode show
 this report after a checkpoint closes or production takes over a recording
 or casting search. Use the operator phase for a production dependency.
-Reserve verification for an actual check. Omit the map on older exchanges.
+When no worker is assigned, start the operator text with `Unassigned - `. For a production repair use `Production blocked - `. Keep the prefix and specific next action within the 150-byte printable ASCII limit. The app marks these handoffs as **Production needs repair**. Use queued or running only for a confirmed queue entry or pickup. Reserve verification for an actual check. Omit the map on older exchanges.
 Managed libraries must refresh through their receiver, which stages the
 new index and restores verified results before replacing the old index.
 
@@ -450,7 +450,7 @@ On active reports, use the optional `returns` object for saved responses. Includ
 
 Use the exact library ID and the actual observation time in Unix seconds. Publish one complete file on state changes and check periodically for missed updates. Keep the same file when a check fails, so its original timestamp remains visible. A successful check may report `paused` or `degraded` with an empty lanes array. Only `active` reports describe work areas and saved responses.
 
-Use up to 64 unique work area names, each with up to 256 assignment groups. An empty task list means idle. Each group has a state of `running`, `queued`, `waiting`, `repair`, `review` or `complete` and a positive assignment count up to 1,000,000. Reserve running for confirmed starts. Use single-line plain text up to 80 characters for name, 160 for title and 360 for next. Keep the entire report at or below 128 KiB. The app checks the current index checksum and the report checksum before showing updates. If the index changed, sync the library first.
+Use up to 64 unique work area names, each with up to 256 assignment groups. An empty task list means idle. Each group has a state of `running`, `queued`, `waiting`, `repair`, `review` or `complete` and a positive assignment count up to 1,000,000. Reserve running for confirmed starts. Use single-line plain text up to 80 characters for name, 160 for title and 360 for next. Keep the entire report at or below 128 KiB. The app checks the current index checksum and the report checksum before showing updates. When the index changes, **Sync library and refresh** updates the index, rechecks owner access and retrieves the report without sending feedback. A normal library sync still uses the configured feedback connection.
 
 
 ### Shared review links

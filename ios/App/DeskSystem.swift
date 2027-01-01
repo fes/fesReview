@@ -141,6 +141,11 @@ struct ProductionReport: Decodable {
       if now >= expiry { return "Report out of date. Refresh or check the receiver." }
       return nil
     }
+
+    func alert(at now: Date) -> String? {
+      if let warning = warning(at: now) { return warning }
+      return mode != .active || totals[.repair] != nil ? summary(previous: false).heading : nil
+    }
   }
 
   let library: String
@@ -177,8 +182,17 @@ struct DeskSystem: View {
     List {
       if desk.canSeeProductionSystem {
         if let issue = desk.systemIssue {
-          Label(issue, systemImage: "exclamationmark.triangle")
-            .foregroundStyle(.orange).listRowBackground(Color.panel)
+          VStack(alignment: .leading, spacing: 10) {
+            Label(issue.text, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            if issue.needsLibrary {
+              Text("This checks the library and report without sending feedback.").font(.footnote)
+              Button("Sync library and refresh", systemImage: "arrow.triangle.2.circlepath") {
+                Task { await desk.syncProductionLibrary() }
+              }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
+                .disabled(activeLibrary == nil || desk.busy || desk.productionSystemRefresh != nil)
+              if desk.busy { ProgressView("Updating library…") }
+            }
+          }.listRowBackground(Color.panel)
         }
         if let report = desk.productionSystem, report.library == desk.doc?.id, desk.systemReportScopeIsCurrent {
           let snapshot = report.productionSystemV1
@@ -224,7 +238,7 @@ struct DeskSystem: View {
           }
         } else if desk.productionSystemRefresh != nil {
           ProgressView("Checking production…").listRowBackground(Color.panel)
-        } else {
+        } else if desk.systemIssue == nil {
           ContentUnavailableView("No production report", systemImage: "tray",
             description: Text("Refresh to try again. If the report is still unavailable, ask production to check the receiver."))
             .listRowBackground(Color.clear)
@@ -246,27 +260,28 @@ struct DeskSystem: View {
           else { Label("Refresh", systemImage: "arrow.clockwise") }
         }
         .accessibilityLabel("Refresh production status")
-        .disabled(activeLibrary == nil || desk.productionSystemRefresh != nil)
+        .disabled(activeLibrary == nil || desk.busy || desk.productionSystemRefresh != nil)
       }
     }
     // The report is a separate, small read. Never start a review transfer here.
-    .task(id: activeLibrary) {
+    .task(id: activeLibrary == nil ? nil : desk.systemIndexDigest) {
       guard let library = activeLibrary else { return }
-      while !Task.isCancelled && library == activeLibrary {
-        #if REVIEW_SMOKE && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.environment["REVIEW_SYSTEM"] == "fixture" {
-          let source = URL.documentsDirectory.appendingPathComponent("production-system.json")
-          if let data = try? DeskStore.bytes(source),
-            let report = try? JSONDecoder().decode(ProductionReport.self, from: data),
-            report.library == library {
-            desk.productionSystem = report
-          }
-          return
+      #if REVIEW_SMOKE && targetEnvironment(simulator)
+      if ProcessInfo.processInfo.environment["REVIEW_SYSTEM"] == "fixture" {
+        let source = URL.documentsDirectory.appendingPathComponent("production-system.json")
+        if let data = try? DeskStore.bytes(source),
+          let report = try? JSONDecoder().decode(ProductionReport.self, from: data),
+          report.library == library {
+          desk.productionSystem = report
         }
-        #endif
-        await desk.refreshProductionSystem()
-        do { try await Task.sleep(for: .seconds(45)) } catch { return }
+        return
       }
+      if ProcessInfo.processInfo.environment["REVIEW_SYSTEM"] == "changed" {
+        desk.clearProductionSystem(.libraryChanged)
+        return
+      }
+      #endif
+      await desk.monitorProductionSystem(library: library)
     }
   }
 

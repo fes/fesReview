@@ -575,6 +575,16 @@
       // A saved answer and a previous activity sample must not obscure the
       // current handoff or bring the answer back into the review queue.
       returned.activity = [parent.id: .init(state: .checking, since: 1, checked: 2)]
+      for prefix in ["Unassigned - ", "Production blocked - "] {
+        let text = prefix + String(repeating: "A", count: 150 - prefix.count)
+        returned.executionV1 = [parent.id: .init(revision: parent.revision, phase: .operatorWork,
+          next: text, since: 10, due: 20)]
+        doc = try DeskStore.manifest(JSONEncoder().encode(returned))
+        try checkNextStep(parent, .repair, target: parent, status: text)
+        guard nextStep(for: parent, at: Date())?.button == "Open production details",
+              !checkpointOpen(mix), notes.count == 1, doc?.assigned(notes, author: Self.author).isEmpty == true
+        else { throw ReviewError("A failed handoff introduced an owner action.") }
+      }
       for phase in [ExecutionSummary.Phase.operatorWork, .verify, .reconcile, .retry] {
         let report = ExecutionSummary(revision: parent.revision, phase: phase,
           next: "The sound editor needs the replacement take.", since: 10, due: 20)
@@ -653,6 +663,11 @@
         key: ballot.id, openedAt: 1, requestedAt: 2)]
       doc = try DeskStore.manifest(JSONEncoder().encode(index))
       try checkNextStep(quote, .queued, target: quote, status: "Checking earlier recordings")
+      for (phase, lane) in [(ExecutionSummary.Phase.queued, DeskActivity.Display.queued), (.running, .running)] {
+        let update = phase == .queued ? "Playback queued." : "Playback assembly started."
+        doc?.executionV1 = [quote.id: .init(revision: quote.revision, phase: phase, next: update, since: 1, due: 10)]
+        try checkNextStep(quote, lane, target: quote, status: update)
+      }
       let ticket = ProductionWork(kind: .casting, state: .overdue, due: 10, key: ballot.id, found: 0, unmatched: 2)
       index.productionWork = [current.id: ticket, other.id: ticket,
         quote.id: .init(kind: .archive, state: .overdue, due: 10, key: ballot.id, found: 0, unmatched: 2)]
@@ -670,6 +685,26 @@
       guard nextStep(for: other, at: Date())?.detail == casting else {
         throw ReviewError("The inventory check hid the current casting dependency.")
       }
+      let blocked = "Production blocked - Voice references need repair."
+      index.executionV1?[other.id] = .init(revision: other.revision, phase: .operatorWork,
+        next: blocked, since: 1, due: 10)
+      doc = try DeskStore.manifest(JSONEncoder().encode(index))
+      try checkNextStep(other, .repair, target: other, status: blocked)
+      guard (try? requestWork(other, key: ballot.id)) == nil else { throw ReviewError("Requested a blocked ticket.") }
+      index.productionWork?[other.id] = .init(kind: .inspect, state: .claimed, due: 10, key: ballot.id)
+      doc = try DeskStore.manifest(JSONEncoder().encode(index))
+      try checkNextStep(other, .repair, target: other, status: blocked)
+      guard (try? requestWork(other, key: ballot.id)) == nil else { throw ReviewError("Reopened a claimed ticket.") }
+      let savedRequest = DeskEvent(version: 1, library: index.id, id: UUID().uuidString,
+        author: Self.author, item: other.id, action: "note", text: "Check the earlier recording.",
+        revision: other.revision, parent: nil, created: 1, anchor: ["productionWorkV1": ballot.id], attachments: [])
+      notes.append(savedRequest)
+      try checkNextStep(other, .repair, target: other, status: blocked)
+      guard nextStep(for: other, at: .now)?.detail.contains("Earlier request") == true else {
+        throw ReviewError("A worker repair erased a saved request.")
+      }
+      notes.removeAll { $0.id == savedRequest.id }
+      index.productionWork?[other.id] = ticket
       index.reviewTargetsV1 = [current.id: ballot.id, other.id: ballot.id]
       doc = try DeskStore.manifest(JSONEncoder().encode(index))
       try checkNextStep(current, .review, target: ballot)
@@ -1414,6 +1449,20 @@
         else { throw ReviewError("Other tasks hid the active step or access warning.") }
       }
       let early = Date(timeIntervalSince1970: 15), late = Date(timeIntervalSince1970: 20)
+      let unassigned = "Unassigned - Editing. Restore the missing worker."
+      var failed = sample
+      failed.executionV1 = [row.id: .init(revision: row.revision, phase: .operatorWork,
+        next: unassigned, since: 10, due: 20)]
+      doc = try DeskStore.manifest(JSONEncoder().encode(failed))
+      guard productionPhase(row, at: early) == .repair,
+            waitingSummary(failed, [row], [row.id: .repair])?.status == unassigned,
+            DeskOverview.waitingLane([.running, .repair]) == .repair,
+            DeskOverview.waitingLane([.repair, .review]) == .review
+      else { throw ReviewError("Production repair disappeared or obscured a review.") }
+      failed.productionWork = nil
+      doc = try DeskStore.manifest(JSONEncoder().encode(failed))
+      try checkNextStep(row, .repair, target: row, status: unassigned)
+      doc = try DeskStore.manifest(JSONEncoder().encode(sample))
       guard DeskEpisode.collect(sample, []).first(where: { $0.scope == DeskScope(row) })?.title == row.title,
         inspectionStep(row)?.next == "Inspect output",
         productionPhase(row, at: early) == .checking, productionPhase(row, at: late) == .checking
@@ -1542,6 +1591,10 @@
         (try? requestWork(reference,key:priority)) == nil,
         FileManager.default.fileExists(atPath: file("event-"+follow.id+".json").path)
       else { throw ReviewError("Follow-up was lost or duplicated.") }
+      doc?.executionV1 = [reference.id: .init(revision: reference.revision, phase: .operatorWork,
+        next: "Production blocked - Scene review.", since: 1000, due: 1700)]
+      guard productionPhase(reference, at: .now) == .repair, boardFollowUp(reference)?.id == follow.id
+      else { throw ReviewError("Board follow-up obscured a worker repair.") }
       try FileManager.default.removeItem(at: file("event-"+follow.id+".json"))
       notes.removeAll { $0.id == follow.id }
       doc?.executionV1?[reference.id]?.revision += 1
@@ -1828,6 +1881,8 @@
       let runningRepair = try decode(fixture.replacingOccurrences(of: "waiting", with: "repair",
         range: fixture.range(of: "waiting")).replacingOccurrences(of: "waiting", with: "running"))
       guard runningRepair.totals == [.running: 2, .repair: 3],
+        runningRepair.alert(at: start) == "Production needs repair", report.alert(at: start) == nil,
+        runningRepair.alert(at: start.addingTimeInterval(301))?.contains("out of date") == true,
         runningRepair.summary(previous: false).heading == "Production needs repair",
         runningRepair.summary(previous: false).icon == ProductionReport.Status.repair.icon,
         report.summary(previous: true).detail == nil, report.returns == nil,
@@ -1860,6 +1915,7 @@
                             (.paused, "System paused"), (.degraded, "System degraded")] {
         let empty = ProductionReport.Snapshot(checked: 1000, mode: mode, lanes: [])
         guard empty.summary(previous: true).detail == nil,
+          empty.alert(at: start) == (mode == .active ? nil : title),
           empty.summary(previous: false).heading == title,
           empty.summary(previous: true).heading == "Previous report · " + title
         else { throw ReviewError("Empty report claimed a worker state.") }
@@ -1871,6 +1927,78 @@
         guard (try? decode(fixture.replacingOccurrences(of: old, with: bad))) == nil
         else { throw ReviewError("Invalid production report accepted.") }
       }
+    }
+
+    private func checkSystemRecovery(_ original: DeskManifest, device: String) async throws {
+      let fixture = DeskDrive.network
+      let client = Bundle.main.object(forInfoDictionaryKey: "ReviewDriveClient") as? String ?? ""
+      guard let link = autoLink, let item = original.items.first else { throw ReviewError("Missing owner setup.") }
+      let binding = DriveLibrary(drive: DeskDrive(client: client, folder: "selected", refresh: "test"),
+        writable: true, replyID: "slot", replyName: "phone-feedback.json", replySlot: link.slot)
+      let cached = file("production.json")
+      let initial = try DeskStore.bytes(cached)
+      let oldNotes = notes
+      let note = DeskEvent(version: 1, library: original.id, id: UUID().uuidString, author: Self.author,
+        item: item.id, action: "note", text: "Check timing.", revision: item.revision, parent: nil,
+        created: Date.now.timeIntervalSince1970, anchor: [:], attachments: [])
+      let pendingFile = file("event-" + note.id + ".json")
+      try DeskStore.immutable(JSONEncoder().encode(note), pendingFile)
+      let writes = await fixture.updates
+      try binding.save(original.id)
+      defer {
+        clearProductionSystem()
+        DriveLibrary.forget(original.id)
+        try? initial.write(to: cached, options: .atomic)
+        try? FileManager.default.removeItem(at: pendingFile)
+        notes = oldNotes
+        doc = original
+      }
+      var owner = original
+      owner.administration = DeskAdministration(token: String(repeating: "a", count: 64), admins: [device],
+        scopes: [], members: [.init(id: device, user: "Tester", label: "Device", enabled: true,
+          owner: true, rules: [:], research: [])], limits: [:], history: [])
+      let source = URL.documentsDirectory.appendingPathComponent("synthetic-owner.json")
+      defer { try? FileManager.default.removeItem(at: source) }
+      let saved = try JSONEncoder().encode(owner)
+      try saved.write(to: source)
+      try await readIndex(source, expected: original.id, native: binding)
+      let events = notes.map(\.id)
+      guard outgoing.contains(pendingFile), events.contains(note.id) else { throw ReviewError("Missing pending note.") }
+      let now = Int(Date.now.timeIntervalSince1970)
+      let report = Data("""
+        {"library":"\(original.id)","productionSystemV1":{"checked":\(now),"mode":"degraded","lanes":[]}}
+        """.utf8)
+      owner.workerSeen = now
+      let fresh = try JSONEncoder().encode(owner)
+      await fixture.set(["production.json":saved, SystemFile.name:report])
+      await refreshProductionSystem()
+      guard productionSystem != nil, systemIssue == nil else { throw ReviewError("Owner report unavailable.") }
+      try fresh.write(to: cached, options: .atomic)
+      await fixture.set(["production.json":fresh, SystemFile.name:report])
+      await refreshProductionSystem()
+      guard systemIssue?.needsLibrary == true, productionSystem == nil, productionSystemData == nil
+      else { throw ReviewError("A changed index left a protected report visible.") }
+      try saved.write(to: cached, options: .atomic)
+      await fixture.set(["production.json":Data("broken".utf8), SystemFile.name:report])
+      await syncProductionLibrary()
+      guard systemIssue?.needsLibrary == true, productionSystem == nil, try DeskStore.bytes(cached) == saved
+      else { throw ReviewError("Invalid library replaced the previous index or removed recovery.") }
+      let older = Data(String(decoding: report, as: UTF8.self).replacingOccurrences(of: String(now), with: String(now - 30)).utf8)
+      await fixture.set(["production.json":fresh, SystemFile.name:older])
+      await syncProductionLibrary()
+      guard productionSystem == nil, systemIssue != nil else { throw ReviewError("Index change rolled back the report.") }
+      await fixture.set(["production.json":fresh, SystemFile.name:report])
+      await refreshProductionSystem()
+      guard try DeskStore.bytes(cached) == fresh, productionSystem?.productionSystemV1.mode == .degraded,
+            systemIssue == nil, notes.map(\.id) == events, outgoing.contains(pendingFile), await fixture.updates == writes
+      else { throw ReviewError("Inline refresh lost feedback, wrote to Drive or failed to recover.") }
+      await fixture.set(["production.json":initial, SystemFile.name:report])
+      await refreshProductionSystem()
+      await syncProductionLibrary()
+      guard !canSeeProductionSystem, productionSystem == nil, productionSystemData == nil,
+            notes.map(\.id) == events, await fixture.updates == writes
+      else { throw ReviewError("Lost owner access still displayed production.") }
+      await fixture.set([:])
     }
 
     func checkDesk(_ step: String) async {
@@ -2030,6 +2158,7 @@
             else { throw ReviewError("Paired feedback did not become idle.") }
             try checkProductionSystem(link.identifier)
             try await checkSystemTransport()
+            try await checkSystemRecovery(paired, device: link.identifier)
             let beforeDisable = doc
             doc?.administration = DeskAdministration(token: "fixture", admins: [], scopes: [],
               members: [.init(id: link.identifier, user: "Tester", label: "Device", enabled: false,

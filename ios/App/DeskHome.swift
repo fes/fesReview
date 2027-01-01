@@ -88,7 +88,8 @@ struct DeskHome: View {
     desk.productionPhase(item, at: activityTime)
   }
   private var phases: [DeskActivity.Display] {
-    guard desk.doc?.activity?.isEmpty == false || desk.doc?.productionWork?.isEmpty == false else { return [.unknown] }
+    guard desk.doc?.activity?.isEmpty == false || desk.doc?.productionWork?.isEmpty == false ||
+      desk.doc?.executionV1?.isEmpty == false else { return [.unknown] }
     return DeskActivity.Display.allCases.filter { $0 != .stale }
   }
   @ViewBuilder private var productionSummary: some View {
@@ -103,7 +104,7 @@ struct DeskHome: View {
             Text(String(rows.count)).monospacedDigit()
             Image(systemName: "chevron.right").font(.caption)
           }
-        }.foregroundStyle(state == .stalled || state == .stale ? Color.orange : Color.accent)
+        }.foregroundStyle(state == .stalled || state == .stale || state == .repair ? Color.orange : Color.accent)
           .accessibilityLabel("\(state.rawValue), \(rows.count)")
       }
     }
@@ -256,7 +257,7 @@ struct DeskHome: View {
 
   private func summary(_ info: DeskOverview) -> some View {
     let episode = info.episode
-    let alert = [.stale, .stalled, .access].contains(info.lane)
+    let alert = [.stale, .stalled, .repair, .access].contains(info.lane)
     return NavigationLink(value: episode.route()) {
       VStack(alignment: .leading, spacing: 5) {
         if !episode.scope.caption.isEmpty {
@@ -339,7 +340,7 @@ struct DeskHome: View {
       if !group.isEmpty { rows.append(.init(key, "\(title) · \(group.count)", .episodes(group))) }
     }
     add("work.due","Needs your review",[.review,.listener,.research])
-    add("work.attention","Needs follow-up",[.stale,.stalled])
+    add("work.attention","Needs follow-up",[.stale,.stalled,.repair])
     add("work.access","Access needed",[.access])
     add("work.saved","Submissions",[.sent])
     add("work.production","With production",[.running,.checking,.queued,.production,.unknown])
@@ -367,6 +368,30 @@ struct DeskHome: View {
     }
   }
 
+  private func productionButton(_ doc: DeskManifest) -> some View {
+    let now = Date.now
+    let snapshot = desk.systemReportScopeIsCurrent ? desk.productionSystem?.productionSystemV1 : nil
+    let changes = snapshot?.warningChanges(after: now) ?? []
+    let library = appPhase == .active && !showingSystem && desk.usesDrive ? doc.id : nil
+    let repair = doc.executionV1?.values.contains(where: \.needsRepair) == true
+    return TimelineView(.explicit([now] + changes)) { time in
+      let alert = snapshot?.alert(at: max(time.date, .now))
+      let fallback = repair && alert != "Production needs repair" ? "Production needs repair" : nil
+      let warnings = [desk.systemIssue?.text, alert, fallback].compactMap { $0 }
+      let warning = !warnings.isEmpty
+      Button { showingSystem = true } label: {
+        Label("Production", systemImage: warning ? "exclamationmark.triangle.fill" : "cpu")
+          .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+          .foregroundStyle(warning ? Color.orange : Color.accent)
+      }.accessibilityValue(warnings.joined(separator: " · "))
+        .accessibilityHint("Show work areas, queues and saved responses")
+    }
+    .task(id: library == nil ? nil : desk.systemIndexDigest) {
+      guard let library else { return }
+      await desk.monitorProductionSystem(library: library)
+    }
+  }
+
   var body: some View {
     NavigationStack(path: $desk.path) {
       VStack(spacing: 6) {
@@ -387,12 +412,7 @@ struct DeskHome: View {
                   (desk.indexOnly && !desk.paired) ? Color.orange : Color.secondary)
             }.accessibilityHint("Show connection and pairing settings")
               .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-            if desk.canSeeProductionSystem {
-              Button { showingSystem = true } label: {
-                Label("Production", systemImage: "cpu")
-                  .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
-              }.accessibilityHint("Show work areas, queues and saved responses")
-            }
+            if desk.canSeeProductionSystem { productionButton(doc) }
           }.padding(.horizontal)
           Picker("Section", selection: $tab) {
             Text("My Work").tag(0)

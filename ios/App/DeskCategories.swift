@@ -110,12 +110,12 @@ struct DeskEpisode: Identifiable {
 struct DeskOverview: Identifiable {
   static func inspectionText(_ step: ExecutionSummary?, lane: DeskActivity.Display?) -> String? {
     switch lane {
-    case .production, .queued, .running, .checking, .stale: return step?.productionReport
+    case .production, .queued, .running, .checking, .stale, .repair: return step?.productionReport
     default: return nil
     }
   }
   static func waitingLane(_ phases: [DeskActivity.Display]) -> DeskActivity.Display? {
-    let priority: [DeskActivity.Display] = [.review,.listener,.research,.stale,.stalled,.access,.sent,
+    let priority: [DeskActivity.Display] = [.review,.listener,.research,.repair,.stale,.stalled,.access,.sent,
                                            .running,.checking,.queued,.production,.unknown]
     return priority.first { phases.contains($0) }
   }
@@ -152,7 +152,7 @@ extension ProductionDesk {
     }
     if let step = boardHandoff(row) {
       let event = boardFollowUp(row)
-      status = event.map { transferStatus($0) } ?? step.productionReport
+      status = step.reportsWorker ? step.productionReport : event.map { transferStatus($0) } ?? step.productionReport
       if event == nil { reportedDue = step.due }
     } else if let art = doc.artworkReviews?[row.id] {
       if let event = artworkEvent(row, art) { status = transferStatus(event) }
@@ -327,6 +327,7 @@ struct DeskStepLabel: View {
     VStack(alignment: .leading, spacing: compact ? 4 : 8) {
       Label(lane.stepTitle, systemImage: lane.icon)
         .font(compact ? .caption.bold() : .headline)
+        .foregroundStyle(lane == .repair ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.foreground))
       if !status.isEmpty && status != lane.stepTitle && (status != lane.rawValue || lane == .sent) {
         Text(verbatim: status).foregroundStyle(.primary)
       }
@@ -415,6 +416,22 @@ extension ProductionDesk {
       return DeskNextStep(lane: .review, status: sound.title,
         detail: "Listen to the clips and mark which sounds need changes.", target: sound)
     }
+    // Stale ticket state must not obscure a stopped worker or suggest that
+    // someone should send another request. Preserve actual assignments,
+    // scoped specialist controls, saved returns and storyboard playback.
+    if let step = doc.productionStep(item), step.reportsWorker,
+       target.map({ doc.requests[$0.id]?.state != .action }) ?? true,
+       work?.reviewCard == nil, work?.shotStage == nil, work?.dispatchStage == nil,
+       work?.overrunCue == nil, work?.preview == nil, work?.boardReview == nil,
+       work?.reviewerAction != true || work?.isArchive == true,
+       doc.steps?[item.id]?.assignment == nil, doc.artworkReviews?[item.id] == nil,
+       doc.pictureDispatch?[item.id] == nil {
+      if let key = work?.key, let event = workEvent(item, key: key) {
+        return DeskNextStep(lane: step.display(at: date), status: step.productionReport,
+          detail: "Earlier request · " + transferStatus(event), target: item)
+      }
+      return .progress(step, for: item, at: date)
+    }
     if let work, work.isArchive, work.state == .queued, (!review || target != nil), work.reviewCard == nil,
        target.map({ doc.requests[$0.id]?.state != .action }) ?? true {
       return DeskNextStep(lane: .queued, status: work.archiveTitle, detail: work.archiveDetail, target: item)
@@ -446,6 +463,11 @@ extension ProductionDesk {
         }
         return DeskNextStep(lane: .review, status: title, detail: detail, target: card)
       }
+      if doc.steps?[item.id]?.assignment?.mobile != nil ||
+         doc.steps?[item.id]?.assignment?.generation != nil || doc.pictureDispatch?[item.id] != nil ||
+         doc.artworkReviews?[item.id] != nil || work?.reviewCard != nil {
+        return nil
+      }
       if card.isCheckpoint, let step, step.revision == item.revision, step.phase != .review {
         return .progress(step, for: item, at: date)
       }
@@ -457,6 +479,12 @@ extension ProductionDesk {
     if let work, work.isArchive, let step = doc.productionStep(item), work.found != nil,
        work.state != .failed, work.state != .queued, work.reviewCard == nil,
        doc.steps?[item.id]?.assignment?.mobile == nil, doc.steps?[item.id]?.assignment?.generation == nil {
+      return .progress(step, for: item, at: date)
+    }
+    // An execution report can outlive its ticket. Prefer the current
+    // worker state over a previous activity sample on an otherwise bare row.
+    if work == nil, doc.steps?[item.id] == nil, doc.artworkReviews?[item.id] == nil,
+       doc.pictureDispatch?[item.id] == nil, let step = doc.productionStep(item) {
       return .progress(step, for: item, at: date)
     }
     if let work, work.isArchive, work.requestedAt != nil, work.state != .failed, !review {

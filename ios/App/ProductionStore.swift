@@ -148,7 +148,7 @@ struct DeskActivity: Codable {
   enum Display: String, CaseIterable {
     case review = "Ready to review", listener = "Needs a listener", research = "Needs a researcher"
     case access = "Access needed", sent = "Awaiting update", production = "With production"
-    case queued = "Queued", running = "In progress", stalled = "Blocked"
+    case queued = "Queued", running = "In progress", stalled = "Blocked", repair = "Production needs repair"
     case checking = "Checking results", stale = "Update overdue", unknown = "Waiting on production"
 
     // Use the assignment state for the heading. A production report can
@@ -164,7 +164,7 @@ struct DeskActivity: Codable {
       case .checking: "Production is checking results"
       case .stalled: "Production blocked"
       case .stale: "Production update overdue"
-      case .access, .production, .unknown: rawValue
+      case .access, .production, .unknown, .repair: rawValue
       }
     }
 
@@ -178,7 +178,7 @@ struct DeskActivity: Codable {
       case .production: "desktopcomputer"
       case .queued: "clock"
       case .running: "gearshape.2"
-      case .stalled: "exclamationmark.triangle"
+      case .stalled, .repair: "exclamationmark.triangle"
       case .checking: "doc.text.magnifyingglass"
       case .stale: "clock.badge.exclamationmark"
       case .unknown: "hourglass"
@@ -1296,13 +1296,18 @@ struct ExecutionSummary: Codable {
     default: next
     }
   }
+  // Older readers accept only the existing phases. These two operator
+  // prefixes distinguish a failed handoff from an ordinary dependency.
+  var needsRepair: Bool {
+    phase == .operatorWork && (next.hasPrefix("Unassigned - ") || next.hasPrefix("Production blocked - "))
+  }
+  var reportsWorker: Bool { needsRepair || phase == .queued || phase == .running }
   func display(at date: Date) -> DeskActivity.Display {
-    if phase == .review { return .review }
     switch phase {
     case .running: return .running
     case .retry, .queued: return .queued
     case .verify, .reconcile: return .checking
-    case .operatorWork: return .production
+    case .operatorWork: return needsRepair ? .repair : .production
     case .review: return .review
     }
   }
@@ -1969,9 +1974,10 @@ final class ProductionDesk: ObservableObject {
     }
   }
   @Published var productionSystem: ProductionReport?
-  @Published var systemIssue: String?
+  @Published var systemIssue: ProductionSystemIssue?
   @Published var productionSystemRefresh: UUID?
   var productionSystemScope: String?
+  var lastSystemChecks: [String: Int] = [:]
   var productionSystemData: Data?
   var productionSystemTransfer: Task<Data, Error>?
   @Published var notes: [DeskEvent] = []
@@ -2039,6 +2045,9 @@ final class ProductionDesk: ObservableObject {
   }
   // Reuse only an index fully validated in this session, including its receipts.
   private var verifiedIndex: Data?
+  // The disk cache may already contain a newer index while readIndex is
+  // still validating receipts. Bind report reads to the applied snapshot.
+  private(set) var systemIndexDigest: String?
   private var sendingGeneration = UUID()
   private var unchangedChecks = 0
   private var canIdle: Bool {
@@ -2137,6 +2146,9 @@ final class ProductionDesk: ObservableObject {
     }
     if expected == nil { path = [] }
     if doc?.id != current.id { sendIssue = nil }
+    let digest = DeskStore.hash(bytes)
+    if systemIndexDigest != digest { clearProductionSystem() }
+    systemIndexDigest = digest
     doc = current
     if var link = autoLink, let request = link.pairing {
       link.pairing = canPair ? request.reconciled(in: current) : nil
@@ -2240,10 +2252,12 @@ final class ProductionDesk: ObservableObject {
     guard !busy, DeskStore.valid(id) else { return }
     do {
       let folder = DeskStore.base.appendingPathComponent(id)
-      let d = try DeskStore.manifest(
-        DeskStore.bytes(folder.appendingPathComponent("production.json")))
+      let bytes = try DeskStore.bytes(folder.appendingPathComponent("production.json"))
+      let d = try DeskStore.manifest(bytes)
       let feedback = try DeskStore.events(folder, d)
       verifiedIndex = nil
+      clearProductionSystem()
+      systemIndexDigest = DeskStore.hash(bytes)
       refreshIssue = nil
       unchangedChecks = 0
       path = []
@@ -2390,7 +2404,7 @@ final class ProductionDesk: ObservableObject {
     }
   }
 
-  func refreshDrive(_ binding: DriveLibrary, connecting: Bool, quiet: Bool) async throws {
+  func refreshDrive(_ binding: DriveLibrary, connecting: Bool, quiet: Bool, indexOnlyRead: Bool = false) async throws {
     let generation = sendingGeneration
     let api = try await binding.session()
     let files = try await api.list(native: true, library: connecting ? nil : doc?.id)
@@ -2400,6 +2414,13 @@ final class ProductionDesk: ObservableObject {
     try await api.fetch(manifest, to: mirror, library: connecting ? nil : doc?.id)
     try Task.checkCancellation()
     let path = mirror.appendingPathComponent(manifest.name)
+    if indexOnlyRead {
+      // The owner panel can recheck access but must never enroll, select a
+      // return file or start an upload, even when feedback is pending.
+      guard generation == sendingGeneration, !connecting, let id = doc?.id else { throw CancellationError() }
+      try await readIndex(path, expected: id, reuse: true, native: binding)
+      return
+    }
     var checked = binding
     let selected = files.values.first(where: { $0.id == binding.replyID })
     if connecting {
@@ -2468,7 +2489,7 @@ final class ProductionDesk: ObservableObject {
         }
         do { try await refreshDrive(DriveLibrary.load(id), connecting: false, quiet: quiet) }
         catch {
-          if error is DriveAccessDenied { clearProductionSystem(error.localizedDescription) }
+          if error is DriveAccessDenied { clearProductionSystem(.message(error.localizedDescription)) }
           if sendIssue == nil { indexIssue = error.localizedDescription }
           if !quiet { self.error = error.localizedDescription }
         }
@@ -3205,7 +3226,7 @@ extension ProductionDesk {
   func productionPhase(_ item: DeskItem, at date: Date) -> DeskActivity.Display {
     if let next = nextStep(for: item, at: date) { return next.lane }
     if let step = boardHandoff(item) {
-      if boardFollowUp(item) != nil { return .sent }
+      if !step.reportsWorker, boardFollowUp(item) != nil { return .sent }
       return step.display(at: date)
     }
     if let art = doc?.artworkReviews?[item.id] {
@@ -3467,7 +3488,7 @@ extension ProductionDesk {
   func requestWork(_ row: DeskItem, key: String, approvingCopy: Bool = false) throws {
     guard doc?.items.contains(row) == true, mayDeliver(row), doc?.requests[row.id]?.state == .waiting,
           let step = currentWork(row), step.key == key,
-          doc?.reviewTarget(row) == nil,
+          doc?.reviewTarget(row) == nil, productionPhase(row, at: Date()) != .repair,
           !(step.isArchive && nextStep(for: row, at: Date()) != nil),
           !(step.kind == .scenes && step.state == .open),
           approvingCopy == (step.kind == .preview && step.state == .open),

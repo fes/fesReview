@@ -388,7 +388,12 @@ struct DriveLibrary: Codable {
   static func key(_ id: String) -> String { "nativeDrive/" + id }
   static func active(_ id: String) -> Bool { UserDefaults.standard.bool(forKey: key(id)) }
   static func load(_ id: String) throws -> Self {
-    guard active(id), let data = DeskCredential.read(key(id)),
+    #if REVIEW_SMOKE && targetEnvironment(simulator)
+    let saved = UserDefaults.standard.data(forKey: "fixture." + key(id))
+    #else
+    let saved = active(id) ? DeskCredential.read(key(id)) : nil
+    #endif
+    guard active(id), let data = saved,
       let binding = try? JSONDecoder().decode(Self.self, from: data),
       validID(binding.drive.folder), binding.drive.client == Bundle.main.object(forInfoDictionaryKey: "ReviewDriveClient") as? String
     else { throw ReviewError("Google Drive needs sign-in. Open Connection and reconnect the same folder.") }
@@ -408,12 +413,23 @@ struct DriveLibrary: Codable {
     if enrolling, try FeedbackLink.stored(id) == nil {
       initial = try JSONEncoder().encode(initialLink(id))
     } else { initial = nil }
+    #if REVIEW_SMOKE && targetEnvironment(simulator)
+    // Ad-hoc simulator bundles have no Keychain entitlement. Only synthetic
+    // Drive sessions may use the disposable test container.
+    guard drive.refresh == "test" else { throw ReviewError("Synthetic Drive required.") }
+    UserDefaults.standard.set(try JSONEncoder().encode(self), forKey: "fixture." + Self.key(id))
+    #else
     try DeskCredential.save(Self.key(id), JSONEncoder().encode(self))
+    #endif
     if let initial { UserDefaults.standard.set(initial, forKey: "send." + id) }
     UserDefaults.standard.set(true, forKey: Self.key(id))
   }
   static func forget(_ id: String) {
+    #if REVIEW_SMOKE && targetEnvironment(simulator)
+    UserDefaults.standard.removeObject(forKey: "fixture." + key(id))
+    #else
     DeskCredential.clear(key(id))
+    #endif
     UserDefaults.standard.removeObject(forKey: key(id))
   }
   static func validID(_ value: String) -> Bool {
@@ -887,6 +903,22 @@ struct DriveAccessDenied: LocalizedError {
 
 private enum SystemScopeError: Error { case changed }
 
+enum ProductionSystemIssue {
+  case message(String), libraryChanged, syncFailed
+
+  var needsLibrary: Bool {
+    if case .message = self { return false }
+    return true
+  }
+  var text: String {
+    switch self {
+    case .message(let message): message
+    case .libraryChanged: "The library changed. Update it to check your access and see the current report."
+    case .syncFailed: "Couldn’t update the library. Check your Drive connection and try again."
+    }
+  }
+}
+
 struct SystemFile: Equatable {
   static let name = "production-system.json"
   static let limit = 128 * 1024
@@ -976,7 +1008,7 @@ extension ProductionDesk {
     return productionSystemScope == reportScope(binding, library: library, device: device)
   }
 
-  func clearProductionSystem(_ issue: String? = nil) {
+  func clearProductionSystem(_ issue: ProductionSystemIssue? = nil) {
     productionSystemTransfer?.cancel()
     productionSystemTransfer = nil
     productionSystemRefresh = nil
@@ -986,19 +1018,53 @@ extension ProductionDesk {
     systemIssue = issue
   }
 
+  func syncProductionLibrary() async {
+    guard !busy, productionSystemRefresh == nil, systemIssue?.needsLibrary == true,
+          canSeeProductionSystem, let library = doc?.id, usesDrive else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      let binding = try DriveLibrary.load(library)
+      try await refreshDrive(binding, connecting: false, quiet: true, indexOnlyRead: true)
+    } catch is CancellationError {
+      return
+    } catch {
+      guard doc?.id == library, canSeeProductionSystem, usesDrive else { return }
+      if error is DriveAccessDenied { clearProductionSystem(.message(error.localizedDescription)) }
+      else { clearProductionSystem(.syncFailed) }
+      return
+    }
+    guard doc?.id == library, canSeeProductionSystem, usesDrive else { return }
+    await refreshProductionSystem()
+  }
+
+  func monitorProductionSystem(library: String) async {
+    #if REVIEW_SMOKE && targetEnvironment(simulator)
+    // The transport harness advances the synthetic service explicitly.
+    if ProcessInfo.processInfo.environment["REVIEW_DESK_CHECK"] != nil { return }
+    #endif
+    while !Task.isCancelled && doc?.id == library && canSeeProductionSystem {
+      // A foreground library sync often starts on the same activation.
+      // Recheck promptly when it finishes instead of missing a whole poll.
+      let waiting = busy || productionSystemRefresh != nil
+      if !waiting { await refreshProductionSystem() }
+      do { try await Task.sleep(for: .seconds(waiting ? 1 : 45)) } catch { return }
+    }
+  }
+
   func refreshProductionSystem() async {
     guard canSeeProductionSystem, let library = doc?.id, let device = autoLink?.identifier,
-          usesDrive else {
-      clearProductionSystem("Connect the owner’s Google Drive library to see production.")
+          let index = systemIndexDigest, usesDrive else {
+      clearProductionSystem(.message("Connect the owner’s Google Drive library to see production."))
       return
     }
     guard let binding = try? DriveLibrary.load(library) else {
-      clearProductionSystem("Reconnect Google Drive to refresh production.")
+      clearProductionSystem(.message("Reconnect Google Drive to refresh production."))
       return
     }
     let scope = reportScope(binding, library: library, device: device)
     if productionSystemScope != scope {
-      clearProductionSystem()
+      if productionSystemScope != nil { clearProductionSystem() }
       productionSystemScope = scope
     }
     guard productionSystemRefresh == nil else { return }
@@ -1012,7 +1078,7 @@ extension ProductionDesk {
     }
     func current() -> Bool {
       productionSystemRefresh == token && doc?.id == library && autoLink?.identifier == device &&
-        systemReportScopeIsCurrent
+        index == systemIndexDigest && systemReportScopeIsCurrent
     }
     do {
       let session = try await binding.session()
@@ -1020,8 +1086,9 @@ extension ProductionDesk {
       // Match the authority already applied on this device. Never load a new
       // report after access has changed without first syncing the catalog.
       let local = file("production.json")
-      let index = try await Task.detached { try DeskStore.hash(DeskStore.bytes(local)) }.value
+      let cachedIndex = try await Task.detached { try DeskStore.hash(DeskStore.bytes(local)) }.value
       guard current(), !Task.isCancelled else { return }
+      guard cachedIndex == index else { throw SystemScopeError.changed }
       let transfer = Task { [cached = productionSystemData] in
         try await session.systemBytes(library: library, index: index, cached: cached)
       }
@@ -1032,23 +1099,24 @@ extension ProductionDesk {
       guard current(), !Task.isCancelled else { return }
       let report = try SystemFile.decode(bytes, library: library)
       let latest = Int(Date().timeIntervalSince1970) + 60
-      let previous = productionSystem?.productionSystemV1.checked ?? 0
+      let previous = lastSystemChecks[scope] ?? 0
       let checked = report.productionSystemV1.checked
       guard checked <= latest, previous > latest || checked >= previous
       else { throw ReviewError("Report is older than the saved copy or ahead of the device clock.") }
       productionSystemData = bytes
+      lastSystemChecks[scope] = checked
       productionSystem = report
       systemIssue = nil
     } catch let denial as DriveAccessDenied {
-      if productionSystemRefresh == token { clearProductionSystem(denial.localizedDescription) }
+      if productionSystemRefresh == token { clearProductionSystem(.message(denial.localizedDescription)) }
     } catch SystemScopeError.changed {
       if productionSystemRefresh == token {
-        clearProductionSystem("Sync the review library to check current production access.")
+        clearProductionSystem(.libraryChanged)
       }
     } catch {
-      if current(), !Task.isCancelled {
-        systemIssue = productionSystem == nil ? "No verified production report yet. Try refreshing."
-          : "Couldn’t refresh. Showing the last saved production report."
+      if current(), !Task.isCancelled, systemIssue?.needsLibrary != true {
+        systemIssue = .message(productionSystem == nil ? "No verified production report yet. Try refreshing."
+          : "Couldn’t refresh. Showing the last saved production report.")
       }
     }
   }

@@ -1395,6 +1395,14 @@
       guard held.resumable(current.id) == nil, held.assigned([], author: "reader").isEmpty
       else { throw ReviewError("Production hold presented as reviewer work.") }
       let updated = library([history, active])
+      let stored = DeskArchive(sample.id, stored: "").toggling(old)
+      let reopened = DeskArchive(sample.id, stored: stored)
+      guard reopened.hidden([old, current], assigned: []) == [old],
+        reopened.hidden([old], assigned: [old.id]).isEmpty,
+        !reopened.contains(old.id, old.revision + 1),
+        !DeskArchive(sample.id + "-other", stored: stored).contains(old),
+        reopened.toggling(old).isEmpty, !stored.contains(":")
+      else { throw ReviewError("Personal archive leaked or hid active work.") }
       guard library(nil).resumable(old.id) == old, !library(nil).archivedForm(old),
         updated.resumable(old.id) == nil, updated.archivedForm(old),
         updated.resumable(current.id) == current, !updated.archivedForm(current),

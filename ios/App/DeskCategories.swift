@@ -503,3 +503,29 @@ extension ProductionDesk {
     return nil
   }
 }
+
+// A personal display preference. Never alter assignments, evidence or the outbox.
+struct DeskArchive {
+  private var keys: Set<String>
+  private let library: String
+
+  init(_ library: String, stored: String) {
+    self.library = library
+    keys = Set(stored.split(separator: ",").map(String.init))
+  }
+
+  private func key(_ id: String, _ revision: Int) -> String {
+    let fields = [library, id, String(revision)]
+    return DeskStore.hash(Data(fields.map { "\($0.utf8.count):\($0)" }.joined().utf8))
+  }
+
+  func contains(_ id: String, _ revision: Int) -> Bool { keys.contains(key(id, revision)) }
+  func contains(_ item: DeskItem) -> Bool { contains(item.id, item.revision) }
+  func toggling(_ item: DeskItem) -> String {
+    keys.symmetricDifference([key(item.id, item.revision)]).sorted().joined(separator: ",")
+  }
+
+  func hidden(_ items: [DeskItem], assigned: Set<String>) -> [DeskItem] {
+    items.filter { contains($0) && !assigned.contains($0.id) }
+  }
+}

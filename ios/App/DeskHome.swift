@@ -137,6 +137,9 @@ struct DeskHome: View {
   @State private var disconnect = false
   @State private var confirmStop = false
   @State private var tab = 0
+  @AppStorage("desk.personalArchive.v1") private var storedArchive = ""
+  @State private var visibleArchives: Set<String> = []
+  private var archive: DeskArchive { DeskArchive(libraryID, stored: storedArchive) }
   @State private var arranging = false
   @State private var filter = ""
   @State private var noteFilter = ""
@@ -866,14 +869,21 @@ struct DeskHome: View {
       let focus = group.selectedNote(route)
       let overview = overviews(doc, workOnly: false, filtered: false).first { $0.id == group.id }
       let selected = tab == 1 ? overviews(doc, workOnly: false, filtered: true).first { $0.id == group.id }?.matches ?? [] : Set<String>()
-      let promoted = group.promoted(selected)
-      let history = group.history.filter { !promoted.contains($0.id) }
+      let assigned = Set(due.map(\.id)).union(group.all.filter {
+        doc.requests[$0.id]?.state == .action
+      }.map(\.id))
+      let archived = archive.hidden(group.all, assigned: assigned)
+      let hidden = Set(archived.map(\.id))
+      let scope = libraryID + ":" + group.scope.token
+      let matches = selected == Set(group.all.map(\.id)) ? [] : selected.subtracting(hidden)
+      let promoted = group.promoted(matches)
+      let history = group.history.filter { !promoted.contains($0.id) && !hidden.contains($0.id) }
       let verify = group.verifications.filter { $0.id != focus?.id }
       let outstanding = Set(verify.map(\.id))
       let notes = group.events.filter { $0.id != focus?.id && !outstanding.contains($0.id) }
       let represented = desk.representedItems(group, focus: overview?.focus, at: activityTime)
       let sections = group.contents(requests: doc.requests, assigned: Set(due.map(\.id)),
-                                    author: ProductionDesk.author, excluding: promoted.union(represented)) {
+                                    author: ProductionDesk.author, excluding: promoted.union(represented).union(hidden)) {
         submitted($0)
       }
       let related = episodes.filter { other in
@@ -888,7 +898,22 @@ struct DeskHome: View {
             Text(group.title).font(.title2.bold())
           }.padding(.vertical, 4)
         }
+        if !archived.isEmpty {
+          Section {
+            Toggle("Show archived (\(archived.count))", isOn: Binding(
+              get: { visibleArchives.contains(scope) },
+              set: { show in
+                if show { visibleArchives.insert(scope) } else { visibleArchives.remove(scope) }
+              }))
+          } footer: {
+            Text("On this device only. Active requests and notes stay visible.")
+          }
+          if visibleArchives.contains(scope) {
+            Section("Archived") { ForEach(archived) { archiveRow($0) } }
+          }
+        }
         if let next = overview?.focus {
+          // The current task is independent of personal filing preferences.
           episodeStep(next, doc)
           if [.stale, .stalled, .unknown].contains(next.lane),
              desk.canRecoverProduction, let info = doc.productionRecovery {
@@ -899,8 +924,8 @@ struct DeskHome: View {
           Section("Selected note") { entry(focus, fromInbox: false) }
         }
         if !promoted.isEmpty {
-          DeskSection(libraryID, "matches." + group.scope.token, "Browse results · \(selected.count)") {
-            ForEach(group.all.filter { selected.contains($0.id) }) { row($0) }
+          DeskSection(libraryID, "matches." + group.scope.token, "Browse results · \(matches.count)") {
+            ForEach(group.all.filter { matches.contains($0.id) }) { archiveRow($0) }
           }
         }
         if !verify.isEmpty {
@@ -936,7 +961,7 @@ struct DeskHome: View {
         if !history.isEmpty {
           Section {
             DisclosureGroup("Previous reviews · \(history.count)") {
-              ForEach(history) { row($0) }
+              ForEach(history) { archiveRow($0) }
             }
           }
         }
@@ -954,10 +979,10 @@ struct DeskHome: View {
   @ViewBuilder private func episodeItems(_ title: String, _ rows: [DeskItem], _ group: DeskEpisode) -> some View {
     if !rows.isEmpty {
       if title == "Reviews" {
-        Section("Reviews · \(rows.count)") { ForEach(rows) { row($0) } }
+        Section("Reviews · \(rows.count)") { ForEach(rows) { archiveRow($0) } }
       } else {
         DeskSection(libraryID, "episode." + title + group.scope.token, "\(title) · \(rows.count)") {
-          ForEach(rows) { row($0) }
+          ForEach(rows) { archiveRow($0) }
         }
       }
     }
@@ -992,6 +1017,29 @@ struct DeskHome: View {
     if let ticket, ticket.isArchive { return ticket.archiveDetail }
     return desk.doc?.steps?[item.id]?.assignment?.remoteHint ?? fallback
   }
+  private func archiveRow(_ item: DeskItem) -> some View {
+    let saved = archive.contains(item)
+    let title = saved ? "Unarchive" : "Archive"
+    let icon = saved ? "tray.and.arrow.up" : "archivebox"
+    let change = { storedArchive = archive.toggling(item) }
+    let active = desk.doc?.requests[item.id]?.state == .action
+    return HStack {
+      row(item).buttonStyle(.plain)
+      if saved || !active {
+        Button(action: change) {
+          Label(title, systemImage: icon).labelStyle(.iconOnly).frame(width: 44, height: 44)
+        }.buttonStyle(.borderless)
+          .accessibilityLabel("\(title) \(item.title)")
+      }
+    }
+      .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+        if saved || !active { Button(action: change) { Label(title, systemImage: icon) }.tint(.indigo) }
+      }
+      .contextMenu {
+        if saved || !active { Button(action: change) { Label(title, systemImage: icon) } }
+      }
+  }
+
   func row(_ item: DeskItem) -> some View {
     Button {
       Task { await desk.open(item) }

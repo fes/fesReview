@@ -3141,7 +3141,7 @@ extension ProductionDesk {
       switch state {
       case .applied: return "Applied to this revision · reported by the library"
       case .held where event.anchor["recastV1"] != nil:
-        return "Recast request received · current voices retained"
+        return "Recast received · Check My Work for the next round"
       case .held: return "Library reports a hold · check with production"
       case .rejected: return "Library reports rejection · check with production"
       case .superseded: return "Library reports an earlier revision · check My Work"

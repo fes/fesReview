@@ -11,3 +11,7 @@ For application and workflow changes follow the [context review loops](docs/prod
 ## Context for every human request
 
 The owner requires every human request to carry its own [decision context](docs/production/SETUP.md#context-for-every-human-request). Apply this rule to every path that asks for a response, including legacy and shared requests, embedded controls and recovery prompts. Keep blind reviews neutral. If required material is missing, withhold only the affected decision, preserve drafts and signed responses, and keep unrelated sync working. Test the missing-material and recovery paths with synthetic data.
+
+## Optional engineering advice
+
+For consequential design, sync failures or adversarial review, Codex may consult the trusted engineering coordinator's ENGINEERING-ADVICE.md and its optional Opus adapter. Only approved synthetic evidence may leave the machine. Keep the app independent of this tool. Continue locally if unavailable and preserve all required review gates.

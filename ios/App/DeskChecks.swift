@@ -876,6 +876,31 @@
       guard let ensemble = DeskCheckpoint(item("cast", ["lead", "guest"], ["lead-7","guest-B"])) else {
         throw ReviewError("Missing role comparison.")
       }
+      let second = item("cast", ["vr2_r001"], ["vr2_r001-A"])
+      let history = DeskArchive("fixture", stored: "", automatic: [second.id])
+      let restored = DeskArchive("fixture", stored: history.toggling(second), automatic: [second.id])
+      guard DeskCheckpoint(second)?.usesRounds == true, history.contains(second), !restored.contains(second)
+        else { throw ReviewError("Round recognition or archive override failed.") }
+      var round: [String: DeskCheckpoint.VoiceDecision] = [
+        "lead": .init(select: "7", clone: true),
+        "guest": .init(keep: ["B":"More space"], new: 5, direction: "Quieter")
+      ]
+      let heardRound: Set<String> = ["lead-7", "guest-B"]
+      guard let mixed = ensemble.roundResponse(round, played: heardRound),
+        mixed.anchor["outcome"] == "changes", mixed.anchor["recastV1"]?.contains("More space") == true,
+        mixed.anchor["lead"] == nil, ensemble.roundResponse(round, played: ["lead-7"]) == nil else {
+        throw ReviewError("Round lost a selection, a refinement or a playback requirement.")
+      }
+      round["guest"]?.new = 6
+      guard ensemble.roundResponse(round, played: heardRound) == nil else {
+        throw ReviewError("More than six voices requested.")
+      }
+      round["guest"] = .init(select: "B", clone: false)
+      guard let final = ensemble.roundResponse(round, played: heardRound),
+        final.anchor["outcome"] == "verify", final.anchor["voiceRound"] != nil,
+        final.anchor["guest"] == "B", final.anchor["recastV1"] == nil else {
+        throw ReviewError("Final selections opened another round.")
+      }
       answer = .init(outcome: "recast", picks: ["lead":"7"], recast: ["lead":"fresh", "guest":"modify:B"])
       let revision = ensemble.response(answer, played: ["guest-B"])
       guard ensemble.response(answer, played: ["lead-7"]) == nil,
@@ -1395,6 +1420,11 @@
       guard held.resumable(current.id) == nil, held.assigned([], author: "reader").isEmpty
       else { throw ReviewError("Production hold presented as reviewer work.") }
       let updated = library([history, active])
+      let automatic = DeskArchive(sample.id, stored: "", automatic: [old.id])
+      let restoredRound = DeskArchive(sample.id, stored: automatic.toggling(old), automatic: [old.id])
+      guard automatic.contains(old), !restoredRound.contains(old) else {
+        throw ReviewError("Cannot restore an automatically archived voice round.")
+      }
       let stored = DeskArchive(sample.id, stored: "").toggling(old)
       let reopened = DeskArchive(sample.id, stored: stored)
       guard reopened.hidden([old, current], assigned: []) == [old],

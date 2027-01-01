@@ -196,6 +196,34 @@ struct CastingBallot: Codable, Equatable {
     var version = 1
     let project_id: String
     var choices: [Choice]
+    var newVoices: Int?
+    var cloneIfLocal: Bool?
+
+    mutating func decideVoice(_ take: String, group: String, recast: Int? = nil,
+                              keep: Bool? = nil, clone: Bool? = nil) {
+        guard let index = choices.firstIndex(where: { $0.id == take && $0.shot_id == group }) else { return }
+        if let clone {
+            if choices[index].status == .select { cloneIfLocal = clone }
+            return
+        }
+        if let recast {
+            let existing = choices.filter { $0.shot_id == group && $0.status == .shortlist }.count
+            if keep == true && choices[index].status != .shortlist && existing >= 5 { return }
+            for i in choices.indices where choices[i].shot_id == group && choices[i].status != .shortlist {
+                choices[i].status = .unrated
+            }
+            if let keep { choices[index].status = keep ? .shortlist : .unrated }
+            let count = choices.filter { $0.shot_id == group && $0.status == .shortlist }.count
+            newVoices = min(max(1, recast), max(1, 6 - count))
+            cloneIfLocal = nil
+        } else {
+            for i in choices.indices where choices[i].shot_id == group {
+                choices[i].status = i == index ? .select : .unrated
+            }
+            newVoices = nil
+            cloneIfLocal = false
+        }
+    }
 
     init(_ project: EditTimeline) {
         project_id = project.id

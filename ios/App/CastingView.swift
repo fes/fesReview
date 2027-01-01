@@ -401,14 +401,19 @@ struct CastingView: View {
         VStack(spacing: 6) {
             if let ballot {
                 let selected = ballot.choices.filter { $0.status == .select }.map(\.label)
-                Text(selected.isEmpty ? "No selections yet" : "Selected · " + selected.joined(separator: " + "))
-                    .font(.subheadline.bold())
+                if let count = ballot.newVoices {
+                    Text("Recast · \(shortlist.count) kept + \(count) new").font(.subheadline.bold())
+                }
+                if ballot.newVoices == nil || !selected.isEmpty {
+                    Text(selected.isEmpty ? "No selections yet" : "Selected · " + selected.joined(separator: " + "))
+                        .font(.subheadline.bold())
+                }
                 if let submit {
-                    Button("Queue saved ballot and notes") { audio.stop(); submit() }
-                        .disabled(p.working)
-                    Text("Auto-Send may deliver immediately.").font(.footnote)
+                    Button(voices.isEmpty ? "Send ballot" : "Send round") { audio.stop(); submit() }
+                        .disabled(p.working || (!voices.isEmpty && ballot.newVoices == nil && !voices.contains { ballot.choice($0)?.status == .select }))
+                    Text("Send once when ready. Playback alone never chooses a voice.").font(.footnote)
                 } else {
-                Text("Decisions autosave. Share the feedback ZIP to return your ballot and notes.")
+                Text("Share the feedback ZIP to return this round.")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
             } else { Text("Ballot unavailable").foregroundStyle(.secondary) }
@@ -556,51 +561,51 @@ struct CastingView: View {
             .accessibilityHint(active ? "Clear this decision" : "Save this decision")
     }
 
+    private func voiceDecision(_ take: AuditionTake, new: Int? = nil, keep: Bool? = nil, clone: Bool? = nil) {
+        guard let old = ballot, let choice = old.choice(take) else { return }
+        var next = old
+        next.decideVoice(choice.id, group: choice.shot_id, recast: new, keep: keep, clone: clone)
+        do {
+            try next.save(p.project, replacing: old)
+            ballot = next
+        } catch { audio.error = error.localizedDescription }
+    }
+
     private func voiceDecisions(_ group: Int, _ i: Int) -> some View {
         let take = voices[i]
         let row = ballot?.choice(take)
-        return VStack(alignment: .leading, spacing: 4) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 7) {
-                    voteButton(.select, take: take)
-                    Spacer(minLength: 0)
-                    voteButton(.shortlist, take: take)
-                    Spacer(minLength: 0)
-                    voteButton(.pass, take: take)
-                }
-                VStack(alignment: .leading) {
-                    voteButton(.select, take: take)
-                    voteButton(.shortlist, take: take)
-                    voteButton(.pass, take: take)
-                }
-            }.disabled(row == nil).font(.subheadline.weight(.medium))
+        let chosen = row?.status == .select
+        let kept = row?.status == .shortlist
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Button("Play shortlist", systemImage: "play.fill") { play(shortlist) }
-                    .disabled(shortlist.isEmpty).frame(minHeight: 44)
-                Spacer()
-                Menu {
-                    Button("Reason", systemImage: "pencil") {
+                Button(chosen ? "Selected" : "Select") { voiceDecision(take) }
+                    .disabled(chosen || row == nil).buttonStyle(.borderedProminent)
+                Button("Recast") { voiceDecision(take, new: 3) }
+                    .disabled(row == nil || ballot?.newVoices != nil).buttonStyle(.bordered)
+            }
+            if chosen {
+                Toggle("Request an ElevenLabs clone review if local", isOn: Binding(
+                    get: { ballot?.cloneIfLocal == true }, set: { voiceDecision(take, clone: $0) }))
+                Text("No upload or spending is authorized.").font(.footnote)
+            }
+            if let number = ballot?.newVoices {
+                Toggle("Shortlist " + take.label, isOn: Binding(
+                    get: { kept }, set: { voiceDecision(take, new: number, keep: $0) }))
+                    .disabled(!kept && shortlist.count >= 5)
+                Stepper("New voices: \(number)", value: Binding(get: { number },
+                    set: { voiceDecision(take, new: $0) }), in: 1...max(1, 6 - shortlist.count))
+                Text("\(shortlist.count) kept + \(number) new · \(shortlist.count + number) of 6")
+                    .font(.footnote)
+                if kept {
+                    Button("Refinement note", systemImage: "pencil") {
                         audio.stop()
                         editingField = nil
                         reason = row?.reason ?? ""
                         editing = row
-                    }.disabled(row == nil)
-                    Button("Notes", systemImage: "text.bubble") {
-                        let seconds = max(audio.position, round.range(i, cue).lowerBound)
-                        audio.stop()
-                        note = CastingTarget(shot: group, take: i, seconds: seconds)
                     }
-                    Button("Request another take", systemImage: CastingVote.retake.icon) {
-                        update(take.id, vote: .retake)
-                    }.disabled(row == nil)
-                    Button("Clear decision", systemImage: CastingVote.unrated.icon) {
-                        update(take.id, vote: .unrated)
-                    }.disabled(row == nil)
-                } label: {
-                    Label("More", systemImage: "ellipsis.circle").frame(minHeight: 44)
                 }
-            }.font(.subheadline)
-            if row?.status == .retake { Text("Another take requested").font(.footnote.bold()) }
+                if !shortlist.isEmpty { Button("Play shortlist") { play(shortlist) } }
+            }
             if let row, !row.reason.isEmpty {
                 Button {
                     audio.stop()

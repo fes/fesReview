@@ -139,7 +139,15 @@ struct DeskHome: View {
   @State private var tab = 0
   @AppStorage("desk.personalArchive.v1") private var storedArchive = ""
   @State private var visibleArchives: Set<String> = []
-  private var archive: DeskArchive { DeskArchive(libraryID, stored: storedArchive) }
+  private var archive: DeskArchive {
+    guard let doc = desk.doc else { return DeskArchive(libraryID, stored: storedArchive) }
+    let archived = Set((doc.work ?? []).filter {
+      $0.state == .history && $0.label == "Archived audition round"
+    }.map(\.item))
+    let ids = doc.items.filter { archived.contains($0.id) && DeskCheckpoint($0)?.kind == .cast }
+      .flatMap { [$0.id] + $0.refs }
+    return DeskArchive(libraryID, stored: storedArchive, automatic: Set(ids))
+  }
   @State private var arranging = false
   @State private var filter = ""
   @State private var noteFilter = ""

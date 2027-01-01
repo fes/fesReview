@@ -917,15 +917,12 @@ struct DeskReview: View {
             if ["zip", "fesrev"].contains(ext) {
               if item.kind == "casting" {
                 if let ballot = castingBallot {
-                  Button(desk.checkpointEvent(ballot) == nil ? "Choose voices and submit" : "View submitted choices",
+                  Button(desk.checkpointEvent(ballot) == nil ? "Open audition round" : "View submitted choices",
                          systemImage: "checkmark.circle") { Task { await desk.open(ballot) } }
                     .buttonStyle(.borderedProminent).foregroundStyle(Color.ink).disabled(desk.busy)
                   Text((castingRole.map { $0 + " is part of this episode ballot. " } ?? "") +
-                    "Play a sample in full to select it. Confirm all roles together.")
+                    "Select a voice or recast each role. Confirm once for the round.")
                     .font(.subheadline)
-                  Button("Open comparison and notes", systemImage: item.icon) { openProject(media) }
-                  Text("Use Queue saved ballot and notes for comparison feedback only. Back sends nothing.")
-                    .font(.footnote).foregroundStyle(.secondary)
                 } else {
                   Button("Open casting comparison", systemImage: item.icon) { openProject(media) }
                     .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)

@@ -509,7 +509,9 @@ struct DeskArchive {
   private var keys: Set<String>
   private let library: String
 
-  init(_ library: String, stored: String) {
+  private let automatic: Set<String>
+  init(_ library: String, stored: String, automatic: Set<String> = []) {
+    self.automatic = automatic
     self.library = library
     keys = Set(stored.split(separator: ",").map(String.init))
   }
@@ -519,10 +521,17 @@ struct DeskArchive {
     return DeskStore.hash(Data(fields.map { "\($0.utf8.count):\($0)" }.joined().utf8))
   }
 
-  func contains(_ id: String, _ revision: Int) -> Bool { keys.contains(key(id, revision)) }
+  func contains(_ id: String, _ revision: Int) -> Bool {
+    let token = key(id, revision)
+    return keys.contains(token) || (automatic.contains(id) && !keys.contains("+" + token))
+  }
   func contains(_ item: DeskItem) -> Bool { contains(item.id, item.revision) }
   func toggling(_ item: DeskItem) -> String {
-    keys.symmetricDifference([key(item.id, item.revision)]).sorted().joined(separator: ",")
+    let token = key(item.id, item.revision)
+    var values = keys.subtracting([token, "+" + token])
+    values.insert(contains(item) ? "+" + token : token)
+    if !automatic.contains(item.id) && contains(item) { values.remove("+" + token) }
+    return values.sorted().joined(separator: ",")
   }
 
   func hidden(_ items: [DeskItem], assigned: Set<String>) -> [DeskItem] {

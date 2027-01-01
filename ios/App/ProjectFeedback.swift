@@ -134,6 +134,11 @@ extension EditTimeline {
             let ballot = try CastingBallot.read(self)
             index["casting"] = try JSONSerialization.jsonObject(with: encoder.encode(ballot))
             lines += ["## Casting · " + casting.role, ""]
+            if let count = ballot.newVoices {
+                lines += ["Recast with \(count) new voices. Carry forward shortlisted voices and notes.", ""]
+            } else if ballot.cloneIfLocal == true {
+                lines += ["Review clone eligibility if the selected voice is local. No upload or order.", ""]
+            }
             for row in ballot.choices {
                 let status = row.status == .unrated ? "Undecided" : row.status.title
                 lines.append("- \(row.label) · \(status)" + (row.reason.isEmpty ? "" : " — " + row.reason))

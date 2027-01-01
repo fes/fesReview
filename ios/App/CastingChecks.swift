@@ -14,6 +14,16 @@ extension TimelinePlayer {
             let original = try CastingBallot.read(project)
             var count = 0
             if let v = round.voices {
+                var draft = original
+                if let row = draft.choice(project.shots[v].takes[0]) {
+                    draft.decideVoice(row.id, group: row.shot_id, recast: 6, keep: true)
+                    guard draft.newVoices == 5 else { throw ReviewError("Recast capacity failed.") }
+                    draft.decideVoice(row.id, group: row.shot_id)
+                    draft.decideVoice(row.id, group: row.shot_id, clone: true)
+                    guard draft.newVoices == nil, draft.cloneIfLocal == true,
+                          draft.choice(project.shots[v].takes[0])?.status == .select
+                    else { throw ReviewError("Final selection failed.") }
+                }
                 for i in project.shots[v].takes.indices {
                     audio.play([i], in: project, round: round, cue: round.timed ? 1 : nil)
                     for _ in 0..<60 {

@@ -95,6 +95,64 @@ struct DeskCheckpoint {
     }
   }
 
+  // New single-edition rounds use the existing immutable checkpoint and outbox.
+  var usesRounds: Bool {
+    kind == .cast && (prompts.first?.id.hasPrefix("vr") == true ||
+      (!item.refs.isEmpty && item.refs.count == prompts.count &&
+       !prompts.contains { $0.text.range(of: #"^E[0-9]+ · "#, options: .regularExpression) != nil }))
+  }
+
+  struct VoiceDecision: Codable, Equatable {
+    var select: String?
+    var clone: Bool?
+    var keep: [String:String]?
+    var new: Int?
+    var direction: String?
+    static var recast: Self { Self(keep: [:], new: 3, direction: "") }
+  }
+
+  func roundResponse(_ decisions: [String:VoiceDecision], played: Set<String>) ->
+    (text: String, anchor: [String:String])? {
+    guard kind == .cast, Set(decisions.keys) == Set(prompts.map(\.id)) else { return nil }
+    var lines = [String]()
+    var picks = [String:String]()
+    for role in prompts {
+      guard let choice = decisions[role.id] else { return nil }
+      let options = voices(role.id)
+      if let code = choice.select, let clone = choice.clone {
+        guard choice.keep == nil, choice.new == nil, choice.direction == nil,
+              let take = options.first(where: { $0.code == code }), played.contains(take.id) else { return nil }
+        picks[role.id] = code
+        lines.append(role.text + " · Select " + take.summary + (clone ? " · Request clone review if local" : ""))
+      } else {
+        guard choice.select == nil, choice.clone == nil, let keep = choice.keep,
+              let count = choice.new, count > 0, count <= 6 - keep.count,
+              let direction = choice.direction, direction.unicodeScalars.count <= 400 else { return nil }
+        let carried = options.filter { keep.keys.contains($0.code) }
+        guard carried.count == keep.count, carried.allSatisfy({ played.contains($0.id) }),
+              keep.values.allSatisfy({ $0.unicodeScalars.count <= 240 }) else { return nil }
+        var line = role.text + " · Recast · " + String(count) + " new"
+        for voice in carried {
+          let note = keep[voice.code] ?? ""
+          line += "\nKeep " + voice.summary + (note.isEmpty ? "" : " — " + note)
+        }
+        if !direction.isEmpty { line += "\n" + direction }
+        lines.append(line)
+      }
+    }
+    let recast = picks.count != prompts.count
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    guard let bytes = try? encoder.encode(["round": decisions]), bytes.count <= 4000,
+          let payload = String(data: bytes, encoding: .utf8) else { return nil }
+    var fields = recast ? [:] : picks
+    fields["checkpointV1"] = item.id
+    fields["outcome"] = recast ? "changes" : "verify"
+    fields[recast ? "recastV1" : "voiceRound"] = payload
+    let text = lines.joined(separator: "\n")
+    return text.unicodeScalars.count <= 4000 ? (text, fields) : nil
+  }
+
   struct Answer: Codable, Equatable {
     var outcome = ""
     var text = ""
@@ -103,6 +161,7 @@ struct DeskCheckpoint {
     var viewed = Set<String>()
     var marks: [Int] = []
     var recast: [String: String]?
+    var round: [String: VoiceDecision]?
 
     @discardableResult
     mutating func normalizeMarks(duration: Double) -> Bool {
@@ -168,6 +227,7 @@ struct DeskCheckpoint {
   }
 
   func response(_ answer: Answer, played: Set<String>) -> (text: String, anchor: [String: String])? {
+    if let round = answer.round { return roundResponse(round, played: played) }
     if answer.outcome == "recast" {
       guard let rows = recastSummary(answer, played: played), let choices = answer.recast else { return nil }
       let encoder = JSONEncoder()
@@ -285,7 +345,7 @@ struct CheckpointReview: View {
         } else if !desk.canReviewCheckpoint(item) {
           Text("Use the paired owner device with production and audio access.")
         } else if let form = DeskCheckpoint(item) {
-          if !item.details.isEmpty { Text(item.details) }
+          if !item.details.isEmpty && !form.usesRounds { Text(item.details) }
           if draftIssue {
             Text("Couldn’t save your draft. Keep this review open and retry.").foregroundStyle(.orange)
             Button("Retry save") { saveDraft() }
@@ -415,14 +475,22 @@ struct CheckpointReview: View {
         disposition(prompt.id)
       }
     case .cast:
+      if form.usesRounds {
+        Text("Listen in full to select a voice. Choose Recast to keep favorites and add new voices, up to six total per role.")
+          .font(.subheadline)
+      } else {
       Text(answer.outcome.isEmpty || answer.outcome == "verify"
         ? "Play a sample in full to unlock Choose. You can change a choice until you submit the ballot."
         : answer.outcome == "recast" ? "Compare the samples here. Choose the roles to recast below."
         : "No choices will be sent. Select Accept my choices below to choose voices again.")
         .font(.subheadline).foregroundStyle(.secondary)
+      }
       BallotVoices(form: form, desk: desk, player: player, answer: $answer)
         .id(draftFile)
     }
+    if form.usesRounds {
+      roundSummary(form)
+    } else {
     Divider()
     if form.independent {
       Toggle("I reviewed this independently", isOn: $answer.independent)
@@ -484,6 +552,37 @@ struct CheckpointReview: View {
     } else {
       standardSubmit(form)
     }
+  }
+
+  }
+
+  @ViewBuilder private func roundSummary(_ form: DeskCheckpoint) -> some View {
+    let choices = answer.round ?? [:]
+    let result = form.roundResponse(choices, played: player.completed)
+    let recasting = choices.values.contains { $0.new != nil }
+    Divider()
+    ForEach(form.prompts) { role in
+      let choice = choices[role.id]
+      let chosen = form.voices(role.id).first { $0.code == choice?.select }
+      let kept = (choice?.keep ?? [:]).keys.sorted().joined(separator: ", ")
+      let detail = chosen.map { "Selected · " + $0.label } ??
+        (choice?.new.map { kept.isEmpty ? "Recast · \($0) new" : "Keep \(kept) · \($0) new" } ?? "Undecided")
+      LabeledContent(role.text, value: detail)
+    }
+    if result == nil {
+      Text(choices.count < form.prompts.count ? "Decide each role before sending." :
+        "Replay selected and shortlisted voices in full. Check that notes fit the limits.").font(.footnote)
+    }
+    Button(recasting ? "Confirm round" : "Confirm selections") { confirmingCast = true }
+      .buttonStyle(.borderedProminent).disabled(result == nil)
+      .alert("Finish this round?", isPresented: $confirmingCast) {
+        Button("Send round") { submit() }
+        Button("Keep editing", role: .cancel) {}
+      } message: {
+        Text((result?.text ?? "") + "\nSelections are final." +
+          (recasting ? " This round will be archived. Only recast roles return." : "") +
+          " No recording, upload, cloning or spending is authorized.")
+      }
   }
 
   @ViewBuilder private func exceptionSummary(_ code: String) -> some View {
@@ -693,8 +792,61 @@ private struct BallotVoices: View {
   }
 
   private func restoreFocus() {
-    let selected = slate.firstIndex { $0.code == answer.picks[role.id] }
+    let selected = slate.firstIndex { $0.code == (decision?.select ?? answer.picks[role.id]) }
     select(selected ?? 0, start: false)
+  }
+
+  private var decision: DeskCheckpoint.VoiceDecision? { answer.round?[role.id] }
+
+  private func update(_ choice: DeskCheckpoint.VoiceDecision) {
+    var all = answer.round ?? [:]
+    all[role.id] = choice
+    answer.round = all
+  }
+
+  @ViewBuilder private func roundControls(_ voice: DeskCheckpoint.Voice, _ heard: Bool) -> some View {
+    let current = decision
+    let chosen = current?.select == voice.code
+    let keep = current?.keep ?? [:]
+    let carried = keep[voice.code] != nil
+    HStack {
+      Button(chosen ? "Selected " + voice.label : "Select " + voice.label) {
+        update(.init(select: voice.code, clone: false))
+      }.disabled(!heard || chosen).buttonStyle(.borderedProminent)
+      Button("Recast") { update(.recast) }.disabled(current?.new != nil).buttonStyle(.bordered)
+    }
+    if chosen {
+      Toggle("Request an ElevenLabs clone review if local", isOn: Binding(
+        get: { current?.clone == true },
+        set: { update(.init(select: voice.code, clone: $0)) }))
+      Text("Optional. Production checks eligibility and rights before any upload.").font(.footnote)
+    }
+    if var draft = current, let count = draft.new {
+      Toggle("Shortlist " + voice.label, isOn: Binding(
+        get: { carried },
+        set: { value in
+          var next = keep
+          if value { next[voice.code] = "" } else { next.removeValue(forKey: voice.code) }
+          draft.keep = next
+          draft.new = min(count, 6 - next.count)
+          update(draft)
+        })).disabled(!carried && (!heard || keep.count >= 5))
+      if carried {
+        TextField("Refine " + voice.label + " (optional)", text: Binding(
+          get: { keep[voice.code] ?? "" },
+          set: { draft.keep?[voice.code] = $0; update(draft) }), axis: .vertical)
+          .textFieldStyle(.roundedBorder)
+        if (keep[voice.code]?.unicodeScalars.count ?? 0) > 240 { Text("Use up to 240 characters.").foregroundStyle(.orange) }
+      }
+      Stepper("New voices: \(count)", value: Binding(get: { count }, set: {
+        draft.new = $0; update(draft)
+      }), in: 1...max(1, 6 - keep.count))
+      Text("\(keep.count) kept + \(count) new · \(keep.count + count) of 6").font(.footnote)
+      TextField("Direction for new voices (optional)", text: Binding(
+        get: { draft.direction ?? "" }, set: { draft.direction = $0; update(draft) }), axis: .vertical)
+        .textFieldStyle(.roundedBorder)
+      if (draft.direction?.unicodeScalars.count ?? 0) > 400 { Text("Use up to 400 characters.").foregroundStyle(.orange) }
+    }
   }
 
   private func choose(_ voice: DeskCheckpoint.Voice) {
@@ -705,7 +857,7 @@ private struct BallotVoices: View {
 
   var body: some View {
     let voices = slate
-    let voice = voices[focus]
+    let voice = voices[min(focus, voices.count - 1)]
     let chosen = answer.picks[role.id] == voice.code
     let heard = player.completed.contains(voice.id)
     let url = desk.file(voice.media.file)
@@ -719,7 +871,7 @@ private struct BallotVoices: View {
               roleIndex = i
               restoreFocus()
             } label: {
-              Label(prompt.text, systemImage: answer.picks[prompt.id] == nil ? "circle" : "checkmark.circle")
+              Label(prompt.text, systemImage: answer.picks[prompt.id] == nil && answer.round?[prompt.id] == nil ? "circle" : "checkmark.circle")
             }
           }
         } label: {
@@ -732,7 +884,9 @@ private struct BallotVoices: View {
         }.accessibilityHint("Switch roles")
       } else { Text(role.text).font(.headline) }
       VoiceStrip(labels: voices.map(\.label), focus: focus, playing: player.playing, status: {
-        voices[$0].code == answer.picks[role.id] ? .select : .unrated
+        let code = voices[$0].code
+        if form.usesRounds { return decision?.select == code ? .select : decision?.keep?[code] != nil ? .shortlist : .unrated }
+        return code == answer.picks[role.id] ? .select : .unrated
       }, heard: { player.completed.contains(voices[$0].id) }) { i in
         if focus == i && player.playing { player.pause() }
         else { select(i) }
@@ -754,6 +908,7 @@ private struct BallotVoices: View {
         Button("Return to first unheard part", systemImage: "arrow.uturn.backward") { player.resumeUnheard() }
       }
       Divider()
+      if form.usesRounds { roundControls(voice, heard) }
       HStack {
         if playAll && player.active != nil {
           Button("Stop queue", systemImage: "stop.fill") { select(focus, start: false) }
@@ -765,11 +920,13 @@ private struct BallotVoices: View {
           }.frame(minHeight: 44)
         }
         Spacer()
+        if !form.usesRounds {
         Button((chosen ? "Chosen " : "Choose ") + voice.label) { choose(voice) }
           .buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
           .accessibilityLabel("Choose sample " + voice.summary + " for " + role.text)
           .accessibilityAddTraits(chosen ? .isSelected : [])
           .disabled(!heard || chosen || (!answer.outcome.isEmpty && answer.outcome != "verify"))
+        }
       }
     }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 16))
       .onAppear { restoreFocus() }

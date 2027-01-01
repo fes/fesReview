@@ -584,6 +584,12 @@
         guard nextStep(for: parent, at: Date())?.button == "Open production details",
               !checkpointOpen(mix), notes.count == 1, doc?.assigned(notes, author: Self.author).isEmpty == true
         else { throw ReviewError("A failed handoff introduced an owner action.") }
+        var timing = returned
+        timing.productionWork = [parent.id: .init(kind: .mix, state: .claimed, due: 20,
+          overrunCue: "C-E01-S01-001")]
+        doc = try DeskStore.manifest(JSONEncoder().encode(timing))
+        guard nextStep(for: parent, at: .now) == nil, productionPhase(parent, at: .now) == .stalled
+        else { throw ReviewError("A closed checkpoint hid the current timing controls.") }
       }
       for phase in [ExecutionSummary.Phase.operatorWork, .verify, .reconcile, .retry] {
         let report = ExecutionSummary(revision: parent.revision, phase: phase,

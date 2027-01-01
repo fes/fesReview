@@ -404,7 +404,8 @@ extension ProductionDesk {
       }
       if matches.count == 1 { target = matches[0] }
     }
-    if target.map({ doc.requests[$0.id]?.state != .action }) ?? true, let sound = doc.soundReview(for: item) {
+    let live = target.map { doc.requests[$0.id]?.state == .action } ?? false
+    if !live, let sound = doc.soundReview(for: item) {
       if let event = soundEvent(sound) {
         return DeskNextStep(lane: .sent, status: transferStatus(event),
           detail: "Your sound choices are saved.", target: sound)
@@ -419,25 +420,27 @@ extension ProductionDesk {
     // Stale ticket state must not obscure a stopped worker or suggest that
     // someone should send another request. Preserve actual assignments,
     // scoped specialist controls, saved returns and storyboard playback.
-    if let step = doc.productionStep(item), step.reportsWorker,
-       target.map({ doc.requests[$0.id]?.state != .action }) ?? true,
-       work?.reviewCard == nil, work?.shotStage == nil, work?.dispatchStage == nil,
-       work?.overrunCue == nil, work?.preview == nil, work?.boardReview == nil,
-       work?.reviewerAction != true || work?.isArchive == true,
-       doc.steps?[item.id]?.assignment == nil, doc.artworkReviews?[item.id] == nil,
-       doc.pictureDispatch?[item.id] == nil {
-      if let key = work?.key, let event = workEvent(item, key: key) {
-        return DeskNextStep(lane: step.display(at: date), status: step.productionReport,
-          detail: "Earlier request · " + transferStatus(event), target: item)
+    let assignment = doc.steps?[item.id]?.assignment
+    if !live, let step = doc.productionStep(item) {
+      // The same rules apply with or without a historical checkpoint link.
+      guard work?.reviewCard == nil, work?.shotStage == nil, work?.dispatchStage == nil,
+            work?.overrunCue == nil, work?.preview == nil, work?.boardReview == nil,
+            work?.reviewerAction != true || work?.isArchive == true,
+            assignment?.mobile == nil, assignment?.generation == nil, assignment?.deliveryKey == nil,
+            doc.artworkReviews?[item.id] == nil, doc.pictureDispatch?[item.id] == nil
+      else { return nil }
+      if step.reportsWorker && (assignment == nil || work?.isArchive == true) {
+        if let key = work?.key, let event = workEvent(item, key: key) {
+          return DeskNextStep(lane: step.display(at: date), status: step.productionReport,
+            detail: "Earlier request · " + transferStatus(event), target: item)
+        }
+        return .progress(step, for: item, at: date)
       }
-      return .progress(step, for: item, at: date)
     }
-    if let work, work.isArchive, work.state == .queued, (!review || target != nil), work.reviewCard == nil,
-       target.map({ doc.requests[$0.id]?.state != .action }) ?? true {
+    if !live, let work, work.isArchive, work.state == .queued, (!review || target != nil), work.reviewCard == nil {
       return DeskNextStep(lane: .queued, status: work.archiveTitle, detail: work.archiveDetail, target: item)
     }
     if let card = target {
-      let live = doc.requests[card.id]?.state == .action
       let receipt = card.isCheckpoint ? checkpointEvent(card) : notes.first {
         $0.library == doc.id && $0.item == card.id && $0.revision == card.revision &&
         $0.author == Self.author && $0.action == "decision" && !rejectedDecision($0)
@@ -462,11 +465,6 @@ extension ProductionDesk {
         default: detail = "Review the material and submit your decision."
         }
         return DeskNextStep(lane: .review, status: title, detail: detail, target: card)
-      }
-      if doc.steps?[item.id]?.assignment?.mobile != nil ||
-         doc.steps?[item.id]?.assignment?.generation != nil || doc.pictureDispatch?[item.id] != nil ||
-         doc.artworkReviews?[item.id] != nil || work?.reviewCard != nil {
-        return nil
       }
       if card.isCheckpoint, let step, step.revision == item.revision, step.phase != .review {
         return .progress(step, for: item, at: date)

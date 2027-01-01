@@ -102,6 +102,14 @@ struct DeskCheckpoint {
        !prompts.contains { $0.text.range(of: #"^E[0-9]+ · "#, options: .regularExpression) != nil }))
   }
 
+  var roundTitle: String {
+    if let id = prompts.first?.id, id.hasPrefix("vr"),
+       let number = Int(id.dropFirst(2).prefix(while: { $0.isNumber })), number > 0 {
+      return "Current voice auditions · Round \(number)"
+    }
+    return "Current voice auditions · Round 1"
+  }
+
   struct VoiceDecision: Codable, Equatable {
     var select: String?
     var clone: Bool?
@@ -328,7 +336,7 @@ struct CheckpointReview: View {
             "Revision \(item.revision)"].joined(separator: " · "))
             .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
         }
-        Text(item.title).font(.title2.bold())
+        Text(saved == nil ? (desk.auditions.current[item.id] ?? item.title) : item.title).font(.title2.bold())
         if let event = saved {
           Label(desk.transferStatus(event), systemImage: "tray").font(.headline)
           if DeskCheckpoint(item)?.kind == .exception, let code = event.anchor["outcome"] {

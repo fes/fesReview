@@ -15,6 +15,72 @@ struct DeskScope: Hashable {
   }
 }
 
+// Compute filing from the checked manifest. Never edit an item, its ID or its response.
+struct DeskAuditionIndex {
+  private(set) var current: [String: String] = [:]
+  private(set) var earlier = Set<String>()
+
+  private struct Role: Hashable {
+    let scope: DeskScope
+    let revision: Int
+    let name: String
+  }
+
+  init(items: [DeskItem] = [], requests: [String: DeskRequest] = [:]) {
+    let packages = items.filter { $0.kind == "casting" }
+    let byID = Dictionary(packages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var roles = Set<Role>()
+    var protected = Set<String>()
+    var prior: [(DeskItem, Set<Role>)] = []
+    for item in items where item.isCheckpoint {
+      guard let form = DeskCheckpoint(item), form.kind == .cast, let work = requests[item.id] else { continue }
+      let ids = [item.id] + item.refs
+      if work.state == .action || work.state == .waiting { protected.formUnion(ids) }
+      if work.state == .history && work.label == "Archived audition round" {
+        earlier.formUnion(ids)
+      }
+      guard form.usesRounds else { continue }
+      let scope = DeskScope(item)
+      let cast = Set(form.prompts.map { Role(scope: scope, revision: item.revision, name: $0.text) })
+      guard cast.count == form.prompts.count, item.refs.isEmpty ||
+        (item.refs.count == cast.count && item.refs.allSatisfy({ id in
+          guard let pack = byID[id] else { return false }
+          return DeskScope(pack) == scope && pack.revision == item.revision
+        })) else { continue }
+      if work.state == .action {
+        for id in ids { current[id] = form.roundTitle }
+      }
+      if work.state == .history && work.label == "Prior checkpoint · See current work" {
+        prior.append((item, cast))
+      } else if work.state == .action || work.state == .history {
+        roles.formUnion(cast)
+        if work.state == .history && work.label != "Archived audition round" {
+          protected.formUnion(item.refs)
+        }
+      }
+    }
+    for (item, cast) in prior where cast.isSubset(of: roles) {
+      earlier.formUnion([item.id] + item.refs)
+    }
+    // Pre-ballot A/B guides have no links. Match the legacy publisher's exact
+    // media and work labels plus role and edition. Never infer from the item title.
+    let suffix = " · Voice audition"
+    for pack in packages where requests[pack.id]?.state == .library {
+      guard requests[pack.id]?.label == "Compare voices A and B", pack.media.count == 1,
+            let media = pack.media.first, media.label.hasSuffix(suffix), media.file.hasSuffix(".zip")
+      else { continue }
+      let role = String(media.label.dropLast(suffix.count))
+      if roles.contains(Role(scope: DeskScope(pack), revision: pack.revision, name: role)) {
+        earlier.insert(pack.id)
+      }
+    }
+    earlier.subtract(protected)
+    for id in earlier where requests[id]?.state == .action || requests[id]?.state == .waiting {
+      earlier.remove(id)
+    }
+  }
+}
+
 struct DeskEpisode: Identifiable {
   let scope: DeskScope
   let current, history: [DeskItem]
@@ -460,7 +526,7 @@ extension ProductionDesk {
         switch DeskCheckpoint(card)?.kind {
         case .mix: detail = "Play the full recording, then submit your assessment."
         case .exception: detail = "Choose an outcome and include a note."
-        case .cast: detail = card.title
+        case .cast: detail = auditions.current[card.id] ?? card.title
         case .cuts: detail = "Compare the images and mark each cut before submitting."
         default: detail = "Review the material and submit your decision."
         }

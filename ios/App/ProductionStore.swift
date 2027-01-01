@@ -1968,8 +1968,10 @@ final class ProductionDesk: ObservableObject {
     UserDefaults.standard.set(value, forKey: key)
     return value
   }
+  private(set) var auditions = DeskAuditionIndex()
   @Published var doc: DeskManifest? {
     didSet {
+      auditions = DeskAuditionIndex(items: doc?.visibleItems ?? [], requests: doc?.requests ?? [:])
       if productionSystemScope != nil, !systemReportScopeIsCurrent { clearProductionSystem() }
     }
   }

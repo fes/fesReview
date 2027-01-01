@@ -140,13 +140,7 @@ struct DeskHome: View {
   @AppStorage("desk.personalArchive.v1") private var storedArchive = ""
   @State private var visibleArchives: Set<String> = []
   private var archive: DeskArchive {
-    guard let doc = desk.doc else { return DeskArchive(libraryID, stored: storedArchive) }
-    let archived = Set((doc.work ?? []).filter {
-      $0.state == .history && $0.label == "Archived audition round"
-    }.map(\.item))
-    let ids = doc.items.filter { archived.contains($0.id) && DeskCheckpoint($0)?.kind == .cast }
-      .flatMap { [$0.id] + $0.refs }
-    return DeskArchive(libraryID, stored: storedArchive, automatic: Set(ids))
+    DeskArchive(libraryID, stored: storedArchive, automatic: desk.auditions.earlier)
   }
   @State private var arranging = false
   @State private var filter = ""
@@ -1055,7 +1049,14 @@ struct DeskHome: View {
       HStack(spacing: 14) {
         Image(systemName: item.icon).frame(width: 26)
         VStack(alignment: .leading, spacing: 4) {
-          Text(item.title).font(.headline).foregroundStyle(.white)
+          if let title = desk.auditions.current[item.id] {
+            Label(title, systemImage: "waveform").font(.subheadline.bold()).foregroundStyle(Color.accent)
+          } else if desk.auditions.earlier.contains(item.id) {
+            Label("Earlier audition", systemImage: "clock.arrow.circlepath").font(.subheadline.bold())
+          }
+          if desk.auditions.current[item.id] == nil || item.kind == "casting" {
+            Text(item.title).font(.headline).foregroundStyle(.white)
+          }
           if let next = desk.nextStep(for: item, at: activityTime) {
             DeskStepLabel(lane: next.lane, status: next.status, detail: next.detail, compact: true)
           } else if item.isCheckpoint, let saved = desk.checkpointEvent(item) {

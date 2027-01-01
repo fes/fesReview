@@ -143,6 +143,7 @@ struct CastingView: View {
     let round: CastingRound
     let close: () -> Void
     var submit: (() -> Void)? = nil
+    var historical = false
     @StateObject private var audio = CastingAudio()
     @Environment(\.scenePhase) private var phase
     @State private var ballot: CastingBallot?
@@ -329,14 +330,15 @@ struct CastingView: View {
                     Text("Casting · " + p.project.locationLabel).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                FeedbackButton(p: p, beforeOpen: audio.stop)
+                if !historical { FeedbackButton(p: p, beforeOpen: audio.stop) }
             }.padding(.horizontal, 6)
             ScrollView {
                 VStack(spacing: 14) {
-                    if !round.characters.isEmpty { descriptions }
-                    if let group = round.looks { gallery(group) }
+                    if historical { Label("Earlier audition · Listen only", systemImage: "clock.arrow.circlepath") }
+                    if !round.characters.isEmpty { descriptions.disabled(historical) }
+                    if let group = round.looks { gallery(group).disabled(historical) }
                     if let group = round.voices { listening(group) }
-                    summary
+                    if !historical { summary }
                 }.frame(maxWidth: 840).padding(12).frame(maxWidth: .infinity)
             }.disabled(restoring)
         }
@@ -655,7 +657,7 @@ struct CastingView: View {
             }
             transport
             Divider()
-            voiceDecisions(group, audio.focus)
+            if !historical { voiceDecisions(group, audio.focus) }
         }.padding(12).background(Color.panel, in: RoundedRectangle(cornerRadius: 16))
     }
 

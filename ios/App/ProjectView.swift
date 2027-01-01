@@ -35,6 +35,7 @@ struct ProjectView: View {
     @ObservedObject var p: TimelinePlayer
     @Binding var opening: Bool
     var connected = false
+    var historical = false
     let close: (EditTimeline?) -> Void
     @Environment(\.scenePhase) private var phase
     @State private var wipe = 0.5
@@ -54,7 +55,7 @@ struct ProjectView: View {
 
     var body: some View {
         if let round = p.project.casting {
-            CastingView(p: p, round: round, close: { finish() }, submit: connected ? { finish(.submit) } : nil).onAppear { opening = false }
+            CastingView(p: p, round: round, close: { finish() }, submit: connected && !historical ? { finish(.submit) } : nil, historical: historical).onAppear { opening = false }
         } else {
             timeline
         }

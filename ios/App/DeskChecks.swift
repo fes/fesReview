@@ -876,6 +876,7 @@
       guard let ensemble = DeskCheckpoint(item("cast", ["lead", "guest"], ["lead-7","guest-B"])) else {
         throw ReviewError("Missing role comparison.")
       }
+      try checkOlderAuditions()
       let second = item("cast", ["vr2_r001"], ["vr2_r001-A"])
       let history = DeskArchive("fixture", stored: "", automatic: [second.id])
       let restored = DeskArchive("fixture", stored: history.toggling(second), automatic: [second.id])
@@ -1400,6 +1401,35 @@
         TakeSequence.group(lines, heard: [], fits: [1,2,3], choices: decisions).numbers.isEmpty
       else { throw ReviewError("Group acceptance lost its playback scope.") }
     }
+    private func checkOlderAuditions() throws {
+      let digest = String(repeating: "b", count: 64)
+      func pack(_ id: String, _ label: String = "Guide · Voice audition", _ episode: String = "E01") -> DeskItem {
+        DeskItem(id: id, subject: id, title: "Same title", kind: "casting", show: "Example", season: "",
+          episode: episode, details: "", revision: 1, refs: [], blocks: [], questions: nil, decisionMode: nil,
+          media: [.init(file: digest + ".zip", label: label)], reviewAccess: nil)
+      }
+      func card(_ id: String, _ ref: String) -> DeskItem {
+        DeskItem(id: id, subject: id, title: "Same title", kind: "direction", show: "Example", season: "",
+          episode: "E01", details: "", revision: 1, refs: [ref],
+          blocks: [.init(id: "checkpointV1", text: "cast"), .init(id: "r001", text: "Guide")],
+          questions: nil, decisionMode: nil, media: [.init(file: digest + ".wav", label: "r001-A")], reviewAccess: nil)
+      }
+      let old = String(repeating: "a", count: 64)
+      let all = [pack("trial"), pack("prior"), pack("new"), pack("brief", "Guide · Character brief"),
+                 pack("other", "Guide · Voice audition", "E02"), pack("pending"), card(old, "prior"), card(digest, "new")]
+      var requests = [String: DeskRequest]()
+      for row in all {
+        requests[row.id] = DeskRequest(item: row.id, label: "Compare voices A and B", state: .library)
+      }
+      requests["pending"] = .init(item: "pending", label: "Compare voices A and B", state: .action)
+      requests[old] = .init(item: old, label: "Prior checkpoint · See current work", state: .history)
+      requests[digest] = .init(item: digest, label: "Choose", state: .action)
+      let index = DeskAuditionIndex(items: all.reversed(), requests: requests)
+      guard index.current["new"] == "Current voice auditions · Round 1",
+            index.earlier == [old, "trial", "prior"], index.current.count == 2
+      else { throw ReviewError("Wrong audition round, role or episode archived.") }
+    }
+
     private func checkArchivedForms(_ sample: DeskManifest) throws {
       guard FeedbackLink.Pairing.normalize("  0123456789abcdef1234 ") == "0123456789ABCDEF1234",
         FeedbackLink.Pairing.normalize("untrusted") == nil

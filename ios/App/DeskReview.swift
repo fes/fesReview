@@ -911,12 +911,19 @@ struct DeskReview: View {
               DisclosureGroup("AI data access") { accessPanel }.font(.subheadline)
             } else { accessPanel }
           }
-          if !item.isEvidence && !item.details.isEmpty { Text(item.details).foregroundStyle(.secondary) }
+          if let title = desk.auditions.current[item.id] {
+            Label(title, systemImage: "waveform").font(.headline).foregroundStyle(Color.accent)
+          } else if desk.auditions.earlier.contains(item.id) {
+            Label("Earlier audition · For reference only", systemImage: "clock.arrow.circlepath").font(.headline)
+          } else if !item.isEvidence && !item.details.isEmpty { Text(item.details).foregroundStyle(.secondary) }
           if !item.isEvidence && !item.blocks.isEmpty { script }
           if let media {
             if ["zip", "fesrev"].contains(ext) {
               if item.kind == "casting" {
-                if let ballot = castingBallot {
+                if desk.auditions.earlier.contains(item.id) {
+                  Button("Listen to earlier audition", systemImage: item.icon) { openProject(media) }
+                  Text("Use the current round in My Work to choose voices.").font(.subheadline)
+                } else if let ballot = castingBallot {
                   Button(desk.checkpointEvent(ballot) == nil ? "Open audition round" : "View submitted choices",
                          systemImage: "checkmark.circle") { Task { await desk.open(ballot) } }
                     .buttonStyle(.borderedProminent).foregroundStyle(Color.ink).disabled(desk.busy)
@@ -988,7 +995,9 @@ struct DeskReview: View {
               Text(status).font(.caption.bold()).foregroundStyle(.secondary)
             }
           } else if item.kind == "casting" && item.decisionMode == nil {
-            if let ballot = castingBallot {
+            if desk.auditions.earlier.contains(item.id) {
+              Text("Earlier audition").font(.caption)
+            } else if let ballot = castingBallot {
               Button(desk.checkpointEvent(ballot) == nil ? "Choose voices" : "View choices") {
                 Task { await desk.open(ballot) }
               }.disabled(desk.busy)
@@ -1087,7 +1096,8 @@ struct DeskReview: View {
         isPresented: Binding(get: { player != nil }, set: { if !$0 { player = nil } })
       ) {
         if let player {
-          ProjectView(p: player, opening: $opening, connected: true) { saved in
+          ProjectView(p: player, opening: $opening, connected: true,
+                      historical: desk.auditions.earlier.contains(item.id)) { saved in
             if let saved { returnFeedback(saved) } else { self.player = nil }
           }
           .disabled(opening)
@@ -1778,7 +1788,7 @@ struct DeskReview: View {
 
 extension ProductionDesk {
   func queueFeedback(_ project: EditTimeline, for item: DeskItem, library: String) async throws {
-    guard library == doc?.id, doc?.items.contains(item) == true else { throw ReviewError("Reopen this edition.") }
+    guard !auditions.earlier.contains(item.id), library == doc?.id, doc?.items.contains(item) == true else { throw ReviewError("Reopen this edition.") }
     let transfer = BackgroundTransfer.hold("Queue project feedback")
     defer { transfer.finish() }
     let export = try await Task.detached { try project.exportFeedback() }.value
@@ -1786,7 +1796,7 @@ extension ProductionDesk {
     #if REVIEW_SMOKE && targetEnvironment(simulator)
     afterFeedbackExport?()
     #endif
-    guard library == doc?.id, doc?.items.contains(item) == true, doc?.isArchived(item) == false else {
+    guard !auditions.earlier.contains(item.id), library == doc?.id, doc?.items.contains(item) == true, doc?.isArchived(item) == false else {
       throw ReviewError("The edition changed. Saved feedback stays on this device.")
     }
     let name = export.sha256 + ".zip"
@@ -1795,7 +1805,7 @@ extension ProductionDesk {
     try await Task.detached {
       try ProductionDesk.storeFeedback(export.url, hash: export.sha256, at: target, damaged: damaged)
     }.value
-    guard library == doc?.id, doc?.items.contains(item) == true, doc?.isArchived(item) == false else {
+    guard !auditions.earlier.contains(item.id), library == doc?.id, doc?.items.contains(item) == true, doc?.isArchived(item) == false else {
       throw ReviewError("Reopen this edition. Saved feedback stays on this device.")
     }
     try add(item, action: "snapshot", text: "Project feedback", anchor: ["project": project.id], attachments: [name])

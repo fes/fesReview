@@ -193,6 +193,8 @@ My Work shows a single summary for each episode with outstanding work, ordered b
 
 Tap a section heading to collapse or expand its rows. This device remembers each section separately in each library. Counts stay visible when a section is collapsed. Use separate libraries for distinct audiences.
 
+**Current voice auditions** identifies the round accepting decisions and its linked role comparisons. Older linked rounds and matching legacy A/B guides move into **Show archived**. Use **Listen to earlier audition** for playback. This does not reopen voting or change saved responses. Unlinked character briefs stay in the library.
+
 Use the archive box beside an episode item or swipe left to put it away on this device. Open **Show archived** at the top of the episode to see the items and restore one with **Unarchive**. The switch appears when there are hidden items. Open requests, production recovery and notes remain available. A new revision is visible by default. Hiding a copy never sends feedback, changes the shared library or cancels production.
 
 To move whole sections, select **My Work**, **Browse** or **Notes**, then **… → Reorder Categories**. Drag the handles and tap **Done**, or **Cancel** to discard the draft. Each tab keeps its own order for this library on this device. Searches leave hidden categories in their saved positions. New categories appear at the end of a custom order. **Restore Default Order → Done** resets the current tab and keeps collapsed sections closed.

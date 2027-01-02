@@ -2138,6 +2138,8 @@
       guard let episode = DeskEpisode.collect(owner, notes).first, let row = episode.redoSource else {
         throw ReviewError("Missing episode scope.")
       }
+      let dialogue = EpisodeFlow.RedoDraft.dialogue(["Missing", "Reader · Intro", "Pilot · Yes", "Guide · Yes", "Guide · "])
+      guard dialogue.map(\.words) == ["Intro"] else { throw ReviewError("Ambiguous line offered for replacement.") }
       let changes = EpisodeFlow.RedoDraft(kind: .cast, library: owner.id, device: device,
         edition: episode.edition, source: row, names: [])
       let request = try redoFeedback(changes, targets: ["Pilot", "Guide"], note: "More energy")

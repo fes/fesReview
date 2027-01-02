@@ -251,6 +251,21 @@ struct EpisodeFlow: View {
     let source: DeskItem
     let names: [String]
     var lines: [String] = []
+    struct Line: Identifiable {
+      let id: Int
+      let label, words: String
+    }
+    static func dialogue(_ lines: [String]) -> [Line] {
+      let parsed: [Line] = lines.enumerated().compactMap { offset, label in
+        guard let separator = label.range(of: " · "), separator.lowerBound > label.startIndex else { return nil }
+        let words = label[separator.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty, words.utf8.count <= 4000, words.rangeOfCharacter(from: .controlCharacters) == nil
+        else { return nil }
+        return Line(id: offset, label: label, words: words)
+      }
+      let counts = Dictionary(grouping: parsed, by: \.words)
+      return parsed.filter { counts[$0.words]?.count == 1 }
+    }
     var id: EpisodeRedo { kind }
   }
 
@@ -352,23 +367,27 @@ private struct RedoEditor: View {
           Section("Scene") { TextField("Scene number, title or timecode", text: $extra) }
         } else {
           Section {
+            let available = EpisodeFlow.RedoDraft.dialogue(draft.lines)
             Toggle("Replace one line of dialogue", isOn: $replaceLine)
-            if replaceLine {
-              if !draft.lines.isEmpty {
-                DisclosureGroup("Choose current dialogue") {
-                  ForEach(draft.lines.indices, id: \.self) { i in
-                    let line = draft.lines[i]
-                    Button(line) {
-                      if let separator = line.range(of: " · ") { extra = String(line[separator.upperBound...]) }
+              .disabled(available.isEmpty)
+              .onChange(of: replaceLine) { _, _ in extra = ""; replacement = "" }
+            if available.isEmpty {
+              Text("No unique dialogue lines available. Describe the change below.")
+            } else if replaceLine {
+              if !extra.isEmpty { LabeledContent("Current wording", value: extra) }
+              DisclosureGroup("Choose current dialogue") {
+                ForEach(available) { line in
+                  Button {
+                    if extra != line.words { extra = line.words; replacement = "" }
+                  } label: {
+                    HStack {
+                      Text(line.label)
+                      if extra == line.words { Image(systemName: "checkmark") }
                     }
-                  }
-                }
-              } else if draft.source.kind == "direction" {
-                DisclosureGroup("Current script") {
-                  ForEach(draft.source.blocks, id: \.id) { block in Text(block.text).textSelection(.enabled) }
+                  }.buttonStyle(.borderless)
+                    .accessibilityAddTraits(extra == line.words ? .isSelected : [])
                 }
               }
-              TextField("Exact current words, without the speaker", text: $extra, axis: .vertical)
             }
           } footer: {
             Text(replaceLine ? "Only one exact match can be changed in the new draft." :

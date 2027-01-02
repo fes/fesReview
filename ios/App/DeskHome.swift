@@ -904,6 +904,7 @@ struct DeskHome: View {
         if !group.scope.episode.isEmpty {
           EpisodeFlow(desk: desk, episode: group, doc: doc, due: Set(due.map(\.id)), date: activityTime)
             .id(scope)
+          EpisodeBudget(desk: desk, episode: group.scope).id("budget." + scope)
         }
         if !archived.isEmpty {
           Section {

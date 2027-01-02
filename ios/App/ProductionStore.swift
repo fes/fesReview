@@ -850,6 +850,7 @@ struct DeskStep: Codable {
 }
 
 struct DeskAdministration: Codable {
+  var episodeBudgets: EpisodeBudgets? = nil
   struct Scope: Codable, Identifiable { let id, title: String }
   struct Member: Codable, Identifiable {
     let id, user, label: String
@@ -1344,6 +1345,7 @@ struct DeskManifest: Codable {
     let ids = Set(hidden)
     return items.filter { !ids.contains($0.id) }
   }
+  var episodeChangesV1: EpisodePhaseReport? = nil
   var episodePhasesV1: EpisodePhaseReport? = nil
   var executionV1: [String: ExecutionSummary]? = nil
   // A route locates the review. Only the assignment and device permissions enable a decision.
@@ -3140,6 +3142,22 @@ extension ProductionDesk {
   func transferStatus(_ event: DeskEvent) -> String {
     guard event.library == doc?.id else { return "Reopen the original library to check delivery" }
     let delivered = received(event)
+    if delivered, event.action == "reopen", let kind = event.anchor["episodeRedo"],
+       let report = doc?.episodeChangesV1?.entries[event.id], let sha = report["sha256"],
+       let receipt = try? DeskStore.bytes(file("receipt-\(event.id).json")),
+       let proof = try? JSONDecoder().decode(DeskStore.Receipt.self, from: receipt),
+       proof.event == event.id, proof.sha256 == sha, doc?.acknowledgments?[event.id] == sha {
+      switch (kind, report["state"] ?? "") {
+      case ("cast", "sides"): return "Audition sides prepared · waiting for approved samples"
+      case ("script", "edited"): return "Line replaced in a private draft · original unchanged"
+      case ("script", "annotated"): return "Direction added to a private draft · needs editing"
+      case ("scene", "rendering"): return "Rendering private scene preview"
+      case ("scene", "rendered"): return "Silent scene preview rendered · original unchanged"
+      case (_, "target"): return "Check the exact name, line or scene and send a new request"
+      case (_, "held"): return "On hold · production must check access and source files"
+      default: break
+      }
+    }
     if let state = confirmedResult(event, delivered: delivered) {
       switch state {
       case .applied: return "Applied to this revision · reported by the library"

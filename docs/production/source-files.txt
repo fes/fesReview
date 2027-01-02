@@ -61,6 +61,8 @@ ios/App/DeskReview.swift
 ios/App/DeskStage.swift
 ios/App/DeskSystem.swift
 ios/App/DriveTransfers.swift
+ios/App/EpisodeBudget.swift
+ios/App/EpisodeFlow.swift
 ios/App/FesReviewApp.swift
 ios/App/IdeaChecks.swift
 ios/App/IdeaInbox.swift

@@ -179,8 +179,9 @@ enum EpisodeRedo: String, CaseIterable, Identifiable {
     let names = targets.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.sorted()
     guard Set(names).count == names.count else { throw ReviewError("Remove the repeated character name.") }
     guard clean.utf8.count <= 4000, names.count <= 64,
-          names.allSatisfy({ $0.utf8.count <= 200 && $0.rangeOfCharacter(from: .controlCharacters) == nil }),
-          (self == .script ? names.isEmpty && !clean.isEmpty : self == .scene ? names.count == 1 : !names.isEmpty)
+          names.allSatisfy({ $0.utf8.count <= (self == .script ? 4000 : 200) && $0.rangeOfCharacter(from: .controlCharacters) == nil }),
+          (self == .script ? names.count <= 1 && !clean.isEmpty &&
+            (names.isEmpty || (names.first != clean && clean.rangeOfCharacter(from: .newlines) == nil)) : self == .scene ? names.count == 1 : !names.isEmpty)
     else { throw ReviewError("Check the requested changes and remove duplicate names.") }
     let summary = ([label] + names + [clean]).filter { !$0.isEmpty }.joined(separator: "\n")
     return (summary, ["episodeRedo": rawValue, "targets": String(decoding: try JSONEncoder().encode(names), as: UTF8.self),
@@ -193,12 +194,12 @@ extension DeskEpisode {
     guard !scope.episode.isEmpty else { return nil }
     let scripts = current.filter { $0.kind == "direction" && $0.decisionMode == nil && !$0.isCheckpoint && !$0.isEvidence }
     let drafts = current.filter { $0.kind == "story" || $0.decisionMode == .draft }
-    return scripts.first ?? drafts.first ?? current.first
+    return current.first(where: { bases[$0.id] != nil }) ?? scripts.first ?? drafts.first ?? current.first
   }
   // Bind all current parts, even when a new script keeps the same casting card.
   var edition: String {
     let ids = current.map { "\($0.id):\($0.revision)" }.sorted().joined(separator: "|")
-    return DeskStore.hash(Data(ids.utf8))
+    return DeskStore.hash(Data(([ids] + bases.values.sorted()).joined(separator: "|").utf8))
   }
   var characterNames: [String] {
     let names = current.flatMap { item -> [String] in
@@ -249,6 +250,7 @@ struct EpisodeFlow: View {
     let library, device, edition: String
     let source: DeskItem
     let names: [String]
+    var lines: [String] = []
     var id: EpisodeRedo { kind }
   }
 
@@ -279,18 +281,24 @@ struct EpisodeFlow: View {
           ForEach(EpisodeRedo.allCases) { kind in
             Button(kind.label) {
               draft = RedoDraft(kind: kind, library: doc.id, device: device, edition: episode.edition,
-                                source: source, names: episode.characterNames)
+                                source: source, names: episode.characterNames,
+                                lines: episode.current.first(where: {
+                                  $0.id == doc.episodePhasesV1?.entries[source.id]?["reading"] &&
+                                    $0.kind == "story" && $0.revision == source.revision
+                                })?.blocks.map(\.text) ?? [])
             }
           }
         }
       }
-      if let source = episode.redoSource, desk.canRequestChanges(source), let last = episode.events.first(where: {
+      if let source = episode.redoSource, desk.canRequestChanges(source) {
+        ForEach(episode.events.filter {
         $0.item == source.id && $0.revision == source.revision && $0.anchor["edition"] == episode.edition &&
         $0.action == "reopen" && $0.author == ProductionDesk.author && $0.anchor["episodeRedo"] != nil
-      }) {
-        VStack(alignment: .leading, spacing: 4) {
-          Text(last.text).lineLimit(3)
-          Text(desk.transferStatus(last)).font(.footnote).foregroundStyle(.secondary)
+        }, id: \.id) { last in
+          VStack(alignment: .leading, spacing: 4) {
+            Text(last.text).lineLimit(3)
+            Text(desk.transferStatus(last)).font(.footnote).foregroundStyle(.secondary)
+          }
         }
       }
     }.sheet(item: $draft) { change in RedoEditor(desk: desk, draft: change) }
@@ -303,11 +311,14 @@ private struct RedoEditor: View {
   @Environment(\.dismiss) private var dismiss
   @State private var picked = Set<String>()
   @State private var extra = ""
+  @State private var replaceLine = false
+  @State private var replacement = ""
   @State private var direction = ""
   @State private var issue: String?
 
   private var targets: [String] {
-    picked.sorted() + extra.components(separatedBy: .newlines)
+    if draft.kind == .script { return replaceLine ? [extra] : [] }
+    return picked.sorted() + extra.components(separatedBy: .newlines)
       .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
   }
   private var saveLabel: String {
@@ -317,7 +328,8 @@ private struct RedoEditor: View {
     return "Save change request"
   }
   private var empty: Bool {
-    draft.kind == .script ? direction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : targets.isEmpty
+    draft.kind == .script ? (replaceLine ? replacement : direction).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+      (replaceLine && extra.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) : targets.isEmpty
   }
   var body: some View {
     NavigationStack {
@@ -338,21 +350,45 @@ private struct RedoEditor: View {
           }
         } else if draft.kind == .scene {
           Section("Scene") { TextField("Scene number, title or timecode", text: $extra) }
+        } else {
+          Section {
+            Toggle("Replace one line of dialogue", isOn: $replaceLine)
+            if replaceLine {
+              if !draft.lines.isEmpty {
+                DisclosureGroup("Choose current dialogue") {
+                  ForEach(draft.lines.indices, id: \.self) { i in
+                    let line = draft.lines[i]
+                    Button(line) {
+                      if let separator = line.range(of: " · ") { extra = String(line[separator.upperBound...]) }
+                    }
+                  }
+                }
+              } else if draft.source.kind == "direction" {
+                DisclosureGroup("Current script") {
+                  ForEach(draft.source.blocks, id: \.id) { block in Text(block.text).textSelection(.enabled) }
+                }
+              }
+              TextField("Exact current words, without the speaker", text: $extra, axis: .vertical)
+            }
+          } footer: {
+            Text(replaceLine ? "Only one exact match can be changed in the new draft." :
+              "Production will attach your direction to a private script draft for editing.")
+          }
         }
-        Section(draft.kind == .script ? "What should change?" : "Direction (optional)") {
-          TextField("Describe the change", text: $direction, axis: .vertical).lineLimit(3...10)
+        Section(replaceLine ? "New dialogue" : draft.kind == .script ? "What should change?" : "Direction (optional)") {
+          TextField(replaceLine ? "Replacement wording" : "Describe the change", text: replaceLine ? $replacement : $direction, axis: .vertical).lineLimit(3...10)
         }
         Section {
           Button(saveLabel) {
             do {
-              try desk.requestRedo(draft, targets: targets, note: direction)
+              try desk.requestRedo(draft, targets: targets, note: replaceLine ? replacement : direction)
               dismiss()
             } catch { issue = error.localizedDescription }
           }
           .disabled(empty)
           if let issue { Text(issue).foregroundStyle(.orange) }
         } footer: {
-          Text("Sync sends this episode request to production. Current work stays in place. No spending or recording is approved.")
+          Text("Sync requests a private draft, audition sides or a silent scene preview. Production keeps the current version. No spending or recording is approved.")
         }
       }
       .navigationTitle(draft.kind == .cast ? "Request new auditions" : draft.kind.label)

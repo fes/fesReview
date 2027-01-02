@@ -2109,6 +2109,31 @@
       }
     }
 
+    private func checkBudget(_ owner: DeskManifest, device: String) throws {
+      guard let episode = DeskEpisode.collect(owner, notes).first, let row = episode.redoSource,
+            let panel = owner.administration else { throw ReviewError("Missing budget fixture.") }
+      let scope = "series/" + row.episode
+      let token = String(repeating: "b", count: 64)
+      let data = Data("""
+        {"\(scope)":{"item":"\(row.id)","revision":\(row.revision),
+        "drawingCap":{"token":"\(token)","used":3,"limit":5,"inherited":true,"uncertain":1}}}
+        """.utf8)
+      var sample = owner
+      sample.administration = DeskAdministration(episodeBudgets: try JSONDecoder().decode(EpisodeBudgets.self, from: data),
+        token: panel.token, admins: [device], scopes: [.init(id: "series", title: row.show),
+          .init(id: scope, title: row.episode)], members: panel.members, limits: [:], history: [])
+      defer { doc = owner }
+      doc = sample
+      guard let offer = budgetOffer(episode.scope, category: .drawingCap),
+            budgetOffer(episode.scope, category: .recordingCap) == nil,
+            try limitRequest(offer, value: "6") == ["adminV1":panel.token,"target":device,
+              "scope":scope,"role":"drawingCap","value":"6","budget":token],
+            ["5","-1","6.5","07","100001"].allSatisfy({ (try? limitRequest(offer, value: $0)) == nil })
+      else { throw ReviewError("Unsafe episode limit.") }
+      doc = owner
+      guard (try? limitRequest(offer, value: "7")) == nil else { throw ReviewError("Used a stale balance.") }
+    }
+
     private func checkEpisodeFlow(_ owner: DeskManifest, device: String) throws {
       guard let episode = DeskEpisode.collect(owner, notes).first, let row = episode.redoSource else {
         throw ReviewError("Missing episode scope.")
@@ -2128,6 +2153,8 @@
         (try? EpisodeRedo.cast.request(targets: ["Pilot","Pilot"], note: "")) == nil,
         (try? EpisodeRedo.scene.request(targets: ["1","2"], note: "")) == nil,
         (try? EpisodeRedo.script.request(targets: [], note: " ")) == nil,
+        (try? EpisodeRedo.script.request(targets: ["A"], note: "A")) == nil,
+        try EpisodeRedo.script.request(targets: ["A"], note: "B").text == "Adjust script\nA\nB",
         try EpisodeRedo.scene.request(targets: ["Opening"], note: "").anchor["episodeRedo"] == "scene",
         try EpisodeRedo.script.request(targets: [], note: "Shorten the ending").anchor["episodeRedo"] == "script"
       else { throw ReviewError("Episode request scope or action mismatch.") }
@@ -2187,6 +2214,7 @@
       try saved.write(to: source)
       try await readIndex(source, expected: original.id, native: binding)
       try checkEpisodeFlow(owner, device: device)
+      try checkBudget(owner, device: device)
       let events = notes.map(\.id)
       guard outgoing.contains(pendingFile), events.contains(note.id) else { throw ReviewError("Missing pending note.") }
       let now = Int(Date.now.timeIntervalSince1970)

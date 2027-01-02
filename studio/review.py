@@ -859,6 +859,14 @@ def publish(root, spec, *, stage_only=False):
                       if entry.get(key) in ("complete", "blocked", "ready", "waiting", "decision")}
             if entry.get("casting") in ("selected", "waiting"):
                 fields["casting"] = entry["casting"]
+            basis = entry.get("basis")
+            if isinstance(basis, str) and re.fullmatch("[0-9a-f]{64}", basis):
+                fields["basis"] = basis
+            reading = entry.get("reading")
+            linked = by_id.get(reading) if isinstance(reading, str) else None
+            if (linked and linked["kind"] == "story" and
+                    all(linked[k] == item[k] for k in ("show", "season", "episode", "revision"))):
+                fields["reading"] = reading
             if fields:
                 progress[uid] = dict(fields, revision=entry["revision"])
         if progress and len(encode(dict(doc, episodePhasesV1=progress))) <= 16000000:
@@ -1046,7 +1054,9 @@ def episode_editions(doc, latest):
     result = {}
     for members in groups.values():
         payload = "|".join(sorted(uid + ":" + rev for uid, rev in members.items()))
-        edition = hashlib.sha256(payload.encode()).hexdigest()
+        bases = sorted(v for uid in members
+                       if (v := doc.get("episodePhasesV1", {}).get(uid, {}).get("basis")))
+        edition = hashlib.sha256("|".join([payload, *bases]).encode()).hexdigest()
         result.update(dict.fromkeys(members, edition))
     return result
 
@@ -1064,11 +1074,11 @@ def episode_change(event, edition):
         targets = json.loads(a["targets"])
         note = a["direction"]
         if (not isinstance(targets, list) or len(targets) > 64
-                or any(not isinstance(t, str) or not t.strip() or len(t.encode()) > 200
+                or any(not isinstance(t, str) or not t.strip() or len(t.encode()) > (4000 if kind == "script" else 200)
                        or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in t) for t in targets)
                 or len(set(targets)) != len(targets) or len(note.encode()) > 4000
                 or (kind == "cast" and not targets) or (kind == "scene" and len(targets) != 1)
-                or (kind == "script" and (targets or not note.strip()))
+                or (kind == "script" and (len(targets) > 1 or not note.strip() or (targets and (len(note.splitlines()) != 1 or note == targets[0]))))
                 or event["text"] != "\n".join(filter(None, [labels[kind], *targets, note]))):
             return
     except (ValueError, RecursionError):

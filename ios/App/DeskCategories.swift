@@ -127,6 +127,7 @@ struct DeskEpisode: Identifiable {
   let current, history: [DeskItem]
   let events: [DeskEvent]
   let productionTitle: String?
+  var bases: [String:String] = [:]
   var id: DeskScope { scope }
   var all: [DeskItem] { current + history }
   var title: String {
@@ -211,7 +212,11 @@ struct DeskEpisode: Identifiable {
       return DeskEpisode(scope: scope, current: ordered.filter(current),
         history: ordered.filter { !current($0) && ($0.kind != "classification" || latest.contains($0.id)) },
         events: (byScope[scope] ?? []).sorted { $0.created > $1.created },
-        productionTitle: parents.count == 1 ? parents.first?.title : nil)
+        productionTitle: parents.count == 1 ? parents.first?.title : nil,
+        bases: Dictionary(uniqueKeysWithValues: ordered.filter(current).compactMap { item -> (String,String)? in
+          guard let basis = doc.episodePhasesV1?.entries[item.id]?["basis"] else { return nil }
+          return (item.id, basis)
+        }))
     }.sorted { a,b in
       if a.scope.episode.isEmpty != b.scope.episode.isEmpty { return !a.scope.episode.isEmpty }
       return a.scope.caption.localizedStandardCompare(b.scope.caption) == .orderedAscending

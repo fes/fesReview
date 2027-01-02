@@ -110,13 +110,16 @@ struct DeskCheckpoint {
 
   var studioReader: Bool { item.blocks.first?.text == "readers" }
 
+  var roundNumber: Int? {
+    guard let id = prompts.first?.id, id.hasPrefix("vr"),
+      let n = Int(id.dropFirst(2).prefix(while: { $0.isNumber })), n > 0,
+      prompts.allSatisfy({ $0.id.hasPrefix("vr\(n)_") || (studioReader && $0.id == "vr\(n)Reader") })
+    else { return nil }
+    return n
+  }
+
   var roundTitle: String {
-    if studioReader { return item.title }
-    if let id = prompts.first?.id, id.hasPrefix("vr"),
-       let number = Int(id.dropFirst(2).prefix(while: { $0.isNumber })), number > 0 {
-      return "Current voice auditions · Round \(number)"
-    }
-    return "Current voice auditions · Round 1"
+    studioReader ? item.title : "Current voice auditions · Round \(roundNumber ?? 1)"
   }
 
   struct VoiceDecision: Codable, Equatable {
@@ -814,7 +817,10 @@ private struct BallotVoices: View {
   @State private var playAll = false
 
   private var role: DeskItem.Block { form.prompts[roleIndex] }
-  private var slate: [DeskCheckpoint.Voice] { form.voices(role.id) }
+  private var previous: [String: String] { desk.auditions.kept[form.item.id] ?? [:] }
+  private var slate: [DeskCheckpoint.Voice] {
+    desk.auditions.playOrder(form, role.id)
+  }
 
   private func select(_ index: Int, start: Bool = true, all: Bool = false) {
     if player.active != nil { player.stop() }
@@ -911,6 +917,21 @@ private struct BallotVoices: View {
     if answer.outcome.isEmpty { answer.outcome = "verify" }
   }
 
+  private func strip(_ voices: [DeskCheckpoint.Voice], range: Range<Int>) -> some View {
+    let group = Array(voices[range])
+    return VoiceStrip(labels: group.map(\.label), focus: focus - range.lowerBound, playing: player.playing, status: {
+      let code = group[$0].code
+      if decision?.readers?.contains(code) == true { return .select }
+      if form.usesRounds { return decision?.select == code ? .select : decision?.keep?[code] != nil ? .shortlist : .unrated }
+      return code == answer.picks[role.id] ? .select : .unrated
+    }, heard: { player.completed.contains(group[$0].id) },
+       previous: { previous[group[$0].id] }) { index in
+      let i = range.lowerBound + index
+      if focus == i && player.playing { player.pause() }
+      else { select(i) }
+    }
+  }
+
   var body: some View {
     let voices = slate
     let voice = voices[min(focus, voices.count - 1)]
@@ -939,15 +960,13 @@ private struct BallotVoices: View {
           }.frame(minHeight: 44)
         }.accessibilityHint("Switch roles")
       } else { Text(role.text).font(.headline) }
-      VoiceStrip(labels: voices.map(\.label), focus: focus, playing: player.playing, status: {
-        let code = voices[$0].code
-        if decision?.readers?.contains(code) == true { return .select }
-        if form.usesRounds { return decision?.select == code ? .select : decision?.keep?[code] != nil ? .shortlist : .unrated }
-        return code == answer.picks[role.id] ? .select : .unrated
-      }, heard: { player.completed.contains(voices[$0].id) }) { i in
-        if focus == i && player.playing { player.pause() }
-        else { select(i) }
+      let kept = voices.prefix { previous[$0.id] != nil }.count
+      if kept > 0 {
+        Text("Kept from Round \((form.roundNumber ?? 1) - 1)").font(.subheadline.bold())
+        strip(voices, range: 0..<kept)
+        if kept < voices.count { Text("New voices").font(.subheadline.bold()) }
       }
+      if kept < voices.count { strip(voices, range: kept..<voices.count) }
       HStack {
         Text("Voice " + voice.summary).font(.headline)
         Spacer()

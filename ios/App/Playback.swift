@@ -158,6 +158,7 @@ struct VoiceStrip: View {
   let playing: Bool
   let status: (Int) -> CastingVote
   var heard: (Int) -> Bool = { _ in false }
+  var previous: (Int) -> String? = { _ in nil }
   let play: (Int) -> Void
   @ScaledMetric(relativeTo: .body) private var width = 44.0
 
@@ -168,7 +169,12 @@ struct VoiceStrip: View {
         let vote = status(i)
         let active = focus == i
         Button { play(i) } label: {
-          Text(labels[i]).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+          VStack(spacing: 1) {
+            Text(labels[i]).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+            if let prior = previous(i) {
+              Text("was " + prior).font(.caption2).multilineTextAlignment(.center)
+            }
+          }
             .frame(maxWidth: .infinity, minHeight: max(46, width))
             .foregroundStyle(active ? Color.ink : Color.primary)
             .background(active ? Color.accent : Color.ink, in: RoundedRectangle(cornerRadius: 11))
@@ -180,7 +186,7 @@ struct VoiceStrip: View {
               }
             }
         }.buttonStyle(.plain).accessibilityLabel((active && playing ? "Pause voice " : "Play voice ") + labels[i])
-          .accessibilityValue([vote == .unrated ? "" : vote.title, heard(i) ? "Played in full" : ""]
+          .accessibilityValue([previous(i).map { "Kept from the previous round as " + $0 } ?? "", vote == .unrated ? "" : vote.title, heard(i) ? "Played in full" : ""]
             .filter { !$0.isEmpty }.joined(separator: ", "))
           .accessibilityAddTraits(active ? .isSelected : [])
       }

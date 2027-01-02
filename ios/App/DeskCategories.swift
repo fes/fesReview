@@ -20,6 +20,21 @@ struct DeskAuditionIndex {
   private(set) var current: [String: String] = [:]
   private(set) var earlier = Set<String>()
 
+  // Current item and sample IDs stay authoritative for playback and signed choices.
+  private(set) var kept: [String: [String: String]] = [:]
+
+  func playOrder(_ form: DeskCheckpoint, _ role: String) -> [DeskCheckpoint.Voice] {
+    let voices = form.voices(role)
+    guard let prior = kept[form.item.id] else { return voices }
+    return voices.filter { prior[$0.id] != nil } + voices.filter { prior[$0.id] == nil }
+  }
+
+  private struct RoundRole: Hashable {
+    let role: Role
+    let reader: Bool
+    let round: Int
+  }
+
   private struct Role: Hashable {
     let scope: DeskScope
     let revision: Int
@@ -29,6 +44,8 @@ struct DeskAuditionIndex {
   init(items: [DeskItem] = [], requests: [String: DeskRequest] = [:]) {
     let packages = items.filter { $0.kind == "casting" }
     let byID = Dictionary(packages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var archived: [RoundRole: [[DeskCheckpoint.Voice]]] = [:]
+    var active: [(String, RoundRole, [DeskCheckpoint.Voice])] = []
     var roles = Set<Role>()
     var protected = Set<String>()
     var prior: [(DeskItem, Set<Role>)] = []
@@ -47,6 +64,20 @@ struct DeskAuditionIndex {
           guard let pack = byID[id] else { return false }
           return DeskScope(pack) == scope && pack.revision == item.revision
         })) else { continue }
+      // The publisher may shuffle blind codes and renumber prompts between rounds.
+      // Compare only the same role's exact playable files from the immediately prior round.
+      if let n = form.roundNumber, !form.studioReader || item.revision == n {
+        for prompt in form.prompts {
+          let role = Role(scope: scope, revision: form.studioReader ? 0 : item.revision, name: prompt.text)
+          let voices = form.voices(prompt.id)
+          if work.state == .history && work.label == "Archived audition round" {
+            let key = RoundRole(role: role, reader: form.studioReader, round: n)
+            archived[key, default: []].append(voices)
+          } else if work.state == .action && n > 1 {
+            active.append((item.id, RoundRole(role: role, reader: form.studioReader, round: n - 1), voices))
+          }
+        }
+      }
       if work.state == .action {
         for id in ids { current[id] = form.roundTitle }
       }
@@ -57,6 +88,16 @@ struct DeskAuditionIndex {
         if work.state == .history && work.label != "Archived audition round" {
           protected.formUnion(item.refs)
         }
+      }
+    }
+    for (id, key, voices) in active {
+      guard let sources = archived[key], sources.count == 1, let old = sources.first else { continue }
+      let labels = Dictionary(grouping: old, by: { $0.media.file })
+      let samples = Dictionary(grouping: voices, by: { $0.media.file })
+      for voice in voices {
+        guard samples[voice.media.file]?.count == 1, let matches = labels[voice.media.file],
+          matches.count == 1, let original = matches.first else { continue }
+        kept[id, default: [:]][voice.id] = original.label
       }
     }
     for (item, cast) in prior where cast.isSubset(of: roles) {

@@ -877,6 +877,7 @@
         throw ReviewError("Missing role comparison.")
       }
       try checkOlderAuditions()
+      try checkCarriedVoices()
       let second = item("cast", ["vr2_r001"], ["vr2_r001-A"])
       let history = DeskArchive("fixture", stored: "", automatic: [second.id])
       let restored = DeskArchive("fixture", stored: history.toggling(second), automatic: [second.id])
@@ -1443,6 +1444,51 @@
         ScriptRead(fixture("script", "direction", lines, [], [], 2), copy) == nil,
         ScriptRead(fixture("script", "direction", lines.reversed()), copy) == nil
       else { throw ReviewError("Reading crossed a script boundary.") }
+    }
+
+    private func checkCarriedVoices() throws {
+      func ballot(_ id: String, _ prompt: String, _ files: [String], name: String = "Guide",
+                  episode: String = "E01", revision: Int = 1, reader: Bool = false) -> DeskItem {
+        let uid = String(repeating: id, count: 64)
+        let media = files.enumerated().map { i, value in
+          DeskItem.Media(file: String(repeating: value, count: 64) + ".wav",
+            label: prompt + "-" + String(UnicodeScalar(65+i)!))
+        }
+        return DeskItem(id: uid, subject: uid, title: "Comparison", kind: "direction", show: "Example",
+          season: "One", episode: episode, details: "Compare", revision: revision, refs: [],
+          blocks: [.init(id: "checkpointV1", text: reader ? "readers" : "cast"), .init(id: prompt, text: name)],
+          questions: nil, decisionMode: nil, media: media, reviewAccess: nil)
+      }
+      let prior = ballot("a", "vr3_r002", ["1","2","3"])
+      let key = "vr4_r001"
+      let now = ballot("b", key, ["4","5","1","3","6"])
+      func index(_ past: DeskItem, _ current: DeskItem, _ extra: [DeskItem] = []) -> DeskAuditionIndex {
+        let all = [current, past] + extra
+        var work: [String: DeskRequest] = [:]
+        for item in all {
+          work[item.id] = item.id == current.id ? .init(item: item.id, label: "Choose", state: .action)
+            : .init(item: item.id, label: "Archived audition round", state: .history)
+        }
+        return DeskAuditionIndex(items: all, requests: work)
+      }
+      let result = index(prior, now)
+      let choice: [String: DeskCheckpoint.VoiceDecision] = [key: .init(select: "D", clone: false)]
+      guard let form = DeskCheckpoint(now),
+        result.kept[now.id] == [key+"-C":"A", key+"-D":"C"],
+        result.playOrder(form, key).map(\.code) == ["C","D","A","B","E"],
+        form.roundResponse(choice, played: ["vr3_r002-C"]) == nil,
+        form.roundResponse(choice, played: [key+"-D"])?.anchor[key] == "D",
+        index(ballot("a","vr2_r002",["1"]), now).kept.isEmpty,
+        index(ballot("a","vr3_r002",["1"], name: "Other"), now).kept.isEmpty,
+        index(ballot("a","vr3_r002",["1"], episode: "E02"), now).kept.isEmpty,
+        index(ballot("a","vr3_r002",["1"], revision: 2), now).kept.isEmpty,
+        index(ballot("a","vr3_r002",["1","1"]), now).kept.isEmpty,
+        index(prior,now,[ballot("c","vr3_r002",["3"])]).kept.isEmpty,
+        index(prior,ballot("b",key,["4","5"])).kept.isEmpty
+      else { throw ReviewError("Check retained takes, order and current voice codes.") }
+      let readers = ballot("b","vr2Reader",["4","5","1"],revision: 2, reader: true)
+      guard index(ballot("a","vr1Reader",["1","2","3"],reader: true), readers)
+        .kept[readers.id] == ["vr2Reader-C":"A"] else { throw ReviewError("Reader shortlist missing.") }
     }
 
     private func checkOlderAuditions() throws {

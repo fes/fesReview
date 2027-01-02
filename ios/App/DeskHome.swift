@@ -425,7 +425,8 @@ struct DeskHome: View {
             Text("Notes").tag(2)
           }.pickerStyle(.segmented).padding(.horizontal)
           let categories = tab == 0 ? workCategories(doc) : tab == 1 ? browseCategories(filtered: true) : feedbackCategories(filtered: true)
-          DeskCategoryList(library: doc.id, tab: tab, categories: categories, arranging: $arranging, all: {
+          DeskCategoryList(library: doc.id, tab: tab, categories: categories, arranging: $arranging,
+            refresh: { [desk] in await desk.sync() }, all: {
             tab == 0 ? categories : tab == 1 ? browseCategories(filtered: false) : feedbackCategories(filtered: false)
           }) {
             if tab == 1 {
@@ -899,6 +900,10 @@ struct DeskHome: View {
             Text(group.scope.caption).font(.caption).foregroundStyle(.secondary)
             Text(group.title).font(.title2.bold())
           }.padding(.vertical, 4)
+        }
+        if !group.scope.episode.isEmpty {
+          EpisodeFlow(desk: desk, episode: group, doc: doc, due: Set(due.map(\.id)), date: activityTime)
+            .id(scope)
         }
         if !archived.isEmpty {
           Section {

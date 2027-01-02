@@ -844,6 +844,25 @@ def publish(root, spec, *, stage_only=False):
         need(not set(record["items"].values()).intersection(copies), "Withdrawn media is still selected")
     if removed_media:
         doc["withdrawnMediaV1"] = sorted(removed_media - set(doc.get("retiredItemsV1", [])))
+    # Drop stale or unrecognized hints. The index and feedback must remain usable.
+    reports = raw.get("episodePhasesV1")
+    if isinstance(reports, dict):
+        progress = {}
+        for w in doc.get("work", []):
+            uid = w["item"]
+            entry = reports.get(uid)
+            item = by_id[uid]
+            if (w["state"] == "history" or item["kind"] != "direction" or not item["episode"]
+                    or not isinstance(entry, dict) or entry.get("revision") != str(item["revision"])):
+                continue
+            fields = {key: entry[key] for key in ("script", "audio", "scenes", "review")
+                      if entry.get(key) in ("complete", "blocked", "ready", "waiting", "decision")}
+            if entry.get("casting") in ("selected", "waiting"):
+                fields["casting"] = entry["casting"]
+            if fields:
+                progress[uid] = dict(fields, revision=entry["revision"])
+        if progress and len(encode(dict(doc, episodePhasesV1=progress))) <= 16000000:
+            doc["episodePhasesV1"] = progress
     validate(doc)
     need(len(encode(doc)) <= 16000000, "Split this library into smaller indexes")
     for name, path in copies.items():
@@ -1007,6 +1026,56 @@ def ingest(root, inbox, *, excluded=None):
     return len(done)
 
 
+def episode_editions(doc, latest):
+    """Match current, browsable mobile items. A new component invalidates the old request."""
+    states = {w["item"]: w["state"] for w in doc.get("work", [])}
+    withdrawn = set(doc.get("withdrawnMediaV1", []))
+    groups = {}
+    for row in doc["items"]:
+        uid = row["id"]
+        if not row["episode"] or uid in withdrawn or row["revision"] != latest[row["subject"]]["revision"]:
+            continue
+        state = states.get(uid, "history")
+        if "work" in doc and state == "history":
+            continue
+        if (row["kind"] == "audio" and row["blocks"] and row["blocks"][0]["id"] == "scriptReadV1"
+                and state not in ("action", "waiting")):
+            continue
+        scope = row["show"], row["season"], row["episode"]
+        groups.setdefault(scope, {})[uid] = str(row["revision"])
+    result = {}
+    for members in groups.values():
+        payload = "|".join(sorted(uid + ":" + rev for uid, rev in members.items()))
+        edition = hashlib.sha256(payload.encode()).hexdigest()
+        result.update(dict.fromkeys(members, edition))
+    return result
+
+
+def episode_change(event, edition):
+    """Project a request for triage only. Never execute directions or grant an order."""
+    a = event["anchor"]
+    labels = {"cast": "Recast characters", "script": "Adjust script", "scene": "Re-render a scene"}
+    kind = a.get("episodeRedo")
+    if (event["action"] != "reopen" or kind not in labels or event.get("parent") or event["attachments"]
+            or set(a) != {"episodeRedo", "targets", "direction", "edition"}
+            or not edition or a["edition"] != edition or len(a["targets"]) > 100000):
+        return
+    try:
+        targets = json.loads(a["targets"])
+        note = a["direction"]
+        if (not isinstance(targets, list) or len(targets) > 64
+                or any(not isinstance(t, str) or not t.strip() or len(t.encode()) > 200
+                       or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in t) for t in targets)
+                or len(set(targets)) != len(targets) or len(note.encode()) > 4000
+                or (kind == "cast" and not targets) or (kind == "scene" and len(targets) != 1)
+                or (kind == "script" and (targets or not note.strip()))
+                or event["text"] != "\n".join(filter(None, [labels[kind], *targets, note]))):
+            return
+    except (ValueError, RecursionError):
+        return
+    return dict(phase=kind, targets=targets, direction=note, edition=edition)
+
+
 def report(inbox, doc, ids):
     """A rebuildable private work list, never an approval record."""
     rows = {r["id"]: r for r in doc["items"]}
@@ -1023,6 +1092,7 @@ def report(inbox, doc, ids):
             affected.add(row["id"])
     events = [read(inbox / ("event-" + i + ".json")) for i in ids]
     parents = {e.get("parent") for e in events}
+    editions = episode_editions(doc, latest)
     cards = []
     queue = []
     for e in sorted(events, key=lambda e: (e.get("created", 0), e["id"]), reverse=True):
@@ -1048,6 +1118,14 @@ def report(inbox, doc, ids):
         if e["action"] == "decision" and "decisionMode" in row:
             label += " · " + anchor["decision"]
             queue[-1]["decision"] = anchor["decision"]
+        if "episodeRedo" in anchor and e["action"] == "reopen":
+            change = episode_change(e, editions.get(row["id"]))
+            if not change or row["id"] in affected:
+                queue[-1]["recheck"] = changed = True
+            elif leaf and not changed:
+                queue[-1]["changeRequest"] = dict(change, show=row["show"], season=row["season"],
+                                                   episode=row["episode"], revision=row["revision"])
+                label += " · Episode change requested · Check scope before starting"
         if "proposedAccess" in anchor:
             label += " · Proposed AI review " + anchor["proposedAccess"]
         if changed:

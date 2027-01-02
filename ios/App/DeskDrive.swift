@@ -901,7 +901,7 @@ struct DriveAccessDenied: LocalizedError {
   }
 }
 
-private enum SystemScopeError: Error { case changed }
+private enum SystemScopeError: Error { case changed, missing }
 
 enum ProductionSystemIssue {
   case message(String), libraryChanged, syncFailed
@@ -973,6 +973,9 @@ private extension DeskDrive.Session {
     guard manifests.count == 1, let item = manifests.first, item.parents == [folder],
       item.trashed == false, item.sha256Checksum == index else { throw SystemScopeError.changed }
     let reports = page.files.filter { $0.name != "production.json" }
+    if page.incompleteSearch != true, page.nextPageToken == nil, reports.isEmpty {
+      throw SystemScopeError.missing
+    }
     return try SystemFile(.init(nextPageToken: page.nextPageToken, files: reports,
       incompleteSearch: page.incompleteSearch), folder: folder)
   }
@@ -1109,6 +1112,10 @@ extension ProductionDesk {
       systemIssue = nil
     } catch let denial as DriveAccessDenied {
       if productionSystemRefresh == token { clearProductionSystem(.message(denial.localizedDescription)) }
+    } catch SystemScopeError.missing {
+      if productionSystemRefresh == token {
+        clearProductionSystem(.message("The report is unavailable. Check access or refresh to retry."))
+      }
     } catch SystemScopeError.changed {
       if productionSystemRefresh == token {
         clearProductionSystem(.libraryChanged)

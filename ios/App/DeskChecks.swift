@@ -2094,6 +2094,50 @@
       }
     }
 
+    private func checkEpisodeFlow(_ owner: DeskManifest, device: String) throws {
+      guard let episode = DeskEpisode.collect(owner, notes).first, let row = episode.redoSource else {
+        throw ReviewError("Missing episode scope.")
+      }
+      let changes = EpisodeFlow.RedoDraft(kind: .cast, library: owner.id, device: device,
+        edition: episode.edition, source: row, names: [])
+      let request = try redoFeedback(changes, targets: ["Pilot", "Guide"], note: "More energy")
+      let wrong = EpisodeFlow.RedoDraft(kind: .cast, library: owner.id, device: device,
+        edition: "old", source: row, names: [])
+      let other = EpisodeFlow.RedoDraft(kind: .script, library: owner.id, device: "other",
+        edition: episode.edition, source: row, names: [])
+      guard request.anchor["episodeRedo"] == "cast", request.anchor["edition"] == episode.edition,
+        Set(request.anchor.keys) == ["episodeRedo","targets","direction","edition"],
+        (try? redoFeedback(wrong, targets: ["Guide"], note: "")) == nil,
+        (try? redoFeedback(other, targets: [], note: "New ending")) == nil,
+        (try? EpisodeRedo.cast.request(targets: [], note: "")) == nil,
+        (try? EpisodeRedo.cast.request(targets: ["Pilot","Pilot"], note: "")) == nil,
+        (try? EpisodeRedo.scene.request(targets: ["1","2"], note: "")) == nil,
+        (try? EpisodeRedo.script.request(targets: [], note: " ")) == nil,
+        try EpisodeRedo.scene.request(targets: ["Opening"], note: "").anchor["episodeRedo"] == "scene",
+        try EpisodeRedo.script.request(targets: [], note: "Shorten the ending").anchor["episodeRedo"] == "script"
+      else { throw ReviewError("Episode request scope or action mismatch.") }
+      let event = DeskEvent(version: 1, library: owner.id, id: UUID().uuidString, author: Self.author,
+        item: row.id, action: "reopen", text: request.text, revision: row.revision, parent: nil,
+        created: Date.now.timeIntervalSince1970, anchor: request.anchor, attachments: [])
+      notes.insert(try DeskStore.event(JSONEncoder().encode(event), owner), at: 0)
+      defer { notes.removeAll { $0.id == event.id } }
+      guard (try? redoFeedback(changes, targets: ["Guide", "Pilot"], note: "More energy")) == nil
+      else { throw ReviewError("Repeated an unsent episode change.") }
+      let evidence = try JSONEncoder().encode([row.id:["revision":String(row.revision),
+        "casting":"selected","audio":"complete","review":"waiting","scenes":"blocked"]])
+      var sample = owner
+      sample.episodePhasesV1 = try JSONDecoder().decode(EpisodePhaseReport.self, from: evidence)
+      sample.pictureDispatch = [row.id: PictureDispatch(key: "sample", state: .complete, shots: 4)]
+      let snapshot = EpisodePhase.snapshot(episode, doc: sample, desk: self,
+                                          due: Set(episode.current.map(\.id)), at: .now)
+      guard snapshot[.board]?.label == "Complete", snapshot[.script]?.label == "Waiting for human review",
+        snapshot[.casting]?.label == "Voices selected", snapshot[.audio]?.label == "Complete",
+        snapshot[.review]?.label == "Waiting on prerequisites", snapshot[.scenes]?.label == "Blocked",
+        EpisodePhase.Status().label == "Not reported",
+        EpisodePhase.Status(lanes: [.queued,.running]).label == "Queued · Working"
+      else { throw ReviewError("Episode phase display changed.") }
+    }
+
     private func checkSystemRecovery(_ original: DeskManifest, device: String) async throws {
       let fixture = DeskDrive.network
       let client = Bundle.main.object(forInfoDictionaryKey: "ReviewDriveClient") as? String ?? ""
@@ -2127,6 +2171,7 @@
       let saved = try JSONEncoder().encode(owner)
       try saved.write(to: source)
       try await readIndex(source, expected: original.id, native: binding)
+      try checkEpisodeFlow(owner, device: device)
       let events = notes.map(\.id)
       guard outgoing.contains(pendingFile), events.contains(note.id) else { throw ReviewError("Missing pending note.") }
       let now = Int(Date.now.timeIntervalSince1970)
@@ -2138,6 +2183,14 @@
       await fixture.set(["production.json":saved, SystemFile.name:report])
       await refreshProductionSystem()
       guard productionSystem != nil, systemIssue == nil else { throw ReviewError("Owner report unavailable.") }
+      await fixture.set(["production.json":saved])
+      await refreshProductionSystem()
+      guard productionSystem == nil, productionSystemData == nil, systemIssue != nil else {
+        throw ReviewError("A withdrawn report stayed visible.")
+      }
+      await fixture.set(["production.json":saved, SystemFile.name:report])
+      await refreshProductionSystem()
+      guard productionSystem != nil, systemIssue == nil else { throw ReviewError("Owner report retry failed.") }
       try fresh.write(to: cached, options: .atomic)
       await fixture.set(["production.json":fresh, SystemFile.name:report])
       await refreshProductionSystem()
@@ -3745,6 +3798,19 @@
           guard let d = doc, d.items.allSatisfy(available), pending == 2 else {
             throw ReviewError("Offline cache lost.")
           }
+          // Pull and toolbar both use the saved connection, without picking a new folder.
+          for _ in 0..<80 where busy { try await Task.sleep(for: .milliseconds(90)) }
+          guard !busy else { throw ReviewError("Startup sync still active.") }
+          let saved = notes.map(\.id)
+          let previousStatus = status
+          busy = true
+          await sync()
+          guard busy, status == previousStatus else { throw ReviewError("Overlapping library refresh.") }
+          busy = false
+          await sync()
+          guard !busy, status == "Offline · retry sync", doc?.id == d.id,
+                notes.map(\.id) == saved, pending == 2, d.items.allSatisfy(available)
+          else { throw ReviewError("Offline refresh lost cached reviews or pending feedback.") }
           try add(d.items[1], action: "note", text: "Offline review", anchor: ["block": "L2"])
           guard pending == 3 else { throw ReviewError("Lost pending edit") }
         } else if step == "receipt" {
@@ -3758,8 +3824,8 @@
           if let row = doc?.items.first(where: { $0.id == "words-2" }) { await open(row) }
         } else {
           for _ in 0..<80 where busy { try await Task.sleep(for: .milliseconds(90)) }
-          await sync(folder: source)
-          guard let doc, (try DeskStore.events(source, doc)).count == 3 else {
+          await sync()
+          guard !busy, let doc, (try DeskStore.events(source, doc)).count == 3 else {
             throw ReviewError(error ?? "Retry lost.")
           }
         }

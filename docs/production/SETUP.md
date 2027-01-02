@@ -468,3 +468,15 @@ Use up to 64 unique work area names, each with up to 256 assignment groups. An e
 ### Shared review links
 
 A waiting episode can link to a review card by item ID in `reviewTargetsV1`. For a shared exception or casting review, set a direct link from the primary episode at the same revision. Map each companion episode ID to the same card ID in `groupedReviewTargetsV1`. All episodes must share a show and season. Companion episodes can have different revision numbers. A current companion can still reach its assigned card after the primary episode advances. Remove companion links when a card retires. The app ignores unresolved companion links. Links provide navigation only. The card assignment and device permissions still govern submission. For an exception, state the proposal and scope explicitly. All outcomes require a note. The app displays production instructions verbatim and keeps them separate from the three fixed choices. Only the selected code determines the outcome. Publisher wording cannot extend permissions.
+
+### Refresh and episode changes
+
+Pull down at the top of My Work, Browse or Notes to run the same sync as the toolbar. This respects the existing feedback settings. Pulling down in Production status checks the report only.
+
+Open an episode and expand **Episode progress**. The arrows show a typical order. Several phases can run together. “Not reported” means there is no current evidence. “Voices selected” describes casting only. The last phase concerns private handoff.
+
+Paired owners with the required roles can use **Request changes** at any stage of a current episode. Select or enter character names one per line, describe a script edit, or identify one scene by name, number or timecode. Save and check delivery in Notes. The request preserves the current version. It grants no permission to order, record, spend or publish.
+
+The studio inbox records this as ordinary `reopen` feedback. A current matching leaf has a `changeRequest` in `queue.json`. Check the sender, edition, exact role or scene and existing permissions before starting a revision. A recheck requires reconciliation. Never treat the inbox as an execution queue or a receipt as a completed revision.
+
+Publishers can optionally include `episodePhasesV1` keyed by current direction item ID. Each entry has a decimal string `revision` and any verified `script`, `audio`, `scenes` or `review` states from `complete`, `decision`, `ready`, `blocked` and `waiting`. Casting accepts `selected` or `waiting`. Storyboard assembly uses existing dispatch evidence. Omit unknown phases.

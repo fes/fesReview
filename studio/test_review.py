@@ -1,4 +1,6 @@
 import copy
+import hashlib
+import json
 from pathlib import Path
 import struct
 import tempfile
@@ -382,6 +384,48 @@ class ReviewTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.publish(self.root, spec)
         self.assertEqual(r.load(self.root), self.doc)
+
+    def test_current_episode_phase_hints_only(self):
+        spec = self.folder / "example.json"
+        raw = r.read(spec)
+        raw["items"].append(dict(id="script", title="Script", kind="direction", episode="E01",
+                                 blocks=[dict(id="line", text="Morning")]))
+        raw["work"] = [dict(item="script", state="waiting", label="In progress")]
+        raw["episodePhasesV1"] = {"script":dict(revision="1", script="complete", casting="selected",
+                                                 internal="private", audio="bogus")}
+        spec.write_bytes(r.encode(raw))
+        doc = r.publish(self.root, spec)
+        self.assertEqual(doc["episodePhasesV1"], {"script":dict(revision="1", script="complete", casting="selected")})
+        raw["episodePhasesV1"]["script"]["revision"] = "2"
+        spec.write_bytes(r.encode(raw))
+        self.assertNotIn("episodePhasesV1", r.publish(self.root, spec))
+
+    def test_episode_change_queue(self):
+        edition = hashlib.sha256(b"place:1").hexdigest()
+        cases = [("cast", "Recast characters", ["Guide", "Pilot"], ""),
+                 ("scene", "Re-render a scene", ["Dock"], "Evening"),
+                 ("script", "Adjust script", [], "Remove the last line")]
+        for kind, label, targets, note in cases:
+            anchor = dict(episodeRedo=kind, edition=edition, targets=json.dumps(targets), direction=note)
+            event = dict(self.event, id=kind, item="place", action="reopen", anchor=anchor,
+                         text="\n".join(filter(None, [label, *targets, note])))
+            r.put(self.root / f"event-{kind}.json", r.encode(event))
+            self.assertIsNone(r.episode_change(event, "superseded"))
+            self.assertIsNone(r.episode_change(dict(event, anchor=dict(anchor, targets="bad")), edition))
+            self.assertIsNone(r.episode_change(dict(event, anchor=dict(anchor, generationV1="1")), edition))
+        for _ in range(2):
+            self.assertEqual(r.ingest(self.root, self.inbox), 3)
+            folder = self.inbox / self.doc["id"]
+            rows = r.read(folder / "queue.json")["events"]
+            self.assertEqual({e["changeRequest"]["phase"] for e in rows}, {"cast", "script", "scene"})
+            self.assertTrue(all(e["status"] == "reopen" and not e["recheck"] for e in rows))
+        updated = copy.deepcopy(self.doc)
+        other = next(i for i in updated["items"] if i["id"] == "place")
+        updated["items"].append(dict(other, id="more", subject="more"))
+        r.report(folder, updated, ["cast"])
+        row, = r.read(folder / "queue.json")["events"]
+        self.assertTrue(row["recheck"])
+        self.assertNotIn("changeRequest", row)
 
     def test_replay_and_followup(self):
         r.put(self.root / "event-id1.json", r.encode(self.event))

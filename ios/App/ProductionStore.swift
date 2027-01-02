@@ -1344,6 +1344,7 @@ struct DeskManifest: Codable {
     let ids = Set(hidden)
     return items.filter { !ids.contains($0.id) }
   }
+  var episodePhasesV1: EpisodePhaseReport? = nil
   var executionV1: [String: ExecutionSummary]? = nil
   // A route locates the review. Only the assignment and device permissions enable a decision.
   var reviewTargetsV1: [String: String]? = nil

@@ -340,16 +340,19 @@ struct DeskCategoryList<Controls: View, Row: View>: View {
   @Binding var arranging: Bool
   let categories: [DeskCategory]
   let tab: Int
+  let refresh: @Sendable () async -> Void
   let all: () -> [DeskCategory]
   @ViewBuilder let controls: () -> Controls
   @ViewBuilder let row: (DeskCategory) -> Row
 
   init(library: String, tab: Int, categories: [DeskCategory], arranging: Binding<Bool>,
+       refresh: @escaping @Sendable () async -> Void,
        all: @escaping () -> [DeskCategory], @ViewBuilder controls: @escaping () -> Controls, @ViewBuilder row: @escaping (DeskCategory) -> Row) {
     _order = AppStorage(wrappedValue: "", DeskOrder.key(library, tab: tab))
     _arranging = arranging
     self.categories = categories
     self.tab = tab
+    self.refresh = refresh
     self.all = all
     self.controls = controls
     self.row = row
@@ -363,6 +366,8 @@ struct DeskCategoryList<Controls: View, Row: View>: View {
       }
     }
     .listSectionSpacing(.compact).scrollContentBackground(.hidden)
+    .scrollBounceBehavior(.always, axes: .vertical)
+    .refreshable { await refresh() }
     .sheet(isPresented: $arranging) {
       CategoryEditor(tab: tab, categories: categories, all: all(), order: $order)
     }

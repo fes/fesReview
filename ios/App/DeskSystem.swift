@@ -168,6 +168,13 @@ struct DeskSystem: View {
   private var activeLibrary: String? {
     phase == .active && desk.canSeeProductionSystem ? desk.doc?.id : nil
   }
+  private var canRefresh: Bool {
+    activeLibrary != nil && !desk.busy && desk.productionSystemRefresh == nil
+  }
+  private func refreshReport() async {
+    guard canRefresh else { return }
+    await desk.refreshProductionSystem()
+  }
   @ScaledMetric(relativeTo: .caption) private var columnWidth: CGFloat = 86
 
   var body: some View {
@@ -189,7 +196,7 @@ struct DeskSystem: View {
               Button("Sync library and refresh", systemImage: "arrow.triangle.2.circlepath") {
                 Task { await desk.syncProductionLibrary() }
               }.buttonStyle(.borderedProminent).foregroundStyle(Color.ink)
-                .disabled(activeLibrary == nil || desk.busy || desk.productionSystemRefresh != nil)
+                .disabled(!canRefresh)
               if desk.busy { ProgressView("Updating library…") }
             }
           }.listRowBackground(Color.panel)
@@ -250,17 +257,19 @@ struct DeskSystem: View {
       }
     }
     .listSectionSpacing(.compact).scrollContentBackground(.hidden).background(Color.ink)
+    .scrollBounceBehavior(.always, axes: .vertical)
+    .refreshable { await refreshReport() }
     .navigationTitle("Production status").navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         Button {
-          Task { await desk.refreshProductionSystem() }
+          Task { await refreshReport() }
         } label: {
           if desk.productionSystemRefresh != nil { ProgressView().controlSize(.small) }
           else { Label("Refresh", systemImage: "arrow.clockwise") }
         }
         .accessibilityLabel("Refresh production status")
-        .disabled(activeLibrary == nil || desk.busy || desk.productionSystemRefresh != nil)
+        .disabled(!canRefresh)
       }
     }
     // The report is a separate, small read. Never start a review transfer here.

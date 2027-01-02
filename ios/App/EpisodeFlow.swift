@@ -38,10 +38,10 @@ enum EpisodePhase: String, CaseIterable {
       case .casting: return .casting
       case .archive, .mix: return .audio
       case .preview: return .board
-      case .scenes:
-        return [.editorial, .revision].contains(work.dispatchStage) ? .script : .scenes
+      case .scenes: return .scenes
       case .changes, .conflict, .verification: return .review
-      case .inspect: break
+      case .inspect:
+        if [.editorial, .revision].contains(work.dispatchStage) { return .script }
       }
     }
     switch doc.steps?[item.id]?.kind {
@@ -49,6 +49,7 @@ enum EpisodePhase: String, CaseIterable {
     case .recordings, .listen: return .audio
     default: break
     }
+    if item.decisionMode == .stage, item.questions?.map(\.id) == ["editorial"] { return .script }
     if item.soundNotes || item.kind == "audio" { return .audio }
     if item.kind == "casting" { return .casting }
     if item.kind == "story" || item.isEvidence || item.decisionMode == .draft { return .script }
@@ -153,7 +154,7 @@ enum EpisodePhase: String, CaseIterable {
       default: continue
       }
       let phase = phase(target, in: doc)
-      if lane == .unknown, result[phase]?.report != nil { continue }
+      if lane == .unknown, doc.productionWork?[item.id] == nil, result[phase]?.report != nil { continue }
       if phase == .board && doc.pictureDispatch?[item.id] != nil { continue }
       result[phase, default: Status()].lanes.append(lane)
     }

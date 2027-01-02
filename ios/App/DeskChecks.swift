@@ -2124,10 +2124,15 @@
       guard (try? redoFeedback(changes, targets: ["Guide", "Pilot"], note: "More energy")) == nil
       else { throw ReviewError("Repeated an unsent episode change.") }
       let evidence = try JSONEncoder().encode([row.id:["revision":String(row.revision),
-        "casting":"selected","audio":"complete","review":"waiting","scenes":"blocked"]])
+        "script":"complete","casting":"selected","audio":"complete","review":"waiting","scenes":"blocked"]])
       var sample = owner
       sample.episodePhasesV1 = try JSONDecoder().decode(EpisodePhaseReport.self, from: evidence)
       sample.pictureDispatch = [row.id: PictureDispatch(key: "sample", state: .complete, shots: 4)]
+      let repair = ProductionWork(kind: .inspect, state: .prepared, due: 2000, dispatchStage: .revision)
+      sample.productionWork = [row.id: repair]
+      guard repair.validDispatch, EpisodePhase.phase(row, in: sample) == .script else {
+        throw ReviewError("Script repair routed to the wrong phase.")
+      }
       let snapshot = EpisodePhase.snapshot(episode, doc: sample, desk: self,
                                           due: Set(episode.current.map(\.id)), at: .now)
       guard snapshot[.board]?.label == "Complete", snapshot[.script]?.label == "Waiting for human review",

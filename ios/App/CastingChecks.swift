@@ -18,7 +18,10 @@ extension TimelinePlayer {
                 if let row = draft.choice(project.shots[v].takes[0]) {
                     draft.decideVoice(row.id, group: row.shot_id, recast: 6, keep: true)
                     guard draft.newVoices == 5 else { throw ReviewError("Recast capacity failed.") }
+                    draft.decideVoice(row.id, group: row.shot_id, recast: 5, keep: false)
+                    guard draft.newVoices == 6 else { throw ReviewError("Restore full round.") }
                     draft.decideVoice(row.id, group: row.shot_id)
+                    guard draft.cloneIfLocal == false else { throw ReviewError("Unexpected clone request.") }
                     draft.decideVoice(row.id, group: row.shot_id, clone: true)
                     guard draft.newVoices == nil, draft.cloneIfLocal == true,
                           draft.choice(project.shots[v].takes[0])?.status == .select

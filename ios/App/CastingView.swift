@@ -582,13 +582,12 @@ struct CastingView: View {
             HStack {
                 Button(chosen ? "Selected" : "Select") { voiceDecision(take) }
                     .disabled(chosen || row == nil).buttonStyle(.borderedProminent)
-                Button("Recast") { voiceDecision(take, new: 3) }
+                Button("Recast") { voiceDecision(take, new: 6) }
                     .disabled(row == nil || ballot?.newVoices != nil).buttonStyle(.bordered)
             }
-            if chosen {
-                Toggle("Request an ElevenLabs clone review if local", isOn: Binding(
-                    get: { ballot?.cloneIfLocal == true }, set: { voiceDecision(take, clone: $0) }))
-                Text("No upload or spending is authorized.").font(.footnote)
+            if chosen && ballot?.cloneIfLocal == true {
+                Button("Remove saved clone request") { voiceDecision(take, clone: false) }
+                Text("This draft requests a separate review. It cannot authorize an upload.").font(.footnote)
             }
             if let number = ballot?.newVoices {
                 Toggle("Shortlist " + take.label, isOn: Binding(

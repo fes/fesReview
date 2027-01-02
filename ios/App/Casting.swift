@@ -214,7 +214,8 @@ struct CastingBallot: Codable, Equatable {
             }
             if let keep { choices[index].status = keep ? .shortlist : .unrated }
             let count = choices.filter { $0.shot_id == group && $0.status == .shortlist }.count
-            newVoices = min(max(1, recast), max(1, 6 - count))
+            let requested = keep != nil && recast + existing == 6 ? 6 - count : recast
+            newVoices = min(max(1, requested), max(1, 6 - count))
             cloneIfLocal = nil
         } else {
             for i in choices.indices where choices[i].shot_id == group {

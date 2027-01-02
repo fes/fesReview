@@ -126,7 +126,7 @@ struct DeskCheckpoint {
     var keep: [String:String]?
     var new: Int?
     var direction: String?
-    static var recast: Self { Self(keep: [:], new: 3, direction: "") }
+    static var recast: Self { Self(keep: [:], new: 6, direction: "") }
   }
 
   func roundResponse(_ decisions: [String:VoiceDecision], played: Set<String>) ->
@@ -858,7 +858,7 @@ private struct BallotVoices: View {
           })).disabled(!picked && (!heard || group.count >= 3))
         Button("Recast") {
           update(.init(keep: Dictionary(uniqueKeysWithValues: Set(group).map { ($0, "") }),
-                       new: 3, direction: ""))
+                       new: 6 - group.count, direction: ""))
         }.buttonStyle(.bordered)
       } else {
         Button("Choose three instead") { update(.init(readers: Array(keep.keys.sorted().prefix(3)))) }
@@ -871,11 +871,10 @@ private struct BallotVoices: View {
       Button("Recast") { update(.recast) }.disabled(current?.new != nil).buttonStyle(.bordered)
     }
     }
-    if chosen && !form.studioReader {
-      Toggle("Request an ElevenLabs clone review if local", isOn: Binding(
-        get: { current?.clone == true },
-        set: { update(.init(select: voice.code, clone: $0)) }))
-      Text("Optional. Production checks eligibility and rights before any upload.").font(.footnote)
+    // Blind labels carry no eligibility evidence. Only expose a previously saved request.
+    if chosen && !form.studioReader && current?.clone == true {
+      Button("Remove saved clone request") { update(.init(select: voice.code, clone: false)) }
+      Text("This draft requests a separate review. It cannot authorize an upload.").font(.footnote)
     }
     if var draft = current, let count = draft.new {
       Toggle("Shortlist " + voice.label, isOn: Binding(
@@ -884,7 +883,8 @@ private struct BallotVoices: View {
           var next = keep
           if value { next[voice.code] = "" } else { next.removeValue(forKey: voice.code) }
           draft.keep = next
-          draft.new = max(form.studioReader ? 3 - next.count : 1, min(count, 6 - next.count))
+          let requested = count + keep.count == 6 ? 6 - next.count : count
+          draft.new = max(form.studioReader ? 3 - next.count : 1, min(requested, 6 - next.count))
           update(draft)
         })).disabled(!carried && (!heard || keep.count >= 5))
       if carried {

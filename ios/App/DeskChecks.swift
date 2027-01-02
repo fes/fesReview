@@ -1606,6 +1606,21 @@
         work: [.init(item: note.id, label: "Notes", state: .library),
                .init(item: row.id, label: "Production", state: .waiting)],
         acknowledgments: nil, version: 1, id: "sample", title: "Sample", items: [note, row])
+      // A revision request can reopen a previously verified script. Use only
+      // the waiting direction so another review cannot supply the active lane.
+      var repair = sample
+      repair.executionV1 = nil
+      repair.productionWork = [row.id: .init(kind: .inspect, state: .prepared, due: 2000, dispatchStage: .revision)]
+      let report = try JSONEncoder().encode([row.id: ["revision": String(row.revision), "script": "complete"]])
+      repair.episodePhasesV1 = try JSONDecoder().decode(EpisodePhaseReport.self, from: report)
+      let validated = try DeskStore.manifest(JSONEncoder().encode(repair))
+      doc = validated
+      guard let episode = DeskEpisode.collect(validated, []).first else { throw ReviewError("Missing repair.") }
+      let progress = EpisodePhase.snapshot(episode, doc: validated, desk: self, due: [], at: .now)
+      guard progress[.script]?.report == "complete", progress[.script]?.lanes == [.production],
+        progress[.script]?.verified == false, progress[.review] == nil else {
+        throw ReviewError("A current script repair was hidden by an earlier completion.")
+      }
       sample.productionWork = [row.id: .init(kind: .inspect, state: .overdue, due: 11)]
       doc = try DeskStore.manifest(JSONEncoder().encode(sample))
       for lane in [DeskActivity.Display.review, .listener, .research, .stale, .stalled] {
@@ -2128,11 +2143,6 @@
       var sample = owner
       sample.episodePhasesV1 = try JSONDecoder().decode(EpisodePhaseReport.self, from: evidence)
       sample.pictureDispatch = [row.id: PictureDispatch(key: "sample", state: .complete, shots: 4)]
-      let repair = ProductionWork(kind: .inspect, state: .prepared, due: 2000, dispatchStage: .revision)
-      sample.productionWork = [row.id: repair]
-      guard repair.validDispatch, EpisodePhase.phase(row, in: sample) == .script else {
-        throw ReviewError("Script repair routed to the wrong phase.")
-      }
       let snapshot = EpisodePhase.snapshot(episode, doc: sample, desk: self,
                                           due: Set(episode.current.map(\.id)), at: .now)
       guard snapshot[.board]?.label == "Complete", snapshot[.script]?.label == "Waiting for human review",
